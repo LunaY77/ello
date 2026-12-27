@@ -111,6 +111,7 @@ type Service struct {
 
 	drainMu       sync.Mutex
 	drainingPeers map[string]bool
+	drainAgain    map[string]bool
 
 	askWaitMu  sync.Mutex
 	askWaiters map[string]chan *peerMailReplyWire
@@ -178,6 +179,7 @@ func NewService(cfg Config) (*Service, error) {
 		registrar:     norm.SecretRegistrar,
 		nowFunc:       norm.NowFunc,
 		drainingPeers: make(map[string]bool),
+		drainAgain:    make(map[string]bool),
 		askWaiters:    make(map[string]chan *peerMailReplyWire),
 	}
 	if norm.Transport != nil {

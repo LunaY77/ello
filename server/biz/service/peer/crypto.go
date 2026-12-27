@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"unicode"
@@ -26,7 +27,8 @@ var (
 	markdownRefRe   = regexp.MustCompile(`\[([^\]]+)\]\[[^\]]*\]`)
 	htmlTagRe       = regexp.MustCompile(`<[^>]*>`)
 	rawURLRe        = regexp.MustCompile(`(?i)\b(?:https?|ftp|file)://[^\s<>'"()]+`)
-	dangerSchemeRe  = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data):`)
+	dangerSchemeRe  = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data)\s*:`)
+	htmlNumEntityRe = regexp.MustCompile(`(?i)&#(?:x[0-9a-f]+|[0-9]+);?`)
 )
 
 // TokenCipher encrypts and decrypts outbound peer tunnel credentials using
@@ -150,19 +152,32 @@ func ComputePayloadHash(raw []byte) string {
 }
 
 // SanitizePeerPlainText neutralizes untrusted remote text before rendering in
-// local inbox_items ("peer_ask") titles or summaries by stripping HTML tags,
-// Markdown links/images, and control characters so a remote peer can never
-// spoof interactive buttons or hyperlinks in local approval cards.
+// local inbox_items ("peer_ask") titles or summaries by iteratively stripping
+// HTML entities/tags, Markdown links/images, dangerous URI schemes, and
+// invisible/control characters to a bounded fixed point so nested payloads
+// (such as <scr<script>ipt> or javas&#x09;cript:) can never reassemble after
+// a single pass.
 func SanitizePeerPlainText(raw string, maxRunes int, singleLine bool) string {
 	if raw == "" {
 		return ""
 	}
-	s := markdownImageRe.ReplaceAllString(raw, "$1")
-	s = markdownLinkRe.ReplaceAllString(s, "$1")
-	s = markdownRefRe.ReplaceAllString(s, "$1")
-	s = htmlTagRe.ReplaceAllString(s, "")
-	s = rawURLRe.ReplaceAllString(s, "[link stripped]")
-	s = dangerSchemeRe.ReplaceAllString(s, "")
+	s := raw
+	for range 8 {
+		next := stripControlAndFormatRunes(s, singleLine)
+		next = html.UnescapeString(next)
+		next = htmlNumEntityRe.ReplaceAllString(next, "")
+		next = stripControlAndFormatRunes(next, singleLine)
+		next = markdownImageRe.ReplaceAllString(next, "$1")
+		next = markdownLinkRe.ReplaceAllString(next, "$1")
+		next = markdownRefRe.ReplaceAllString(next, "$1")
+		next = htmlTagRe.ReplaceAllString(next, "")
+		next = rawURLRe.ReplaceAllString(next, "[link stripped]")
+		next = dangerSchemeRe.ReplaceAllString(next, "")
+		if next == s {
+			break
+		}
+		s = next
+	}
 
 	var b strings.Builder
 	b.Grow(len(s))
@@ -182,7 +197,7 @@ func SanitizePeerPlainText(raw string, maxRunes int, singleLine bool) string {
 			}
 			continue
 		}
-		if (unicode.IsControl(r) && r != '\t') || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if unicode.IsSpace(r) {
@@ -203,4 +218,24 @@ func SanitizePeerPlainText(raw string, maxRunes int, singleLine bool) string {
 		}
 	}
 	return cleaned
+}
+
+func stripControlAndFormatRunes(s string, singleLine bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' {
+			if !singleLine {
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

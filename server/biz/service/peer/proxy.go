@@ -23,10 +23,11 @@ const TargetPeerHeader = "X-Ello-Target-Peer"
 
 const rpcMethodProxyHTTP = "peer.proxy.http"
 
-// deniedProxyPathPrefixes enumerates host trust, credential, approval, and
-// system-configuration control-plane prefixes that a remote peer operator
-// proxy MUST NEVER access (preventing self-approval of peer_ask cards, trust
-// escalation, device issuance, or settings tampering).
+// deniedProxyPathPrefixes enumerates host trust, credential, approval, stream,
+// connector, host-bridge, and system-configuration control-plane prefixes that
+// a remote peer operator proxy MUST NEVER access (preventing self-approval of
+// peer_ask cards, stream-ticket minting, trust escalation, device issuance, or
+// settings tampering).
 var deniedProxyPathPrefixes = []string{
 	"/v1/peers",
 	"/v1/pairing",
@@ -34,6 +35,11 @@ var deniedProxyPathPrefixes = []string{
 	"/v1/inbox",
 	"/v1/approvals",
 	"/v1/settings",
+	"/v1/auth",
+	"/v1/ws",
+	"/v1/events/stream",
+	"/v1/hosts",
+	"/v1/connectors",
 }
 
 type peerProxyHTTPRequest struct {
@@ -121,7 +127,13 @@ func (s *Service) TargetProxyMiddleware(verifier middleware.TokenVerifier, drain
 			return
 		}
 
-		pathAndQuery := string(c.Request.URI().Path())
+		// Inspect the raw, un-decoded request path so multi-layer percent
+		// encoding (%2525...) cannot be silently stripped before validation.
+		rawPath := string(c.Request.URI().PathOriginal())
+		if rawPath == "" {
+			rawPath = string(c.Request.URI().Path())
+		}
+		pathAndQuery := rawPath
 		if qs := string(c.Request.URI().QueryString()); qs != "" {
 			pathAndQuery += "?" + qs
 		}
@@ -185,12 +197,21 @@ func (s *Service) TargetProxyMiddleware(verifier middleware.TokenVerifier, drain
 }
 
 // ValidateProxyPathAndQuery strictly validates an operator proxy target path
-// both before and after percent-decoding, blocking traversal, smuggling,
-// non-/v1/ paths, and all host-trust/approval/settings management endpoints.
+// both before and after single-layer percent-decoding, blocking multi-layer
+// encoding (%25), residual '%', traversal, dot segments, control characters,
+// smuggling, non-/v1/ paths, and all host-trust/auth/stream/approval/settings
+// management endpoints. The returned path is canonical and contains zero '%'
+// so downstream Hertz decoding is guaranteed to match the validated path
+// identically.
 func ValidateProxyPathAndQuery(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n\\#") {
 		return "", errno.AuthForbidden.WithMessage("Invalid peer proxy request path.")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errno.AuthForbidden.WithMessage("Invalid control character in peer proxy request path.")
+		}
 	}
 	rawPathPart := trimmed
 	rawQueryPart := ""
@@ -202,13 +223,18 @@ func ValidateProxyPathAndQuery(raw string) (string, error) {
 	if !strings.HasPrefix(rawPathPart, "/v1/") ||
 		strings.Contains(rawPathPart, "//") ||
 		strings.Contains(rawPathPart, "..") ||
+		strings.Contains(rawPathPart, "/./") ||
+		strings.HasSuffix(rawPathPart, "/.") ||
+		strings.Contains(lowerRawPath, "%25") ||
 		strings.Contains(lowerRawPath, "%2e") ||
 		strings.Contains(lowerRawPath, "%2f") ||
 		strings.Contains(lowerRawPath, "%5c") ||
 		strings.Contains(lowerRawPath, "%00") ||
 		strings.Contains(lowerRawPath, "%0a") ||
-		strings.Contains(lowerRawPath, "%0d") {
-		return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected unsafe or traversal path.")
+		strings.Contains(lowerRawPath, "%0d") ||
+		strings.Contains(lowerRawPath, "%3f") ||
+		strings.Contains(lowerRawPath, "%23") {
+		return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected unsafe or encoded traversal path.")
 	}
 
 	parsed, err := url.Parse(trimmed)
@@ -219,15 +245,29 @@ func ValidateProxyPathAndQuery(raw string) (string, error) {
 	if err != nil {
 		return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected malformed percent-encoded path.")
 	}
-	if strings.ContainsAny(decodedPath, "\x00\r\n\\") ||
+	// Reject any residual '%', control char, backslash, double slash, or dot
+	// segment after single-layer unescaping so downstream routers can never
+	// decode a second layer into a blocked control-plane route.
+	if strings.ContainsRune(decodedPath, '%') ||
+		strings.ContainsAny(decodedPath, "\x00\r\n\\#?") ||
 		strings.Contains(decodedPath, "//") ||
 		strings.Contains(decodedPath, "..") ||
 		!strings.HasPrefix(decodedPath, "/v1/") {
 		return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected unsafe decoded path.")
 	}
+	for _, r := range decodedPath {
+		if r < 0x20 || r == 0x7f {
+			return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected control character in decoded path.")
+		}
+	}
+	for _, seg := range strings.Split(decodedPath, "/") {
+		if seg == "." || seg == ".." {
+			return "", errno.AuthForbidden.WithMessage("Peer operator proxy rejected dot path segment.")
+		}
+	}
 	cleaned := path.Clean(decodedPath)
-	if !strings.HasPrefix(cleaned, "/v1/") {
-		return "", errno.AuthForbidden.WithMessage("Peer operator proxy only permits /v1/* control-plane routes.")
+	if !strings.HasPrefix(cleaned, "/v1/") || strings.ContainsRune(cleaned, '%') {
+		return "", errno.AuthForbidden.WithMessage("Peer operator proxy only permits canonical /v1/* control-plane routes.")
 	}
 	trimmedDecoded := strings.TrimRight(decodedPath, "/")
 	if cleaned != decodedPath && cleaned != trimmedDecoded {
@@ -236,7 +276,7 @@ func ValidateProxyPathAndQuery(raw string) (string, error) {
 	lowerClean := strings.ToLower(cleaned)
 	for _, prefix := range deniedProxyPathPrefixes {
 		if lowerClean == prefix || strings.HasPrefix(lowerClean, prefix+"/") {
-			return "", errno.AuthForbidden.WithMessage("Peer operator proxy is forbidden on host trust, approval, device, and settings endpoints.")
+			return "", errno.AuthForbidden.WithMessage("Peer operator proxy is forbidden on host trust, auth, stream, approval, device, connector, and settings endpoints.")
 		}
 	}
 	if rawQueryPart != "" {

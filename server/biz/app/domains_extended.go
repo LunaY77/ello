@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -373,11 +374,25 @@ func makeLocalPeerProxyDispatcher(b *domainBundle, apiToken string) peersvc.Loca
 		if baseURL == "" {
 			return 0, nil, nil, errno.ServiceUnavailable.WithMessage("Local control-plane URL is unavailable.")
 		}
+		baseParsed, parseErr := url.Parse(strings.TrimRight(baseURL, "/"))
+		if parseErr != nil {
+			return 0, nil, nil, errno.ServiceUnavailable.WithCause(parseErr).WithMessage("Local control-plane URL is invalid.")
+		}
 		cleanPathAndQuery, pathErr := peersvc.ValidateProxyPathAndQuery(pathAndQuery)
 		if pathErr != nil {
 			return 0, nil, nil, pathErr
 		}
-		targetURL := strings.TrimRight(baseURL, "/") + cleanPathAndQuery
+		cleanPath := cleanPathAndQuery
+		cleanQuery := ""
+		if qIdx := strings.IndexByte(cleanPathAndQuery, '?'); qIdx >= 0 {
+			cleanPath = cleanPathAndQuery[:qIdx]
+			cleanQuery = cleanPathAndQuery[qIdx+1:]
+		}
+		targetParsed := *baseParsed
+		targetParsed.Path = cleanPath
+		targetParsed.RawPath = ""
+		targetParsed.RawQuery = cleanQuery
+		targetURL := targetParsed.String()
 		var bodyReader io.Reader
 		if len(body) > 0 {
 			bodyReader = bytes.NewReader(body)

@@ -157,9 +157,10 @@ type peerDelegateCancelWire struct {
 }
 
 type peerDelegateCancelAck struct {
-	OK           bool   `json:"ok"`
-	RunCancelled bool   `json:"run_cancelled"`
-	Status       string `json:"status"`
+	OK           bool            `json:"ok"`
+	RunCancelled bool            `json:"run_cancelled"`
+	Status       string          `json:"status"`
+	Result       json.RawMessage `json:"result,omitempty"`
 }
 
 type peerDelegateEventWire struct {
@@ -355,17 +356,46 @@ func (s *Service) IsOutboundPeerTask(ctx context.Context, taskID string) (bool, 
 	return cnt > 0, nil
 }
 
+// EnsurePeersOnline pre-validates that every unique non-empty peer reference in
+// peerRefs resolves to a non-revoked, currently online paired server so mixed
+// local+remote batch requests fail atomically before creating partial state.
+func (s *Service) EnsurePeersOnline(ctx context.Context, peerRefs []string) error {
+	if len(peerRefs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(peerRefs))
+	for _, ref := range peerRefs {
+		clean := strings.TrimSpace(ref)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		peerRow, err := s.ResolvePeer(ctx, clean, false)
+		if err != nil {
+			return err
+		}
+		if !s.IsPeerOnline(peerRow) {
+			return errno.HostUnavailable.
+				WithMessage(fmt.Sprintf("Paired server %q is offline; pass --queue-if-offline to queue in peer_outbox.", peerRow.Name)).
+				WithDetails(map[string]string{"peer_id": peerRow.ID, "peer_name": peerRow.Name})
+		}
+	}
+	return nil
+}
+
 // checkOutboundOneHopAllowed enforces the strict 1-hop federation invariant
 // (forbidding A -> B -> C forwarding) without permanently locking a Bot's
 // persistent Home Session after receiving cross-peer mail:
 //   - Any callerDispatchID linked to an inbound peer_links row is blocked.
-//   - Any non-home session (e.g. session_kind == "delegation" or a dedicated
-//     inbound mail session) that is directly referenced by an inbound peer_links
-//     row — OR belongs to a local child-delegation chain spawned from an
-//     inbound federated delegation — is blocked with 403 common.policy_blocked.
 //   - Persistent Home Sessions (session_kind == "home") remain free to initiate
 //     fresh 1-hop outbound mail or delegations even after receiving/replying to
 //     prior cross-peer mail.
+//   - Any non-home session is traced via a bounded BFS (up to 16 hops / 32
+//     visited sessions) across BOTH local delegation ancestry
+//     (delegation_tasks.assigned_session_id -> coordinator_session_id) AND
+//     local mail trampoline edges (bot_messages.to_session_id -> from_session_id),
+//     stopping generalization at home session nodes so an inbound peer
+//     delegation can never escape the 1-hop fence via local mail --new-session.
 func (s *Service) checkOutboundOneHopAllowed(ctx context.Context, callerSessionID string, callerDispatchID *string) error {
 	cleanSID := strings.TrimSpace(callerSessionID)
 	cleanDisp := ""
@@ -392,32 +422,50 @@ func (s *Service) checkOutboundOneHopAllowed(ctx context.Context, callerSessionI
 		return nil
 	}
 
-	sessRow, sErr := s.db.ReaderQuery.Session.WithContext(ctx).
-		Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.SessionKind).
-		Where(s.db.ReaderQuery.Session.ID.Eq(cleanSID)).
-		First()
-	if sErr != nil && !errors.Is(sErr, gorm.ErrRecordNotFound) {
-		return sErr
-	}
-	// Persistent Home Sessions are never permanently locked by historical
-	// inbound cross-peer mail.
-	if sessRow != nil && strings.EqualFold(strings.TrimSpace(sessRow.SessionKind), "home") {
+	if isHome, hErr := s.isHomeSession(ctx, cleanSID); hErr != nil {
+		return hErr
+	} else if isHome {
 		return nil
 	}
 
-	// Non-home session: check direct inbound link AND walk any transitive
-	// local child-delegation ancestor chain (bounded to 16 hops).
-	curSID := cleanSID
-	visited := make(map[string]bool, 4)
-	for range 16 {
-		if curSID == "" || visited[curSID] {
-			break
+	type hopNode struct {
+		sid   string
+		depth int
+	}
+	const (
+		maxOneHopDepth   = 16
+		maxOneHopVisited = 32
+	)
+	queue := []hopNode{{sid: cleanSID, depth: 0}}
+	visited := map[string]bool{cleanSID: true}
+
+	enqueueAncestor := func(ancestorSID string, nextDepth int) error {
+		trimmed := strings.TrimSpace(ancestorSID)
+		if trimmed == "" || visited[trimmed] || nextDepth > maxOneHopDepth || len(visited) >= maxOneHopVisited {
+			return nil
 		}
-		visited[curSID] = true
+		// Never generalize upward through a persistent Home Session so
+		// historical peer mail delivered to a Home Session does not taint
+		// unrelated local sessions spawned later by that Home Session.
+		isHome, err := s.isHomeSession(ctx, trimmed)
+		if err != nil {
+			return err
+		}
+		if isHome {
+			return nil
+		}
+		visited[trimmed] = true
+		queue = append(queue, hopNode{sid: trimmed, depth: nextDepth})
+		return nil
+	}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
 
 		var linkCnt int64
 		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
-			Where("direction = ? AND origin_hop >= 1 AND local_session_id = ?", "inbound", curSID).
+			Where("direction = ? AND origin_hop >= 1 AND local_session_id = ?", "inbound", cur.sid).
 			Count(&linkCnt).Error; err != nil {
 			return err
 		}
@@ -427,44 +475,66 @@ func (s *Service) checkOutboundOneHopAllowed(ctx context.Context, callerSessionI
 			)
 		}
 
-		// Check if curSID is a local delegation worker session whose parent
-		// task (or ancestor session) originated from an inbound peer delegation.
-		parentTask, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		// 1) Trace local delegation ancestry (assigned_session_id -> coordinator_session_id).
+		parentTasks, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
 			Select(s.db.ReaderQuery.DelegationTask.ID, s.db.ReaderQuery.DelegationTask.CoordinatorSessionID).
-			Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(curSID)).
+			Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(cur.sid)).
 			Order(s.db.ReaderQuery.DelegationTask.CreatedAt.Desc()).
-			First()
+			Limit(16).
+			Find()
 		if tErr != nil {
-			if errors.Is(tErr, gorm.ErrRecordNotFound) {
-				break
-			}
 			return tErr
 		}
-		var taskLinkCnt int64
-		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
-			Where("direction = ? AND kind = ? AND origin_hop >= 1 AND local_ref_id = ?", "inbound", "delegate", parentTask.ID).
-			Count(&taskLinkCnt).Error; err != nil {
-			return err
+		for _, pt := range parentTasks {
+			var taskLinkCnt int64
+			if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
+				Where("direction = ? AND kind = ? AND origin_hop >= 1 AND local_ref_id = ?", "inbound", "delegate", pt.ID).
+				Count(&taskLinkCnt).Error; err != nil {
+				return err
+			}
+			if taskLinkCnt > 0 {
+				return errno.PolicyBlocked.WithMessage(
+					"Cross-peer federation is limited to 1 hop; child delegations spawned by a remote peer task cannot forward to another peer.",
+				)
+			}
+			if err := enqueueAncestor(pt.CoordinatorSessionID, cur.depth+1); err != nil {
+				return err
+			}
 		}
-		if taskLinkCnt > 0 {
-			return errno.PolicyBlocked.WithMessage(
-				"Cross-peer federation is limited to 1 hop; child delegations spawned by a remote peer task cannot forward to another peer.",
-			)
+
+		// 2) Trace local mail trampoline edges (bot_messages.to_session_id -> from_session_id)
+		// so an inbound delegated session cannot spawn a new local session via
+		// `ello mail send --new-session` to bypass the 1-hop federation fence.
+		var fromSessions []string
+		if mErr := s.db.ReaderDB.WithContext(ctx).
+			Model(&model.BotMessage{}).
+			Distinct("from_session_id").
+			Where("to_session_id = ? AND from_session_id IS NOT NULL AND from_session_id != ''", cur.sid).
+			Limit(32).
+			Pluck("from_session_id", &fromSessions).Error; mErr != nil {
+			return mErr
 		}
-		coordSID := strings.TrimSpace(parentTask.CoordinatorSessionID)
-		if coordSID == "" {
-			break
+		for _, fromSID := range fromSessions {
+			if err := enqueueAncestor(fromSID, cur.depth+1); err != nil {
+				return err
+			}
 		}
-		coordRow, cErr := s.db.ReaderQuery.Session.WithContext(ctx).
-			Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.SessionKind).
-			Where(s.db.ReaderQuery.Session.ID.Eq(coordSID)).
-			First()
-		if cErr != nil || coordRow == nil || strings.EqualFold(strings.TrimSpace(coordRow.SessionKind), "home") {
-			break
-		}
-		curSID = coordSID
 	}
 	return nil
+}
+
+func (s *Service) isHomeSession(ctx context.Context, sessionID string) (bool, error) {
+	sessRow, err := s.db.ReaderQuery.Session.WithContext(ctx).
+		Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.SessionKind).
+		Where(s.db.ReaderQuery.Session.ID.Eq(sessionID)).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return sessRow != nil && strings.EqualFold(strings.TrimSpace(sessRow.SessionKind), "home"), nil
 }
 
 // SendMailOnPeer sends a cross-peer Bot mail message via PeerTransport:
@@ -1338,7 +1408,7 @@ func (s *Service) CancelDelegateOnPeer(ctx context.Context, in DelegateCancelInp
 		if rpcErr == nil {
 			var ack peerDelegateCancelAck
 			_ = json.Unmarshal(rawAck, &ack)
-			return s.commitConfirmedPeerCancel(ctx, link, taskRow, ack.RunCancelled, in.Reason, nowISO)
+			return s.commitConfirmedPeerCancel(ctx, link, taskRow, ack, in.Reason, nowISO)
 		}
 		if !errors.Is(rpcErr, errno.HostUnavailable) && !errors.Is(rpcErr, errno.Timeout) && !errors.Is(rpcErr, errno.SessionStopUnknown) {
 			return nil, rpcErr
@@ -1416,9 +1486,11 @@ func (s *Service) CancelDelegateOnPeer(ctx context.Context, in DelegateCancelInp
 }
 
 // StatusDelegateOnPeer lists outbound federated tasks for a specific paired peer.
-// When called by RoleAgentRun (in.IsAgentCaller == true), results and single
-// task lookups are strictly scoped to the caller's Bot, session, and swarm so
-// an agent run can never read or enumerate another Bot's cross-peer delegations.
+// When called by RoleAgentRun (in.IsAgentCaller == true):
+//   - Single task_id lookups enforce strict owner verification (403 auth.forbidden on IDOR).
+//   - List queries push caller ownership filters directly into the SQL WHERE
+//     clause BEFORE ORDER BY / LIMIT so busy sibling Bots can never starve the
+//     caller's paginated slice.
 func (s *Service) StatusDelegateOnPeer(ctx context.Context, in DelegateStatusInput) (*swarm.StatusSnapshot, error) {
 	peerRow, err := s.ResolvePeer(ctx, in.OnPeer, true)
 	if err != nil {
@@ -1428,61 +1500,121 @@ func (s *Service) StatusDelegateOnPeer(ctx context.Context, in DelegateStatusInp
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	pl := s.db.ReaderQuery.PeerLink
-	q := pl.WithContext(ctx).Where(pl.PeerID.Eq(peerRow.ID), pl.Direction.Eq("outbound"), pl.Kind.Eq("delegate"))
-	hasExplicitTask := in.TaskID != nil && strings.TrimSpace(*in.TaskID) != ""
-	if hasExplicitTask {
-		q = q.Where(pl.LocalRefID.Eq(strings.TrimSpace(*in.TaskID)))
-	}
-	links, err := q.Order(pl.UpdatedAt.Desc(), pl.ID.Desc()).Limit(limit).Find()
-	if err != nil {
-		return nil, err
-	}
-	if len(links) == 0 {
-		return &swarm.StatusSnapshot{
-			SwarmID:        derefStr(in.SwarmID),
-			Tasks:          []swarm.TaskView{},
-			Dispatches:     []swarm.DispatchView{},
-			CountsByStatus: map[string]int{},
-		}, nil
-	}
-	taskIDs := make([]string, 0, len(links))
-	for _, l := range links {
-		if l.LocalRefID != "" {
-			taskIDs = append(taskIDs, l.LocalRefID)
-		}
-	}
-	dt := s.db.ReaderQuery.DelegationTask
-	tq := dt.WithContext(ctx).Where(dt.ID.In(taskIDs...))
-	if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
-		tq = tq.Where(dt.SwarmID.Eq(strings.TrimSpace(*in.SwarmID)))
-	}
-	if in.Status != nil && *in.Status != "" {
-		tq = tq.Where(dt.Status.Eq(string(*in.Status)))
-	}
-	taskRows, err := tq.Order(dt.UpdatedAt.Desc(), dt.ID.Desc()).Limit(limit).Find()
-	if err != nil {
-		return nil, err
-	}
-
 	caller := outboundDelegateCaller{
 		isAgent:         in.IsAgentCaller,
 		callerBotID:     in.CallerBotID,
 		callerSessionID: in.CallerSessionID,
 		expectedSwarmID: in.ExpectedSwarmID,
 	}
-	if caller.isAgent {
-		filtered := make([]*model.DelegationTask, 0, len(taskRows))
-		for _, tr := range taskRows {
-			if ownerErr := verifyOutboundDelegateOwner(tr, caller); ownerErr != nil {
-				if hasExplicitTask {
-					return nil, ownerErr
-				}
-				continue
-			}
-			filtered = append(filtered, tr)
+	hasExplicitTask := in.TaskID != nil && strings.TrimSpace(*in.TaskID) != ""
+
+	var taskRows []*model.DelegationTask
+	if hasExplicitTask {
+		taskID := strings.TrimSpace(*in.TaskID)
+		pl := s.db.ReaderQuery.PeerLink
+		linkCnt, cErr := pl.WithContext(ctx).
+			Where(pl.PeerID.Eq(peerRow.ID), pl.Direction.Eq("outbound"), pl.Kind.Eq("delegate"), pl.LocalRefID.Eq(taskID)).
+			Count()
+		if cErr != nil {
+			return nil, cErr
 		}
-		taskRows = filtered
+		if linkCnt == 0 {
+			return &swarm.StatusSnapshot{
+				SwarmID:        derefStr(in.SwarmID),
+				Tasks:          []swarm.TaskView{},
+				Dispatches:     []swarm.DispatchView{},
+				CountsByStatus: map[string]int{},
+			}, nil
+		}
+		dt := s.db.ReaderQuery.DelegationTask
+		tq := dt.WithContext(ctx).Where(dt.ID.Eq(taskID))
+		if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
+			tq = tq.Where(dt.SwarmID.Eq(strings.TrimSpace(*in.SwarmID)))
+		}
+		if in.Status != nil && *in.Status != "" {
+			tq = tq.Where(dt.Status.Eq(string(*in.Status)))
+		}
+		tr, tErr := tq.First()
+		if tErr != nil {
+			if errors.Is(tErr, gorm.ErrRecordNotFound) {
+				return &swarm.StatusSnapshot{
+					SwarmID:        derefStr(in.SwarmID),
+					Tasks:          []swarm.TaskView{},
+					Dispatches:     []swarm.DispatchView{},
+					CountsByStatus: map[string]int{},
+				}, nil
+			}
+			return nil, tErr
+		}
+		if caller.isAgent {
+			if ownerErr := verifyOutboundDelegateOwner(tr, caller); ownerErr != nil {
+				return nil, ownerErr
+			}
+		}
+		taskRows = []*model.DelegationTask{tr}
+	} else {
+		// List query: join peer_links directly with delegation_tasks and push
+		// RoleAgentRun ownership predicates into SQL WHERE prior to LIMIT.
+		if caller.isAgent && strings.TrimSpace(caller.callerBotID) == "" && strings.TrimSpace(caller.callerSessionID) == "" {
+			return &swarm.StatusSnapshot{
+				SwarmID:        derefStr(in.SwarmID),
+				Tasks:          []swarm.TaskView{},
+				Dispatches:     []swarm.DispatchView{},
+				CountsByStatus: map[string]int{},
+			}, nil
+		}
+		dbq := s.db.ReaderDB.WithContext(ctx).
+			Table("delegation_tasks AS dt").
+			Select("dt.*").
+			Joins("INNER JOIN peer_links AS pl ON pl.local_ref_id = dt.id AND pl.direction = ? AND pl.kind = ? AND pl.peer_id = ?", "outbound", "delegate", peerRow.ID)
+		if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
+			dbq = dbq.Where("dt.swarm_id = ?", strings.TrimSpace(*in.SwarmID))
+		}
+		if in.Status != nil && *in.Status != "" {
+			dbq = dbq.Where("dt.status = ?", string(*in.Status))
+		}
+		if caller.isAgent {
+			if caller.expectedSwarmID != nil && strings.TrimSpace(*caller.expectedSwarmID) != "" {
+				dbq = dbq.Where("dt.swarm_id = ?", strings.TrimSpace(*caller.expectedSwarmID))
+			}
+			cleanBot := strings.TrimSpace(caller.callerBotID)
+			cleanSID := strings.TrimSpace(caller.callerSessionID)
+			if cleanBot != "" {
+				dbq = dbq.Where("(dt.origin_bot_id IS NULL OR dt.origin_bot_id = '' OR dt.origin_bot_id = ?)", cleanBot)
+			}
+			if cleanSID != "" {
+				dbq = dbq.Where("(dt.coordinator_session_id = '' OR dt.coordinator_session_id = ?)", cleanSID)
+			}
+			switch {
+			case cleanBot != "" && cleanSID != "":
+				dbq = dbq.Where("(dt.coordinator_session_id = ? OR dt.origin_bot_id = ?)", cleanSID, cleanBot)
+			case cleanSID != "":
+				dbq = dbq.Where("dt.coordinator_session_id = ?", cleanSID)
+			default:
+				dbq = dbq.Where("dt.origin_bot_id = ?", cleanBot)
+			}
+		}
+		if err := dbq.Order("dt.updated_at DESC, dt.id DESC").Limit(limit).Find(&taskRows).Error; err != nil {
+			return nil, err
+		}
+		if caller.isAgent {
+			filtered := make([]*model.DelegationTask, 0, len(taskRows))
+			for _, tr := range taskRows {
+				if verifyOutboundDelegateOwner(tr, caller) == nil {
+					filtered = append(filtered, tr)
+				}
+			}
+			taskRows = filtered
+		}
+	}
+
+	if len(taskRows) == 0 {
+		return &swarm.StatusSnapshot{
+			SwarmID:        derefStr(in.SwarmID),
+			Tasks:          []swarm.TaskView{},
+			Dispatches:     []swarm.DispatchView{},
+			CountsByStatus: map[string]int{},
+		}, nil
 	}
 
 	views := make([]swarm.TaskView, 0, len(taskRows))
@@ -1533,13 +1665,39 @@ func (s *Service) onPeerTunnelConnected(callerCtx context.Context, peerID string
 				pl.LastSyncedAt.Value(nowISO),
 				pl.UpdatedAt.Value(nowISO),
 			)
-		// Ensure every active stop_owed link has a pending cancel frame in peer_outbox.
+		// Reconcile stop_owed links: clear stale stop_owed flags on already
+		// terminal links/tasks without dispatching late cancel frames, and
+		// ensure every still-active stop_owed link has a pending cancel frame.
 		owedLinks, err := pl.WithContext(ctx).
 			Where(pl.PeerID.Eq(peerID), pl.Direction.Eq("outbound"), pl.StopOwed.Eq(1)).
 			Find()
 		if err == nil {
 			for _, link := range owedLinks {
 				coalesceKey := "cancel:" + link.ID
+				alreadyTerminal := isTerminalPeerState(link.State)
+				if !alreadyTerminal && link.LocalRefID != "" {
+					if tRow, tErr := tx.DelegationTask.WithContext(ctx).
+						Where(tx.DelegationTask.ID.Eq(link.LocalRefID)).First(); tErr == nil && tRow != nil && isTerminalPeerState(tRow.Status) {
+						alreadyTerminal = true
+					}
+				}
+				if alreadyTerminal {
+					_, _ = pl.WithContext(ctx).Where(pl.ID.Eq(link.ID)).UpdateSimple(
+						pl.StopOwed.Value(0),
+						pl.UpdatedAt.Value(nowISO),
+					)
+					_, _ = tx.PeerOutbox.WithContext(ctx).
+						Where(
+							tx.PeerOutbox.PeerID.Eq(peerID),
+							tx.PeerOutbox.CoalesceKey.Eq(coalesceKey),
+							tx.PeerOutbox.Status.Eq(OutboxStatusPending),
+						).
+						UpdateSimple(
+							tx.PeerOutbox.Status.Value(OutboxStatusAcked),
+							tx.PeerOutbox.UpdatedAt.Value(nowISO),
+						)
+					continue
+				}
 				cnt, _ := tx.PeerOutbox.WithContext(ctx).
 					Where(
 						tx.PeerOutbox.PeerID.Eq(peerID),
@@ -1759,7 +1917,7 @@ func (s *Service) RecoverOrphanedLinksOnStartup(ctx context.Context) error {
 		Where(
 			pl.Direction.Eq("inbound"),
 			pl.Kind.Eq("delegate"),
-			pl.State.In("running", "blocked"),
+			pl.State.In("running", "blocked", "pending"),
 		).
 		Find()
 	if err != nil || len(orphans) == 0 {
@@ -1883,7 +2041,7 @@ func (s *Service) onOutboxItemAcked(
 			if qErr == nil && link != nil && tErr == nil && taskRow != nil {
 				var ack peerDelegateCancelAck
 				_ = json.Unmarshal(respRaw, &ack)
-				_, _ = s.commitConfirmedPeerCancel(ctx, link, taskRow, ack.RunCancelled, wire.Reason, doneISO)
+				_, _ = s.commitConfirmedPeerCancel(ctx, link, taskRow, ack, wire.Reason, doneISO)
 			}
 		}
 	}
@@ -1999,40 +2157,127 @@ func (s *Service) commitConfirmedPeerCancel(
 	ctx context.Context,
 	link *model.PeerLink,
 	taskRow *model.DelegationTask,
-	runCancelled bool,
+	ack peerDelegateCancelAck,
 	reason *string,
 	nowISO string,
 ) (*DelegateCancelResult, error) {
 	cleanReason := ports.CleanOptionalText(reason)
-	resJSON := mustMarshalJSONString(map[string]any{"cancelled": true, "reason": cleanReason})
-	var resolvedWaits []ports.ResolvedEventWait
+	ackStatus := strings.TrimSpace(ack.Status)
+	if ackStatus == "" {
+		ackStatus = string(swarm.SwarmTaskCancelled)
+	}
+	var (
+		resolvedWaits   []ports.ResolvedEventWait
+		didTransition   bool
+		effectiveStatus swarm.TaskStatus
+		finalTask       = taskRow
+	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
-			tx.PeerLink.State.Value("cancelled"),
-			tx.PeerLink.StopOwed.Value(0),
-			tx.PeerLink.Freshness.Value(freshnessLive),
-			tx.PeerLink.ReconnectDeadlineAt.Null(),
-			tx.PeerLink.UpdatedAt.Value(nowISO),
-		)
-		nextRev := taskRow.Revision + 1
-		_, _ = tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(taskRow.ID)).UpdateSimple(
-			tx.DelegationTask.Status.Value(string(swarm.SwarmTaskCancelled)),
-			tx.DelegationTask.ResultJSON.Value(resJSON),
-			tx.DelegationTask.Revision.Value(nextRev),
-			tx.DelegationTask.UpdatedAt.Value(nowISO),
-		)
-		taskRow.Status = string(swarm.SwarmTaskCancelled)
-		taskRow.ResultJSON = &resJSON
-		taskRow.Revision = nextRev
-		taskRow.UpdatedAt = nowISO
+		freshLink, flErr := tx.PeerLink.WithContext(ctx).
+			Where(tx.PeerLink.ID.Eq(link.ID)).
+			First()
+		if flErr != nil {
+			return nil, flErr
+		}
+		freshTask, ftErr := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(taskRow.ID)).
+			First()
+		if ftErr != nil {
+			return nil, ftErr
+		}
+		finalTask = freshTask
 
-		matchRefs := []string{taskRow.ID, link.ID}
-		if taskRow.ActiveDispatchID != nil && *taskRow.ActiveDispatchID != "" {
-			_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*taskRow.ActiveDispatchID)).UpdateSimple(
-				tx.DelegationDispatch.Status.Value(string(swarm.SwarmDispatchCancelled)),
+		// Terminal-state monotonicity guard: if local link or shadow task has
+		// ALREADY settled (e.g., remote completed event arrived before the
+		// late stop_owed cancel ACK), only clear stop_owed=0 and preserve the
+		// existing terminal status and ResultJSON verbatim.
+		if isTerminalPeerState(freshLink.State) || isTerminalPeerState(freshTask.Status) {
+			effectiveStatus = swarm.TaskStatus(freshTask.Status)
+			if !isTerminalPeerState(freshTask.Status) {
+				effectiveStatus = swarm.TaskStatus(freshLink.State)
+			}
+			_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
+				tx.PeerLink.StopOwed.Value(0),
+				tx.PeerLink.Freshness.Value(freshnessLive),
+				tx.PeerLink.ReconnectDeadlineAt.Null(),
+				tx.PeerLink.UpdatedAt.Value(nowISO),
+			)
+			return nil, nil
+		}
+
+		// Local task is still non-terminal: align strictly to the remote peer's
+		// authoritative terminal status (never overwrite a remote completed or
+		// failed outcome with "cancelled").
+		targetStatus := swarm.SwarmTaskCancelled
+		resJSON := mustMarshalJSONString(map[string]any{"cancelled": true, "reason": cleanReason})
+		if isTerminalPeerState(ackStatus) && ackStatus != string(swarm.SwarmTaskCancelled) {
+			targetStatus = swarm.TaskStatus(ackStatus)
+			if len(ack.Result) > 0 && string(ack.Result) != "null" {
+				resJSON = string(ack.Result)
+			} else {
+				resJSON = ""
+			}
+		}
+
+		if resJSON != "" {
+			if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
+				tx.PeerLink.State.Value(string(targetStatus)),
+				tx.PeerLink.StopOwed.Value(0),
+				tx.PeerLink.Freshness.Value(freshnessLive),
+				tx.PeerLink.ReconnectDeadlineAt.Null(),
+				tx.PeerLink.ResultJSON.Value(resJSON),
+				tx.PeerLink.LastSyncedAt.Value(nowISO),
+				tx.PeerLink.UpdatedAt.Value(nowISO),
+			); uErr != nil {
+				return nil, uErr
+			}
+		} else {
+			if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
+				tx.PeerLink.State.Value(string(targetStatus)),
+				tx.PeerLink.StopOwed.Value(0),
+				tx.PeerLink.Freshness.Value(freshnessLive),
+				tx.PeerLink.ReconnectDeadlineAt.Null(),
+				tx.PeerLink.LastSyncedAt.Value(nowISO),
+				tx.PeerLink.UpdatedAt.Value(nowISO),
+			); uErr != nil {
+				return nil, uErr
+			}
+		}
+
+		nextRev := freshTask.Revision + 1
+		if resJSON != "" {
+			if _, uErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(freshTask.ID)).UpdateSimple(
+				tx.DelegationTask.Status.Value(string(targetStatus)),
+				tx.DelegationTask.ResultJSON.Value(resJSON),
+				tx.DelegationTask.Revision.Value(nextRev),
+				tx.DelegationTask.UpdatedAt.Value(nowISO),
+			); uErr != nil {
+				return nil, uErr
+			}
+			freshTask.ResultJSON = &resJSON
+		} else {
+			if _, uErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(freshTask.ID)).UpdateSimple(
+				tx.DelegationTask.Status.Value(string(targetStatus)),
+				tx.DelegationTask.Revision.Value(nextRev),
+				tx.DelegationTask.UpdatedAt.Value(nowISO),
+			); uErr != nil {
+				return nil, uErr
+			}
+		}
+		freshTask.Status = string(targetStatus)
+		freshTask.Revision = nextRev
+		freshTask.UpdatedAt = nowISO
+		finalTask = freshTask
+		effectiveStatus = targetStatus
+		didTransition = true
+
+		matchRefs := []string{freshTask.ID, freshLink.ID}
+		if freshTask.ActiveDispatchID != nil && *freshTask.ActiveDispatchID != "" {
+			_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*freshTask.ActiveDispatchID)).UpdateSimple(
+				tx.DelegationDispatch.Status.Value(string(targetStatus)),
 				tx.DelegationDispatch.EndedAt.Value(nowISO),
 			)
-			matchRefs = append(matchRefs, *taskRow.ActiveDispatchID)
+			matchRefs = append(matchRefs, *freshTask.ActiveDispatchID)
 		}
 		var events []dal.OutboxEvent
 		if s.cfg.EventWaits != nil {
@@ -2045,25 +2290,27 @@ func (s *Service) commitConfirmedPeerCancel(
 		return nil, err
 	}
 
-	if s.cfg.Swarm != nil {
-		s.cfg.Swarm.NotifyExternalTaskState(ctx, taskRow, derefStr(taskRow.ActiveDispatchID), link.RemoteBotRef, swarm.SwarmTaskCancelled, taskRow.ResultJSON)
-	}
-	if len(resolvedWaits) > 0 && s.cfg.EventWaits != nil {
-		s.cfg.EventWaits.DispatchResolvedWakes(ctx, resolvedWaits, fmt.Sprintf("Cross-peer delegation %q was cancelled.", taskRow.Title))
+	if didTransition {
+		if s.cfg.Swarm != nil {
+			s.cfg.Swarm.NotifyExternalTaskState(ctx, finalTask, derefStr(finalTask.ActiveDispatchID), link.RemoteBotRef, effectiveStatus, finalTask.ResultJSON)
+		}
+		if len(resolvedWaits) > 0 && s.cfg.EventWaits != nil {
+			s.cfg.EventWaits.DispatchResolvedWakes(ctx, resolvedWaits, fmt.Sprintf("Cross-peer delegation %q settled as %s.", finalTask.Title, effectiveStatus))
+		}
 	}
 
-	tv, _ := s.hydrateShadowTask(ctx, taskRow)
-	dispRow := s.loadActiveDispatch(ctx, taskRow)
+	tv, _ := s.hydrateShadowTask(ctx, finalTask)
+	dispRow := s.loadActiveDispatch(ctx, finalTask)
 	var dvPtr *swarm.DispatchView
 	if dispRow != nil {
-		dv := makeShadowDispatchView(dispRow, taskRow.Status)
+		dv := makeShadowDispatchView(dispRow, finalTask.Status)
 		dvPtr = &dv
 	}
 	return &DelegateCancelResult{
-		TaskID:       taskRow.ID,
-		DispatchID:   taskRow.ActiveDispatchID,
-		Status:       swarm.SwarmTaskCancelled,
-		RunCancelled: runCancelled,
+		TaskID:       finalTask.ID,
+		DispatchID:   finalTask.ActiveDispatchID,
+		Status:       effectiveStatus,
+		RunCancelled: ack.RunCancelled && effectiveStatus == swarm.SwarmTaskCancelled,
 		Reason:       cleanReason,
 		Task:         tv,
 		Dispatch:     dvPtr,

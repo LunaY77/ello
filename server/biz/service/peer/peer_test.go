@@ -197,6 +197,13 @@ func TestSanitizePeerPlainTextAntiInjection(t *testing.T) {
 			wantHas:    "safe",
 			wantNotHas: []string{"JAVASCRIPT:", "DATA:", "VbScript:", "\u202e", "\u200b", "\u2066"},
 		},
+		{
+			name:       "fixed-point strips nested html tags and entity-obfuscated schemes",
+			input:      "Run <scr<script>ipt>alert(1)</script> and javas&#x09;cript:evil() java&#x73;cript:x &lt;img src=x onerror=alert(1)&gt; [[click](javascript:x)](https://evil.test) ok",
+			singleLine: true,
+			wantHas:    "ok",
+			wantNotHas: []string{"<script", "</script", "javascript:", "onerror=", "<img", "https://evil.test"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -464,6 +471,29 @@ func TestValidateProxyPathAndQuerySecurity(t *testing.T) {
 		"/v1/bots/%5csettings",
 		"/v1/bots\x00/inbox",
 		"/v1/bots#frag",
+		// Multi-layer URL encoding (%2525...) & residual '%' probes:
+		"/v1/%2525252569nbox",
+		"/v1/%2525252570airing/codes",
+		"/v1/%252569nbox/inb_1/resolve",
+		"/v1/%2561uth/stream-ticket",
+		"/v1/bots/%252e%252e/inbox",
+		"/v1/bots/100%",
+		// Expanded control-plane denylist & mixed case:
+		"/v1/auth",
+		"/v1/auth/stream-ticket",
+		"/v1/Auth/stream-ticket",
+		"/V1/Auth/stream-ticket",
+		"/v1/ws",
+		"/v1/ws/extra",
+		"/v1/events/stream",
+		"/v1/events/stream?cursor=0",
+		"/v1/hosts",
+		"/v1/hosts/bridge",
+		"/v1/connectors",
+		"/v1/connectors/con_1",
+		// Dot path segments:
+		"/v1/./bots",
+		"/v1/bots/.",
 	}
 	for _, raw := range denied {
 		got, err := ValidateProxyPathAndQuery(raw)
@@ -990,4 +1020,322 @@ func TestLateDelegateEventAfterGraceExpiryPreservesTerminalState(t *testing.T) {
 	if err != nil || taskRow.Status != "failed" {
 		t.Fatalf("expected delegation_tasks.status to stay 'failed', got %+v err=%v", taskRow, err)
 	}
+}
+
+func TestDecisionWantsApproveShorthandStrings(t *testing.T) {
+	cases := []struct {
+		name string
+		dec  any
+		want bool
+	}{
+		{name: "plain deny", dec: "deny", want: false},
+		{name: "uppercase DENY", dec: " DENY ", want: false},
+		{name: "plain reject", dec: "reject", want: false},
+		{name: "raw json string deny", dec: json.RawMessage(`"deny"`), want: false},
+		{name: "raw json string reject", dec: json.RawMessage(`"reject"`), want: false},
+		{name: "object deny", dec: map[string]string{"decision": "deny"}, want: false},
+		{name: "object reject", dec: map[string]string{"decision": "reject"}, want: false},
+		{name: "plain allow_once", dec: "allow_once", want: true},
+		{name: "plain always_allow", dec: "always_allow", want: true},
+		{name: "object always_allow", dec: map[string]string{"decision": "always_allow"}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decisionWantsApprove(tc.dec); got != tc.want {
+				t.Fatalf("decisionWantsApprove(%#v) = %v, want %v", tc.dec, got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeTriggerTransport struct {
+	mu      sync.Mutex
+	online  bool
+	calls   int
+	onFirst func()
+	blockCh chan struct{}
+	doneCh  chan struct{}
+}
+
+func (f *fakeTriggerTransport) Start(context.Context) error               { return nil }
+func (f *fakeTriggerTransport) Close(context.Context) error               { return nil }
+func (f *fakeTriggerTransport) EnsurePeerLoop(string)                     {}
+func (f *fakeTriggerTransport) EnsurePeerLoopAfter(string, time.Duration) {}
+func (f *fakeTriggerTransport) StopPeerLoop(string, int, string) int      { return 0 }
+func (f *fakeTriggerTransport) IsOnline(string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.online
+}
+
+func (f *fakeTriggerTransport) SendRPC(_ context.Context, _ string, _ string, _ string, _ json.RawMessage, _ time.Duration) (json.RawMessage, error) {
+	f.mu.Lock()
+	f.calls++
+	n := f.calls
+	f.mu.Unlock()
+	if n == 1 {
+		if f.onFirst != nil {
+			f.onFirst()
+		}
+		<-f.blockCh
+	}
+	if n == 2 && f.doneCh != nil {
+		close(f.doneCh)
+	}
+	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func TestTriggerOutboxDrainRetriggersDuringInFlightDrain(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	peerRow := seedPairedServer(t, pair, "srv_retrigger", "retrigger-peer", "sha256:fpretrig")
+	ctx := context.Background()
+
+	ft := &fakeTriggerTransport{
+		online:  true,
+		blockCh: make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+	svc.transport = ft
+
+	// Enqueue first item and start draining; while item 1 RPC is in-flight,
+	// enqueue item 2 and fire TriggerOutboxDrain -> drainAgain dirty flag MUST
+	// immediately trigger a second drain pass upon completion of pass 1.
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, err := svc.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
+			PeerID:          peerRow.ID,
+			ConversationKey: "conv_retrig_1",
+			RequestID:       "req_retrig_1",
+			Method:          rpcMethodBotsSync,
+			Payload:         map[string]any{"n": 1},
+		}, clk.Now())
+		return nil, err
+	}); err != nil {
+		t.Fatalf("enqueue item 1: %v", err)
+	}
+
+	ft.onFirst = func() {
+		_ = pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			_, err := svc.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
+				PeerID:          peerRow.ID,
+				ConversationKey: "conv_retrig_2",
+				RequestID:       "req_retrig_2",
+				Method:          rpcMethodBotsSync,
+				Payload:         map[string]any{"n": 2},
+			}, clk.Now())
+			return nil, err
+		})
+		svc.TriggerOutboxDrain(ctx, peerRow.ID)
+		close(ft.blockCh)
+	}
+
+	svc.TriggerOutboxDrain(ctx, peerRow.ID)
+	select {
+	case <-ft.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected drainAgain dirty flag to immediately drain second outbox item")
+	}
+
+	closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = svc.Close(closeCtx)
+
+	var ackedCnt int64
+	if err := pair.ReaderDB.WithContext(ctx).Model(&model.PeerOutbox{}).
+		Where("peer_id = ? AND status = ?", peerRow.ID, OutboxStatusAcked).
+		Count(&ackedCnt).Error; err != nil {
+		t.Fatalf("count acked: %v", err)
+	}
+	if ackedCnt != 2 {
+		t.Fatalf("expected both outbox items acked via drainAgain retrigger, got %d", ackedCnt)
+	}
+}
+
+func TestInboundOrphanRecoveryUnifiesRestartedSemantics(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	peerRow := seedPairedServer(t, pair, "srv_orphan_init", "orphan-init", "sha256:fporph")
+	ctx := context.Background()
+	nowISO := dal.FormatISO(clk.Now())
+
+	linkID, _ := constants.NewPrefixedID(constants.PrefixPeerLink)
+	startWireBytes, _ := json.Marshal(peerDelegateStartWire{
+		InitiatorLinkID: "plink_remote_init_1",
+		InitiatorTaskID: "task_remote_init_1",
+	})
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+			ID: linkID, PeerID: peerRow.ID, PeerServerID: peerRow.ServerID,
+			Direction: "inbound", Kind: "delegate", OriginHop: 1,
+			ConversationKey: "plink_remote_init_1", LocalRefID: "task_local_orphan_1",
+			RemoteRefID: "task_remote_init_1", RemoteBotRef: "worker-bot",
+			State: "running", Freshness: freshnessLive,
+			PayloadJSON: string(startWireBytes), CreatedAt: nowISO, UpdatedAt: nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed inbound link: %v", err)
+	}
+
+	// Simulate exact swarm.convergeOrphanTaskToFailed payload for dispatch_run=true.
+	orphanRes := `{"failure_summary":"Worker run terminated unexpectedly before completing the task.","orphan_recovered":true}`
+	note := "Worker run terminated unexpectedly before completing the task."
+	task := &model.DelegationTask{
+		ID:         "task_local_orphan_1",
+		Status:     "failed",
+		Revision:   2,
+		ResultJSON: &orphanRes,
+	}
+	disp := &model.DelegationDispatch{
+		ID:           "disp_local_orphan_1",
+		TaskID:       task.ID,
+		Status:       "failed",
+		ProgressNote: &note,
+	}
+
+	var drainPeerID string
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		pid, err := svc.NotifyTaskUpdatedInTx(ctx, tx, task, disp, nowISO)
+		drainPeerID = pid
+		return nil, err
+	}); err != nil {
+		t.Fatalf("NotifyTaskUpdatedInTx: %v", err)
+	}
+	if drainPeerID != peerRow.ID {
+		t.Fatalf("expected drainPeerID=%q, got %q", peerRow.ID, drainPeerID)
+	}
+
+	obx, err := pair.ReaderQuery.PeerOutbox.WithContext(ctx).
+		Where(pair.ReaderQuery.PeerOutbox.PeerID.Eq(peerRow.ID)).First()
+	if err != nil {
+		t.Fatalf("load enqueued outbox: %v", err)
+	}
+	var ev peerDelegateEventWire
+	if err := json.Unmarshal([]byte(obx.PayloadJSON), &ev); err != nil {
+		t.Fatalf("decode outbox event: %v", err)
+	}
+	if !ev.Restarted || ev.ErrorCode != errno.HostUnavailable.Code || !strings.Contains(string(ev.Result), `"restarted":true`) {
+		t.Fatalf("expected unified restarted=true + host.unavailable outbox event, got %+v raw=%s", ev, obx.PayloadJSON)
+	}
+}
+
+func TestStopOwedCancelVsCompletedBothInterleavings(t *testing.T) {
+	goldResult := `{"artifact":"gold-interleave","score":100}`
+
+	seedRunningOutbound := func(t *testing.T, pair *dal.DBPair, peerRow *model.PairedServer, suffix string, nowISO string) (*model.PeerLink, *model.DelegationTask) {
+		t.Helper()
+		ctx := context.Background()
+		botID := "bot_il_" + suffix
+		sessID := "sess_il_" + suffix
+		taskID := "task_il_" + suffix
+		linkID := "plink_il_" + suffix
+		link := &model.PeerLink{
+			ID: linkID, PeerID: peerRow.ID, PeerServerID: peerRow.ServerID,
+			Direction: "outbound", Kind: "delegate", OriginHop: 0,
+			ConversationKey: linkID, LocalRefID: taskID, LocalBotID: &botID, LocalSessionID: &sessID,
+			RemoteBotRef: "remote-worker", State: "running", StopOwed: 1,
+			Freshness: freshnessUnverifiable, PayloadJSON: "{}", CreatedAt: nowISO, UpdatedAt: nowISO,
+		}
+		task := &model.DelegationTask{
+			ID: taskID, SwarmID: "swm_il_" + suffix, CoordinatorSessionID: sessID, OriginBotID: &botID,
+			Title: "Interleave " + suffix, SpecJSON: "{}", Status: "running",
+			MaxAttempts: 1, Depth: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}
+		if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+				ID: botID, Name: "Lead" + suffix, NameKey: "lead" + suffix,
+				DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
+				Enabled: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+			}); err != nil {
+				return nil, err
+			}
+			if err := tx.Session.WithContext(ctx).Create(&model.Session{
+				ID: sessID, BotID: botID, SessionKind: "home", Title: "Home",
+				HarnessID: "native", Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+			}); err != nil {
+				return nil, err
+			}
+			if err := tx.DelegationTask.WithContext(ctx).Create(task); err != nil {
+				return nil, err
+			}
+			return nil, tx.PeerLink.WithContext(ctx).Create(link)
+		}); err != nil {
+			t.Fatalf("seed %s: %v", suffix, err)
+		}
+		return link, task
+	}
+
+	t.Run("completed_event_first_then_late_cancel_ack", func(t *testing.T) {
+		clk := newSyncClock(time.Date(2026, 12, 27, 11, 0, 0, 0, time.UTC))
+		svc, pair := openTestPeerService(t, clk, 16)
+		peerRow := seedPairedServer(t, pair, "srv_il_1", "il-1", "sha256:fpil1")
+		nowISO := dal.FormatISO(clk.Now())
+		link, task := seedRunningOutbound(t, pair, peerRow, "a", nowISO)
+		ctx := context.Background()
+
+		// 1) Remote completed event arrives first.
+		evRaw, _ := json.Marshal(peerDelegateEventWire{
+			RequestID:       "req_il_a_done",
+			InitiatorLinkID: link.ID,
+			InitiatorTaskID: task.ID,
+			Status:          "completed",
+			Result:          json.RawMessage(goldResult),
+		})
+		if _, err := svc.handleInboundDelegateEvent(ctx, peerRow, evRaw); err != nil {
+			t.Fatalf("handleInboundDelegateEvent: %v", err)
+		}
+		// 2) Late cancel ACK arrives afterwards (even if it claimed cancelled).
+		res, err := svc.commitConfirmedPeerCancel(ctx, link, task, peerDelegateCancelAck{
+			OK: true, RunCancelled: false, Status: "cancelled",
+		}, nil, nowISO)
+		if err != nil {
+			t.Fatalf("commitConfirmedPeerCancel: %v", err)
+		}
+		if res.Status != "completed" || res.StopOwed {
+			t.Fatalf("expected completed with stop_owed=false, got %+v", res)
+		}
+		gotTask, _ := pair.ReaderQuery.DelegationTask.WithContext(ctx).Where(pair.ReaderQuery.DelegationTask.ID.Eq(task.ID)).First()
+		gotLink, _ := pair.ReaderQuery.PeerLink.WithContext(ctx).Where(pair.ReaderQuery.PeerLink.ID.Eq(link.ID)).First()
+		if gotTask.Status != "completed" || gotLink.State != "completed" || gotLink.StopOwed != 0 ||
+			gotTask.ResultJSON == nil || !strings.Contains(*gotTask.ResultJSON, "gold-interleave") {
+			t.Fatalf("lost completed state/result: task=%+v link=%+v", gotTask, gotLink)
+		}
+	})
+
+	t.Run("cancel_ack_with_completed_first_then_late_completed_event", func(t *testing.T) {
+		clk := newSyncClock(time.Date(2026, 12, 27, 11, 0, 0, 0, time.UTC))
+		svc, pair := openTestPeerService(t, clk, 16)
+		peerRow := seedPairedServer(t, pair, "srv_il_2", "il-2", "sha256:fpil2")
+		nowISO := dal.FormatISO(clk.Now())
+		link, task := seedRunningOutbound(t, pair, peerRow, "b", nowISO)
+		ctx := context.Background()
+
+		// 1) Cancel ACK returns first carrying remote's authoritative completed + ResultJSON.
+		res, err := svc.commitConfirmedPeerCancel(ctx, link, task, peerDelegateCancelAck{
+			OK: true, RunCancelled: false, Status: "completed", Result: json.RawMessage(goldResult),
+		}, nil, nowISO)
+		if err != nil {
+			t.Fatalf("commitConfirmedPeerCancel: %v", err)
+		}
+		if res.Status != "completed" || res.StopOwed {
+			t.Fatalf("expected completed with stop_owed=false, got %+v", res)
+		}
+		// 2) Duplicate remote completed event arrives afterwards -> ignored_stale without regression.
+		evRaw, _ := json.Marshal(peerDelegateEventWire{
+			RequestID:       "req_il_b_done",
+			InitiatorLinkID: link.ID,
+			InitiatorTaskID: task.ID,
+			Status:          "completed",
+			Result:          json.RawMessage(goldResult),
+		})
+		ackRaw, err := svc.handleInboundDelegateEvent(ctx, peerRow, evRaw)
+		if err != nil || !strings.Contains(string(ackRaw), `"ignored_stale":true`) {
+			t.Fatalf("expected ignored_stale ack on trailing completed event, got raw=%s err=%v", ackRaw, err)
+		}
+		gotTask, _ := pair.ReaderQuery.DelegationTask.WithContext(ctx).Where(pair.ReaderQuery.DelegationTask.ID.Eq(task.ID)).First()
+		gotLink, _ := pair.ReaderQuery.PeerLink.WithContext(ctx).Where(pair.ReaderQuery.PeerLink.ID.Eq(link.ID)).First()
+		if gotTask.Status != "completed" || gotLink.State != "completed" || gotLink.StopOwed != 0 ||
+			gotTask.ResultJSON == nil || !strings.Contains(*gotTask.ResultJSON, "gold-interleave") {
+			t.Fatalf("lost completed state/result: task=%+v link=%+v", gotTask, gotLink)
+		}
+	})
 }

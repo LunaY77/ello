@@ -626,12 +626,41 @@ func (s *Service) handleInboundDelegateFollowup(
 			}
 			callerSessionID := strings.TrimSpace(taskRow.CoordinatorSessionID)
 
+			// Resolve the effective target Bot BEFORE invoking Swarm.Followup
+			// and enforce peer_allowances fail-closed so a peer cannot switch
+			// to a denied/protected Bot via --to or continue on a Bot whose
+			// policy was downgraded to deny.
+			prevBotID := strings.TrimSpace(derefStr(taskRow.AssignedBotID))
+			if prevBotID == "" {
+				prevBotID = strings.TrimSpace(derefStr(link.LocalBotID))
+			}
+			targetRef := strings.TrimSpace(wire.To)
+			if targetRef == "" {
+				targetRef = prevBotID
+			}
+			router := routing.NewScopedBotRouter(s.db)
+			targetBot, bErr := router.LookupTargetBot(ctx, targetRef)
+			if bErr != nil {
+				return nil, bErr
+			}
+			policy := s.lookupInboundPolicy(ctx, peerRow.Fingerprint, targetBot.ID)
+			if policy == policyDeny {
+				return nil, errno.AuthForbidden.WithMessage(
+					fmt.Sprintf("Inbound peer delegation followup from %q to bot %q is denied by policy.", peerRow.Name, targetBot.Name),
+				)
+			}
+			if targetBot.ID != prevBotID && policy != policyAlwaysAllow {
+				return nil, errno.AuthForbidden.WithMessage(
+					fmt.Sprintf("Cannot switch inbound peer delegation from %q to protected bot %q without always_allow policy.", peerRow.Name, targetBot.Name),
+				)
+			}
+
 			now := s.nowFunc()
 			nowISO := dal.FormatISO(now)
 			var receiptResp json.RawMessage
 			if _, err := s.cfg.Swarm.Followup(ctx, swarm.FollowupTaskInput{
 				TaskID:          link.LocalRefID,
-				To:              wire.To,
+				To:              targetBot.ID,
 				CallerSessionID: callerSessionID,
 				CallerBotID:     callerBotID,
 				Instruction:     wire.Instruction,
@@ -644,6 +673,8 @@ func (s *Service) handleInboundDelegateFollowup(
 				DispatchRun:     wire.DispatchRun,
 				OnPersistedTx: func(txCtx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error {
 					if _, uErr := tx.PeerLink.WithContext(txCtx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+						tx.PeerLink.LocalBotID.Value(targetBot.ID),
+						tx.PeerLink.RemoteBotRef.Value(targetBot.Name),
 						tx.PeerLink.LocalDispatchID.Value(disp.ID),
 						tx.PeerLink.LocalSessionID.Value(disp.SessionID),
 						tx.PeerLink.State.Value("running"),
@@ -704,6 +735,11 @@ func (s *Service) handleInboundDelegateCancel(
 			now := s.nowFunc()
 			nowISO := dal.FormatISO(now)
 			runCancelled := false
+			finalStatus := string(swarm.SwarmTaskCancelled)
+			if isTerminalPeerState(link.State) {
+				finalStatus = link.State
+			}
+			var finalResult json.RawMessage
 
 			if link.LocalRefID != "" && s.cfg.Swarm != nil {
 				res, cErr := s.cfg.Swarm.Cancel(ctx, swarm.CancelTaskInput{
@@ -716,21 +752,35 @@ func (s *Service) handleInboundDelegateCancel(
 				if res != nil {
 					runCancelled = res.RunCancelled
 				}
+				// Always inspect the authoritative persisted task status so a
+				// late stop_owed cancel arriving after offline completion never
+				// overwrites completed/failed results or misreports "cancelled".
+				if tRow, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+					Where(s.db.ReaderQuery.DelegationTask.ID.Eq(link.LocalRefID)).
+					First(); tErr == nil && tRow != nil && isTerminalPeerState(tRow.Status) {
+					finalStatus = tRow.Status
+					if tRow.ResultJSON != nil && strings.TrimSpace(*tRow.ResultJSON) != "" {
+						finalResult = json.RawMessage(*tRow.ResultJSON)
+					}
+				}
 			}
 
 			ack := peerDelegateCancelAck{
 				OK:           true,
 				RunCancelled: runCancelled,
-				Status:       "cancelled",
+				Status:       finalStatus,
+				Result:       finalResult,
 			}
 			var receiptResp json.RawMessage
 			if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-				_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
-					tx.PeerLink.State.Value("cancelled"),
+				if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+					tx.PeerLink.State.Value(finalStatus),
 					tx.PeerLink.StopOwed.Value(0),
 					tx.PeerLink.UpdatedAt.Value(nowISO),
-				)
-				if link.InboxItemID != nil && *link.InboxItemID != "" {
+				); uErr != nil {
+					return nil, uErr
+				}
+				if finalStatus == string(swarm.SwarmTaskCancelled) && link.InboxItemID != nil && *link.InboxItemID != "" {
 					_, _ = tx.InboxItem.WithContext(ctx).
 						Where(tx.InboxItem.ID.Eq(*link.InboxItemID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
 						UpdateSimple(tx.InboxItem.State.Value(string(inbox.StateCancelled)), tx.InboxItem.ResolvedAt.Value(nowISO))
@@ -830,6 +880,12 @@ func (s *Service) handleInboundDelegateEvent(
 				// sender's outbox drains without poisoning.
 				if isTerminalPeerState(freshLink.State) || (tRow != nil && isTerminalPeerState(tRow.Status)) {
 					ignoredStale = true
+					if freshLink.StopOwed != 0 {
+						_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
+							tx.PeerLink.StopOwed.Value(0),
+							tx.PeerLink.UpdatedAt.Value(nowISO),
+						)
+					}
 					curState := freshLink.State
 					if tRow != nil && isTerminalPeerState(tRow.Status) {
 						curState = tRow.Status
@@ -849,9 +905,14 @@ func (s *Service) handleInboundDelegateEvent(
 				}
 
 				linkState := string(newStatus)
+				nextStopOwed := freshLink.StopOwed
+				if isTerminal {
+					nextStopOwed = 0
+				}
 				if resStr != "" {
 					if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
 						tx.PeerLink.State.Value(linkState),
+						tx.PeerLink.StopOwed.Value(nextStopOwed),
 						tx.PeerLink.Freshness.Value(freshnessLive),
 						tx.PeerLink.ReconnectDeadlineAt.Null(),
 						tx.PeerLink.ResultJSON.Value(resStr),
@@ -865,6 +926,7 @@ func (s *Service) handleInboundDelegateEvent(
 				} else {
 					if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
 						tx.PeerLink.State.Value(linkState),
+						tx.PeerLink.StopOwed.Value(nextStopOwed),
 						tx.PeerLink.Freshness.Value(freshnessLive),
 						tx.PeerLink.ReconnectDeadlineAt.Null(),
 						tx.PeerLink.LastSyncedAt.Value(nowISO),
@@ -1117,6 +1179,47 @@ func (s *Service) enqueueInboundTaskUpdateInTx(
 		resRaw = json.RawMessage(*task.ResultJSON)
 	}
 
+	// Unify crash-orphan restart semantics whether converged by
+	// swarm.RecoverOrphanRunningTasks (dispatch_run=true) or by
+	// peer.RecoverOrphanedLinksOnStartup so the initiating peer always
+	// receives restarted=true + host.unavailable immediately on reconnect.
+	var (
+		restarted bool
+		errCode   string
+		errMsg    string
+	)
+	if task.Status == string(swarm.SwarmTaskFailed) && len(resRaw) > 0 {
+		var meta map[string]any
+		if json.Unmarshal(resRaw, &meta) == nil && meta != nil {
+			orphanRec, _ := meta["orphan_recovered"].(bool)
+			restartedFlag, _ := meta["restarted"].(bool)
+			if ec, ok := meta["error_code"].(string); ok {
+				errCode = strings.TrimSpace(ec)
+			}
+			if fs, ok := meta["failure_summary"].(string); ok {
+				errMsg = strings.TrimSpace(fs)
+			}
+			if orphanRec || restartedFlag {
+				restarted = true
+				if errCode == "" {
+					errCode = errno.HostUnavailable.Code
+				}
+				if errMsg == "" {
+					errMsg = "Remote peer restarted while delegation was running."
+				}
+				if summary == "" {
+					summary = errMsg
+				}
+				meta["restarted"] = true
+				meta["error_code"] = errCode
+				meta["failure_summary"] = errMsg
+				if normalized, mErr := json.Marshal(meta); mErr == nil {
+					resRaw = json.RawMessage(normalized)
+				}
+			}
+		}
+	}
+
 	evWire := peerDelegateEventWire{
 		InitiatorLinkID: wire.InitiatorLinkID,
 		InitiatorTaskID: wire.InitiatorTaskID,
@@ -1126,6 +1229,9 @@ func (s *Service) enqueueInboundTaskUpdateInTx(
 		Status:          task.Status,
 		Summary:         summary,
 		Result:          resRaw,
+		ErrorCode:       errCode,
+		ErrorMessage:    errMsg,
+		Restarted:       restarted,
 	}
 
 	var coalescePtr *string
@@ -1152,10 +1258,19 @@ func (s *Service) enqueueInboundTaskUpdateInTx(
 		now = s.nowFunc()
 	}
 
-	_, _ = pl.WithContext(ctx).Where(pl.ID.Eq(link.ID)).UpdateSimple(
-		pl.State.Value(task.Status),
-		pl.UpdatedAt.Value(nowISO),
-	)
+	if errCode != "" || errMsg != "" {
+		_, _ = pl.WithContext(ctx).Where(pl.ID.Eq(link.ID)).UpdateSimple(
+			pl.State.Value(task.Status),
+			pl.ErrorCode.Value(errCode),
+			pl.ErrorMessage.Value(errMsg),
+			pl.UpdatedAt.Value(nowISO),
+		)
+	} else {
+		_, _ = pl.WithContext(ctx).Where(pl.ID.Eq(link.ID)).UpdateSimple(
+			pl.State.Value(task.Status),
+			pl.UpdatedAt.Value(nowISO),
+		)
+	}
 	if _, oErr := s.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
 		PeerID:          link.PeerID,
 		ConversationKey: link.ConversationKey,

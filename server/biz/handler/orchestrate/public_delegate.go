@@ -134,6 +134,18 @@ func (h *Handler) execPublicDelegateBatch(
 	if h.peer == nil {
 		return DelegateStartResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
 	}
+	// Pre-flight check all non-queued remote peer targets before persisting
+	// any local or remote item so an offline peer fails the batch atomically
+	// instead of leaving half-dispatched dirty items.
+	mustBeOnlinePeers := make([]string, 0, len(itemPeers))
+	for i, peerRef := range itemPeers {
+		if peerRef != "" && !itemQueues[i] {
+			mustBeOnlinePeers = append(mustBeOnlinePeers, peerRef)
+		}
+	}
+	if err := h.peer.EnsurePeersOnline(ctx, mustBeOnlinePeers); err != nil {
+		return DelegateStartResponse{}, err
+	}
 	results := make([]swarm.SpawnResult, 0, len(specs))
 	sharedSwarm := req.SwarmId
 	resolvedSwarm := derefTrimmed(req.SwarmId)

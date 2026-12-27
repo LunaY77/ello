@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -8,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1445,5 +1448,583 @@ func TestDualServerFollowupIDORBatchAndRevokeRepairFlow(t *testing.T) {
 		Where(nodeB.App.DB.ReaderQuery.InboxItem.ID.Eq(cardID)).First()
 	if err != nil || inbRow.State == "resolved" {
 		t.Fatalf("revoked peer_ask inbox card must not become resolved/approved: row=%+v err=%v", inbRow, err)
+	}
+}
+
+// sendRawHTTPWire sends an HTTP/1.1 request with an exact un-normalized request
+// target (preserving multi-layer %25 encoding and uppercase /V1/ paths) so Go's
+// net/http client never cleans or re-encodes the target before Hertz parses it.
+func sendRawHTTPWire(t *testing.T, baseURL, method, rawTarget, bearerToken string, extraHeaders map[string]string) (int, string) {
+	t.Helper()
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse baseURL %q: %v", baseURL, err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", u.Host, err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	var reqBuf strings.Builder
+	fmt.Fprintf(&reqBuf, "%s %s HTTP/1.1\r\n", method, rawTarget)
+	fmt.Fprintf(&reqBuf, "Host: %s\r\n", u.Host)
+	fmt.Fprintf(&reqBuf, "Connection: close\r\n")
+	if bearerToken != "" {
+		fmt.Fprintf(&reqBuf, "Authorization: Bearer %s\r\n", bearerToken)
+	}
+	for k, v := range extraHeaders {
+		fmt.Fprintf(&reqBuf, "%s: %s\r\n", k, v)
+	}
+	reqBuf.WriteString("\r\n")
+	if _, err := io.WriteString(conn, reqBuf.String()); err != nil {
+		t.Fatalf("write raw HTTP request: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
+	if err != nil {
+		t.Fatalf("read raw HTTP response for %s %s: %v", method, rawTarget, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// TestMultiServerRound2RedTeamSecurityAndDistributedBoundaries exercises all 5
+// Round-2 red-team blockers plus batch atomic offline pre-check over real
+// dual/triple ello-server instances, SQLite WAL pools, and WebSocket tunnels:
+//  1. Multi-layer %25 URL encoding over raw HTTP & direct WS peer.proxy.http
+//     plus /V1/Auth/stream-ticket, /v1/auth/*, /v1/events/stream, /v1/hosts,
+//     /v1/connectors, /v1/ws denylist enforcement;
+//  2. Inbound delegate followup peer_allowances enforcement (blocking switch
+//     to deny/ask Bots and blocking continuation after downgrade to deny);
+//  3. Offline stop_owed=1 cancel racing against offline remote completed
+//     preserves completed + ResultJSON on both ends with stop_owed==0;
+//  4. StatusDelegateOnPeer SQL-pushed RoleAgentRun pagination (no empty page
+//     when sibling Bots create newer tasks beyond limit);
+//  5. Triple-server A -> B(S1) -> local mail --new-session(S2) -> --on C
+//     1-hop trampoline bypass blocked with 403 common.policy_blocked;
+//  6. Mixed batch delegation atomic offline pre-check (503, zero dirty tasks).
+func TestMultiServerRound2RedTeamSecurityAndDistributedBoundaries(t *testing.T) {
+	ctx := context.Background()
+	nodeA := startPeerTestNode(t, "rt-alpha", "", 3*time.Hour)
+	nodeB := startPeerTestNode(t, "rt-beta", "", 3*time.Hour)
+	nodeC := startPeerTestNode(t, "rt-gamma", "", 3*time.Hour)
+
+	botA1, sessA1 := nodeA.SeedBotAndHomeSession(t, "bot-a1")
+	botBAllowed, _ := nodeB.SeedBotAndHomeSession(t, "allowed-bot")
+	nodeC.SeedBotAndHomeSession(t, "gamma-bot")
+
+	createBot := func(n *testPeerNode, name string) (string, string) {
+		t.Helper()
+		resp, body := n.DoJSON(t, http.MethodPost, "/v1/bots", n.App.APIToken, nil, map[string]any{
+			"name":                    name,
+			"role":                    "test bot",
+			"default_harness_id":      "native",
+			"default_permission_mode": "accept_edits",
+		})
+		if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+			t.Fatalf("create bot %s on %s failed (%d): %s", name, n.Name, resp.StatusCode, body)
+		}
+		var out struct {
+			ID            string `json:"id"`
+			HomeSessionID string `json:"home_session_id"`
+		}
+		_ = json.Unmarshal(body, &out)
+		return out.ID, out.HomeSessionID
+	}
+
+	botA2, sessA2 := createBot(nodeA, "bot-a2")
+	botBDenied, _ := createBot(nodeB, "denied-bot")
+	botBGuarded, _ := createBot(nodeB, "guarded-bot")
+	botBLocal2, _ := createBot(nodeB, "beta-local2")
+
+	// Pair A <-> B and B <-> C.
+	peerBOnA := pairNodes(t, nodeA, nodeB, "beta", true, true)
+	peerCOnB := pairNodes(t, nodeB, nodeC, "gamma", true, true)
+
+	// Grant global "*" always_allow on B for A so we test proxy denylist &
+	// per-bot deny/ask overrides strictly against a globally trusted peer.
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"policy": "always_allow",
+	})
+	_, _ = nodeC.DoJSON(t, http.MethodPost, "/v1/peers/rt-beta/allowances", nodeC.App.APIToken, nil, map[string]any{
+		"policy": "always_allow",
+	})
+
+	// =========================================================================
+	// 1. Blocker #1: Multi-layer %25 encoding (HTTP + direct WS) & denylist
+	// =========================================================================
+	httpProbes := []struct {
+		method string
+		target string
+	}{
+		{http.MethodGet, "/v1/%2525252569nbox"},
+		{http.MethodPost, "/v1/%2525252570airing/codes"},
+		{http.MethodGet, "/v1/%252569nbox/inb_1/resolve"},
+		{http.MethodPost, "/V1/Auth/stream-ticket"},
+		{http.MethodPost, "/v1/Auth/stream-ticket"},
+		{http.MethodPost, "/v1/auth/stream-ticket"},
+		{http.MethodGet, "/v1/events/stream?cursor=0"},
+		{http.MethodGet, "/v1/ws"},
+		{http.MethodGet, "/v1/hosts"},
+		{http.MethodGet, "/v1/connectors"},
+	}
+	for _, p := range httpProbes {
+		code, body := sendRawHTTPWire(t, nodeA.App.BaseURL, p.method, p.target, nodeA.App.APIToken, map[string]string{
+			peersvc.TargetPeerHeader: "beta",
+		})
+		if code != http.StatusForbidden && code != http.StatusBadRequest {
+			t.Fatalf("raw HTTP probe %s %s MUST be blocked (400/403), got %d: %s", p.method, p.target, code, body)
+		}
+	}
+	// Verify legitimate /v1/bots proxy still succeeds cleanly.
+	okCode, okBody := sendRawHTTPWire(t, nodeA.App.BaseURL, http.MethodGet, "/v1/bots", nodeA.App.APIToken, map[string]string{
+		peersvc.TargetPeerHeader: "beta",
+	})
+	if okCode != http.StatusOK || !strings.Contains(okBody, "allowed-bot") {
+		t.Fatalf("expected legitimate /v1/bots proxy 200 OK, got %d: %s", okCode, okBody)
+	}
+	// Direct WS peer.proxy.http frame with 3-layer %25 encoding & /v1/auth/stream-ticket
+	// (bypassing initiator TargetProxyMiddleware to prove target-side defense-in-depth).
+	for _, wsPath := range []string{
+		"/v1/%252569nbox",
+		"/v1/%252570airing/codes",
+		"/V1/Auth/stream-ticket",
+		"/v1/auth/stream-ticket",
+	} {
+		rawReq, _ := json.Marshal(map[string]any{
+			"method": http.MethodPost,
+			"path":   wsPath,
+		})
+		_, rpcErr := nodeA.App.Peers.Transport().SendRPC(ctx, peerBOnA, peersvc.TunnelChannelPeer, "peer.proxy.http", rawReq, 5*time.Second)
+		if rpcErr == nil || !strings.Contains(rpcErr.Error(), "auth.forbidden") {
+			t.Fatalf("direct WS peer.proxy.http probe %q MUST fail with auth.forbidden, got %v", wsPath, rpcErr)
+		}
+	}
+
+	// =========================================================================
+	// 2. Blocker #2: Inbound delegate followup peer_allowances enforcement
+	// =========================================================================
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"bot":    botBDenied,
+		"policy": "deny",
+	})
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"bot":    botBGuarded,
+		"policy": "ask",
+	})
+
+	fuStartResp, fuStartBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"on_peer":         "beta",
+		"to":              "allowed-bot",
+		"title":           "Followup policy guard test",
+		"dispatch_run":    false,
+	})
+	if fuStartResp.StatusCode != http.StatusOK {
+		t.Fatalf("start followup policy test failed (%d): %s", fuStartResp.StatusCode, fuStartBody)
+	}
+	var fuTask struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	_ = json.Unmarshal(fuStartBody, &fuTask)
+
+	// Switch to deny bot -> 403 auth.forbidden.
+	fuDenyResp, fuDenyBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/followup", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"task_id":         fuTask.Task.ID,
+		"on_peer":         "beta",
+		"to":              "denied-bot",
+		"instruction":     "Attempt escalation to denied-bot",
+		"dispatch_run":    false,
+	})
+	if fuDenyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 switching followup to denied-bot, got %d: %s", fuDenyResp.StatusCode, fuDenyBody)
+	}
+	// Switch to ask-protected bot -> 403 auth.forbidden.
+	fuAskResp, fuAskBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/followup", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"task_id":         fuTask.Task.ID,
+		"on_peer":         "beta",
+		"to":              "guarded-bot",
+		"instruction":     "Attempt escalation to guarded-bot",
+		"dispatch_run":    false,
+	})
+	if fuAskResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 switching followup to ask-policy guarded-bot, got %d: %s", fuAskResp.StatusCode, fuAskBody)
+	}
+	// Verify B's delegation_tasks.assigned_bot_id was NOT tampered with.
+	fuLinkOnB, err := nodeB.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.PeerLink.Direction.Eq("inbound"), nodeB.App.DB.ReaderQuery.PeerLink.RemoteRefID.Eq(fuTask.Task.ID)).First()
+	if err != nil {
+		t.Fatalf("load inbound followup link on B: %v", err)
+	}
+	fuTaskRowB, err := nodeB.App.DB.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.DelegationTask.ID.Eq(fuLinkOnB.LocalRefID)).First()
+	if err != nil || fuTaskRowB.AssignedBotID == nil || *fuTaskRowB.AssignedBotID != botBAllowed {
+		t.Fatalf("expected B task assigned_bot_id unchanged (%s), got %+v err=%v", botBAllowed, fuTaskRowB, err)
+	}
+	// Downgrading allowed-bot itself to deny MUST block continuation followup too.
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"bot":    botBAllowed,
+		"policy": "deny",
+	})
+	fuDowngradedResp, fuDowngradedBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/followup", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"task_id":         fuTask.Task.ID,
+		"on_peer":         "beta",
+		"instruction":     "Continue after bot downgraded to deny",
+		"dispatch_run":    false,
+	})
+	if fuDowngradedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 continuing followup on bot downgraded to deny, got %d: %s", fuDowngradedResp.StatusCode, fuDowngradedBody)
+	}
+	// Restore allowed-bot & grant guarded-bot always_allow -> legal switch updates PeerLink.LocalBotID.
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"bot":    botBAllowed,
+		"policy": "always_allow",
+	})
+	_, _ = nodeB.DoJSON(t, http.MethodPost, "/v1/peers/rt-alpha/allowances", nodeB.App.APIToken, nil, map[string]any{
+		"bot":    botBGuarded,
+		"policy": "always_allow",
+	})
+	fuOKResp, fuOKBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/followup", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"task_id":         fuTask.Task.ID,
+		"on_peer":         "beta",
+		"to":              "guarded-bot",
+		"instruction":     "Authorized switch to guarded-bot",
+		"dispatch_run":    false,
+	})
+	if fuOKResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authorized followup switch, got %d: %s", fuOKResp.StatusCode, fuOKBody)
+	}
+	reloadedLinkB, _ := nodeB.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.PeerLink.ID.Eq(fuLinkOnB.ID)).First()
+	if reloadedLinkB == nil || reloadedLinkB.LocalBotID == nil || *reloadedLinkB.LocalBotID != botBGuarded {
+		t.Fatalf("expected PeerLink.LocalBotID updated to %s, got %+v", botBGuarded, reloadedLinkB)
+	}
+
+	// =========================================================================
+	// 3. Blocker #3: Offline stop_owed=1 cancel vs offline remote completed
+	// =========================================================================
+	raceStartResp, raceStartBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"on_peer":         "beta",
+		"to":              "allowed-bot",
+		"title":           "Offline cancel vs complete race",
+		"dispatch_run":    false,
+	})
+	if raceStartResp.StatusCode != http.StatusOK {
+		t.Fatalf("start cancel-vs-complete task failed (%d): %s", raceStartResp.StatusCode, raceStartBody)
+	}
+	var raceTask struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	_ = json.Unmarshal(raceStartBody, &raceTask)
+
+	var raceLinkOnB *model.PeerLink
+	waitUntil(t, 3*time.Second, "inbound race link on B", func() bool {
+		l, lErr := nodeB.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+			Where(nodeB.App.DB.ReaderQuery.PeerLink.Direction.Eq("inbound"), nodeB.App.DB.ReaderQuery.PeerLink.RemoteRefID.Eq(raceTask.Task.ID)).First()
+		if lErr == nil && l != nil && l.LocalDispatchID != nil {
+			raceLinkOnB = l
+			return true
+		}
+		return false
+	})
+
+	// Simulate network partition between A and B.
+	psAOnB, _ := nodeB.App.DB.ReaderQuery.PairedServer.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.PairedServer.Name.Eq("rt-alpha")).First()
+	nodeA.App.Peers.Transport().StopPeerLoop(peerBOnA, constants.WSCloseGoingAway, "partition")
+	nodeB.App.Peers.Transport().StopPeerLoop(psAOnB.ID, constants.WSCloseGoingAway, "partition")
+	waitUntil(t, 3*time.Second, "A observes beta offline", func() bool {
+		return !isPeerOnlineHTTP(t, nodeA, "beta")
+	})
+
+	// While partitioned: B completes with rich ResultJSON AND A issues offline cancel (stop_owed=1).
+	raceDoneResp, raceDoneBody := nodeB.DoJSON(t, http.MethodPost, "/v1/delegate/done", nodeB.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botBAllowed,
+		"from_session_id": *raceLinkOnB.LocalSessionID,
+		"task_id":         raceLinkOnB.LocalRefID,
+		"dispatch_id":     *raceLinkOnB.LocalDispatchID,
+		"status":          "completed",
+		"summary":         "Gold deliverable completed offline",
+		"result":          map[string]any{"artifact": "gold-output", "score": 99},
+	})
+	if raceDoneResp.StatusCode != http.StatusOK {
+		t.Fatalf("offline done on B failed (%d): %s", raceDoneResp.StatusCode, raceDoneBody)
+	}
+	raceCancelResp, raceCancelBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/cancel", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":      botA1,
+		"from_session_id":  sessA1,
+		"task_id":          raceTask.Task.ID,
+		"on_peer":          "beta",
+		"queue_if_offline": true,
+		"reason":           "operator thought it stalled",
+	})
+	if raceCancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("offline cancel with queue_if_offline failed (%d): %s", raceCancelResp.StatusCode, raceCancelBody)
+	}
+
+	// Reconnect A <-> B and wait for BOTH outboxes to drain completely.
+	nodeA.App.Peers.Transport().EnsurePeerLoop(peerBOnA)
+	waitUntil(t, 5*time.Second, "A observes beta online again", func() bool {
+		return isPeerOnlineHTTP(t, nodeA, "beta")
+	})
+	waitUntil(t, 5*time.Second, "A and B drain all outbox rows after reconnect", func() bool {
+		var pendA, pendB int64
+		_ = nodeA.App.DB.ReaderDB.WithContext(ctx).Model(&model.PeerOutbox{}).
+			Where("peer_id = ? AND status IN ?", peerBOnA, []string{"pending", "sending"}).Count(&pendA)
+		_ = nodeB.App.DB.ReaderDB.WithContext(ctx).Model(&model.PeerOutbox{}).
+			Where("peer_id = ? AND status IN ?", psAOnB.ID, []string{"pending", "sending"}).Count(&pendB)
+		tA, _ := nodeA.App.DB.ReaderQuery.DelegationTask.WithContext(ctx).
+			Where(nodeA.App.DB.ReaderQuery.DelegationTask.ID.Eq(raceTask.Task.ID)).First()
+		lA, _ := nodeA.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+			Where(nodeA.App.DB.ReaderQuery.PeerLink.LocalRefID.Eq(raceTask.Task.ID)).First()
+		return pendA == 0 && pendB == 0 && tA != nil && tA.Status == "completed" && lA != nil && lA.StopOwed == 0
+	})
+
+	// Verify BOTH A and B converged monotonically to completed with intact ResultJSON and stop_owed==0!
+	tA, _ := nodeA.App.DB.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(nodeA.App.DB.ReaderQuery.DelegationTask.ID.Eq(raceTask.Task.ID)).First()
+	lA, _ := nodeA.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(nodeA.App.DB.ReaderQuery.PeerLink.LocalRefID.Eq(raceTask.Task.ID)).First()
+	tB, _ := nodeB.App.DB.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.DelegationTask.ID.Eq(raceLinkOnB.LocalRefID)).First()
+	lB, _ := nodeB.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(nodeB.App.DB.ReaderQuery.PeerLink.ID.Eq(raceLinkOnB.ID)).First()
+	if tA.Status != "completed" || lA.State != "completed" || lA.StopOwed != 0 ||
+		tA.ResultJSON == nil || !strings.Contains(*tA.ResultJSON, "gold-output") {
+		t.Fatalf("node A lost completed result during stop_owed cancel race: task=%+v link=%+v", tA, lA)
+	}
+	if tB.Status != "completed" || lB.State != "completed" || lB.StopOwed != 0 ||
+		tB.ResultJSON == nil || !strings.Contains(*tB.ResultJSON, "gold-output") {
+		t.Fatalf("node B lost completed result during stop_owed cancel race: task=%+v link=%+v", tB, lB)
+	}
+
+	// =========================================================================
+	// 4. Blocker #4: StatusDelegateOnPeer SQL-pushed pagination for RoleAgentRun
+	// =========================================================================
+	// Bot A2 creates 1 task, then Bot A1 creates 4 newer tasks. Querying
+	// status(limit=3) as Bot A2's RoleAgentRun MUST return A2's exact 1 task!
+	a2StartResp, a2StartBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA2,
+		"from_session_id": sessA2,
+		"on_peer":         "beta",
+		"to":              "allowed-bot",
+		"title":           "Bot A2 owned federated task",
+		"dispatch_run":    false,
+	})
+	if a2StartResp.StatusCode != http.StatusOK {
+		t.Fatalf("bot A2 start failed (%d): %s", a2StartResp.StatusCode, a2StartBody)
+	}
+	var a2Task struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	_ = json.Unmarshal(a2StartBody, &a2Task)
+
+	var lastA1TaskID string
+	for i := range 4 {
+		r, b := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeA.App.APIToken, nil, map[string]any{
+			"from_bot_id":     botA1,
+			"from_session_id": sessA1,
+			"on_peer":         "beta",
+			"to":              "allowed-bot",
+			"title":           fmt.Sprintf("Bot A1 newer task #%d", i+1),
+			"dispatch_run":    false,
+		})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("bot A1 task #%d start failed (%d): %s", i+1, r.StatusCode, b)
+		}
+		var out struct {
+			Task struct {
+				ID string `json:"id"`
+			} `json:"task"`
+		}
+		_ = json.Unmarshal(b, &out)
+		lastA1TaskID = out.Task.ID
+	}
+
+	a2AgentTok, err := nodeA.App.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_a2_page_test",
+		SessionID: sessA2,
+		BotID:     botA2,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("issue bot A2 agent token: %v", err)
+	}
+	pageResp, pageBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/status", a2AgentTok, nil, map[string]any{
+		"on_peer": "beta",
+		"limit":   3,
+	})
+	if pageResp.StatusCode != http.StatusOK {
+		t.Fatalf("bot A2 paginated status failed (%d): %s", pageResp.StatusCode, pageBody)
+	}
+	var pageOut struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	_ = json.Unmarshal(pageBody, &pageOut)
+	if len(pageOut.Tasks) != 1 || pageOut.Tasks[0].ID != a2Task.Task.ID {
+		t.Fatalf("expected bot A2 status(limit=3) to return exact 1 owned task %s, got %s", a2Task.Task.ID, pageBody)
+	}
+	// Explicit IDOR lookup of Bot A1's task by Bot A2 -> 403 auth.forbidden.
+	idorResp, idorBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/status", a2AgentTok, nil, map[string]any{
+		"on_peer": "beta",
+		"task_id": lastA1TaskID,
+	})
+	if idorResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for explicit cross-bot task_id status lookup, got %d: %s", idorResp.StatusCode, idorBody)
+	}
+
+	// =========================================================================
+	// 5. Blocker #5: Triple-server A -> B(S1) -> mail --new-session(S2) -> --on C
+	// =========================================================================
+	hopStartResp, hopStartBody := nodeA.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeA.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botA1,
+		"from_session_id": sessA1,
+		"on_peer":         "beta",
+		"to":              "allowed-bot",
+		"title":           "Inbound delegated session S1 on B",
+		"dispatch_run":    false,
+	})
+	if hopStartResp.StatusCode != http.StatusOK {
+		t.Fatalf("A->B hop start failed (%d): %s", hopStartResp.StatusCode, hopStartBody)
+	}
+	var hopTask struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	_ = json.Unmarshal(hopStartBody, &hopTask)
+
+	var s1Link *model.PeerLink
+	waitUntil(t, 3*time.Second, "S1 inbound link on B", func() bool {
+		l, lErr := nodeB.App.DB.ReaderQuery.PeerLink.WithContext(ctx).
+			Where(nodeB.App.DB.ReaderQuery.PeerLink.Direction.Eq("inbound"), nodeB.App.DB.ReaderQuery.PeerLink.RemoteRefID.Eq(hopTask.Task.ID)).First()
+		if lErr == nil && l != nil && l.LocalSessionID != nil && *l.LocalSessionID != "" {
+			s1Link = l
+			return true
+		}
+		return false
+	})
+	s1Tok, err := nodeB.App.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:      "run_s1_trampoline",
+		SessionID:  *s1Link.LocalSessionID,
+		BotID:      botBAllowed,
+		DispatchID: s1Link.LocalDispatchID,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("issue S1 token on B: %v", err)
+	}
+	// From S1, spawn a brand-new local non-home session S2 via local mail send --new-session!
+	trampResp, trampBody := nodeB.DoJSON(t, http.MethodPost, "/v1/mail/send", s1Tok, nil, map[string]any{
+		"to":          "beta-local2",
+		"new_session": true,
+		"kind":        "handoff",
+		"body":        "Forward this to gamma for me",
+	})
+	if trampResp.StatusCode != http.StatusOK {
+		t.Fatalf("local mail --new-session from S1 failed (%d): %s", trampResp.StatusCode, trampBody)
+	}
+	var trampOut struct {
+		Message struct {
+			ToSessionID string `json:"to_session_id"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal(trampBody, &trampOut)
+	s2SessionID := strings.TrimSpace(trampOut.Message.ToSessionID)
+	if s2SessionID == "" {
+		t.Fatalf("expected non-empty S2 session_id from local mail --new-session, got %s", trampBody)
+	}
+
+	s2Tok, err := nodeB.App.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_s2_trampoline",
+		SessionID: s2SessionID,
+		BotID:     botBLocal2,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("issue S2 token on B: %v", err)
+	}
+	// S2 attempts BOTH delegate --on gamma AND mail --on gamma -> BOTH MUST be 403 policy_blocked!
+	hopDelResp, hopDelBody := nodeB.DoJSON(t, http.MethodPost, "/v1/delegate/start", s2Tok, nil, map[string]any{
+		"on_peer":      "gamma",
+		"to":           "gamma-bot",
+		"title":        "Illegal 2nd hop via trampoline S2",
+		"dispatch_run": false,
+	})
+	if hopDelResp.StatusCode != http.StatusForbidden || !strings.Contains(string(hopDelBody), "common.policy_blocked") {
+		t.Fatalf("expected 403 common.policy_blocked on trampoline S2 delegate --on gamma, got %d: %s", hopDelResp.StatusCode, hopDelBody)
+	}
+	hopMailResp, hopMailBody := nodeB.DoJSON(t, http.MethodPost, "/v1/mail/send", s2Tok, nil, map[string]any{
+		"on_peer": "gamma",
+		"to":      "gamma-bot",
+		"kind":    "handoff",
+		"body":    "Illegal 2nd hop mail via trampoline S2",
+	})
+	if hopMailResp.StatusCode != http.StatusForbidden || !strings.Contains(string(hopMailBody), "common.policy_blocked") {
+		t.Fatalf("expected 403 common.policy_blocked on trampoline S2 mail --on gamma, got %d: %s", hopMailResp.StatusCode, hopMailBody)
+	}
+	// Contrast: B's persistent Home Session can STILL send 1-hop mail to gamma.
+	homeOKResp, homeOKBody := nodeB.DoJSON(t, http.MethodPost, "/v1/mail/send", nodeB.App.APIToken, nil, map[string]any{
+		"from_bot_id":     botBAllowed,
+		"from_session_id": nodeB.SessionID,
+		"on_peer":         "gamma",
+		"to":              "gamma-bot",
+		"kind":            "handoff",
+		"body":            "Legitimate 1-hop from B Home Session",
+	})
+	if homeOKResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected B Home Session 1-hop mail to gamma to succeed, got %d: %s", homeOKResp.StatusCode, homeOKBody)
+	}
+
+	// =========================================================================
+	// 6. Polish #4: Mixed batch atomic offline pre-check (zero dirty local rows)
+	// =========================================================================
+	psBOnC, _ := nodeC.App.DB.ReaderQuery.PairedServer.WithContext(ctx).
+		Where(nodeC.App.DB.ReaderQuery.PairedServer.Name.Eq("rt-beta")).First()
+	nodeB.App.Peers.Transport().StopPeerLoop(peerCOnB, constants.WSCloseGoingAway, "offline_batch_test")
+	nodeC.App.Peers.Transport().StopPeerLoop(psBOnC.ID, constants.WSCloseGoingAway, "offline_batch_test")
+	waitUntil(t, 3*time.Second, "B observes gamma offline", func() bool {
+		return !isPeerOnlineHTTP(t, nodeB, "gamma")
+	})
+
+	const sentinelTitle = "AtomicBatchSentinelLocalItemNeverCreated"
+	abResp, abBody := nodeB.DoJSON(t, http.MethodPost, "/v1/delegate/start", nodeB.App.APIToken, nil, map[string]any{
+		"from_bot_id":      botBAllowed,
+		"from_session_id":  nodeB.SessionID,
+		"dispatch_run":     false,
+		"queue_if_offline": false,
+		"items": []map[string]any{
+			{"to": "beta-local2", "title": sentinelTitle},
+			{"on_peer": "gamma", "to": "gamma-bot", "title": "Offline remote item"},
+		},
+	})
+	if abResp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(abBody), "host.unavailable") {
+		t.Fatalf("expected atomic 503 host.unavailable on mixed batch with offline peer, got %d: %s", abResp.StatusCode, abBody)
+	}
+	var dirtyCnt int64
+	if err := nodeB.App.DB.ReaderDB.WithContext(ctx).Model(&model.DelegationTask{}).
+		Where("title = ?", sentinelTitle).Count(&dirtyCnt).Error; err != nil {
+		t.Fatalf("query dirty batch task: %v", err)
+	}
+	if dirtyCnt != 0 {
+		t.Fatalf("expected 0 dirty local tasks created when mixed batch fails offline pre-check, got %d", dirtyCnt)
 	}
 }

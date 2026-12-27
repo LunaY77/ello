@@ -152,14 +152,7 @@ func (s *Service) ResolvePeerAskInbox(
 		return nil, errno.ServiceUnavailable.WithMessage("Inbox service is not configured.")
 	}
 
-	var reqDec struct {
-		Decision      string `json:"decision"`
-		RememberScope string `json:"remember_scope"`
-	}
-	if rawDec, mErr := marshalAnyJSON(in.Decision); mErr == nil {
-		_ = json.Unmarshal(rawDec, &reqDec)
-	}
-	wantsApprove := reqDec.Decision != PeerAskDecisionDeny
+	wantsApprove := decisionWantsApprove(in.Decision)
 
 	pl := s.db.ReaderQuery.PeerLink
 	link, linkErr := pl.WithContext(ctx).Where(pl.InboxItemID.Eq(itemID)).First()
@@ -194,7 +187,14 @@ func (s *Service) ResolvePeerAskInbox(
 		Decision      string `json:"decision"`
 		RememberScope string `json:"remember_scope"`
 	}
-	_ = json.Unmarshal(res.Resolution, &parsedDec)
+	var parsedStr string
+	if json.Unmarshal(res.Resolution, &parsedStr) == nil && strings.TrimSpace(parsedStr) != "" {
+		parsedDec.Decision = strings.ToLower(strings.TrimSpace(parsedStr))
+	} else {
+		_ = json.Unmarshal(res.Resolution, &parsedDec)
+		parsedDec.Decision = strings.ToLower(strings.TrimSpace(parsedDec.Decision))
+		parsedDec.RememberScope = strings.ToLower(strings.TrimSpace(parsedDec.RememberScope))
+	}
 
 	now := s.nowFunc()
 	nowISO := dal.FormatISO(now)
@@ -301,4 +301,31 @@ func (s *Service) ResolvePeerAskInbox(
 		return nil, execErr
 	}
 	return res, nil
+}
+
+// decisionWantsApprove reports whether a raw inbox ResolveInput.Decision payload
+// represents an approval (handling both object forms like {"decision":"deny"}
+// and shorthand plain strings like "deny" / "reject").
+func decisionWantsApprove(dec any) bool {
+	if s, ok := dec.(string); ok {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		return norm != PeerAskDecisionDeny && norm != "reject"
+	}
+	raw, err := marshalAnyJSON(dec)
+	if err != nil {
+		return true
+	}
+	var asStr string
+	if json.Unmarshal(raw, &asStr) == nil {
+		norm := strings.ToLower(strings.TrimSpace(asStr))
+		return norm != PeerAskDecisionDeny && norm != "reject"
+	}
+	var asObj struct {
+		Decision string `json:"decision"`
+	}
+	if json.Unmarshal(raw, &asObj) == nil {
+		norm := strings.ToLower(strings.TrimSpace(asObj.Decision))
+		return norm != PeerAskDecisionDeny && norm != "reject"
+	}
+	return true
 }

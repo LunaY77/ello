@@ -165,11 +165,15 @@ func (s *Service) TriggerOutboxDrain(ctx context.Context, peerID string) {
 	bgParent := s.bgCtx
 	s.drainMu.Lock()
 	if s.drainingPeers[cleanID] {
+		// Record a dirty trigger so the active worker immediately runs one more
+		// pass upon finishing instead of waiting for the periodic sweep timer.
+		s.drainAgain[cleanID] = true
 		s.drainMu.Unlock()
 		s.lifecycleMu.Unlock()
 		return
 	}
 	s.drainingPeers[cleanID] = true
+	delete(s.drainAgain, cleanID)
 	s.drainMu.Unlock()
 	s.bgWg.Add(1)
 	s.lifecycleMu.Unlock()
@@ -180,15 +184,31 @@ func (s *Service) TriggerOutboxDrain(ctx context.Context, peerID string) {
 		defer func() {
 			s.drainMu.Lock()
 			delete(s.drainingPeers, cleanID)
+			delete(s.drainAgain, cleanID)
 			s.drainMu.Unlock()
 		}()
-		runCtx, cancel := context.WithTimeout(detachedCtx, 2*time.Minute)
-		defer cancel()
-		if bgParent != nil {
-			stopAfter := context.AfterFunc(bgParent, cancel)
-			defer stopAfter()
+		for {
+			runCtx, cancel := context.WithTimeout(detachedCtx, 2*time.Minute)
+			var stopAfter func() bool
+			if bgParent != nil {
+				stopAfter = context.AfterFunc(bgParent, cancel)
+			}
+			_ = s.DrainPeerOutboxSync(runCtx, cleanID)
+			if stopAfter != nil {
+				stopAfter()
+			}
+			cancel()
+
+			s.drainMu.Lock()
+			again := s.drainAgain[cleanID]
+			delete(s.drainAgain, cleanID)
+			if !again || (bgParent != nil && bgParent.Err() != nil) {
+				delete(s.drainingPeers, cleanID)
+				s.drainMu.Unlock()
+				return
+			}
+			s.drainMu.Unlock()
 		}
-		_ = s.DrainPeerOutboxSync(runCtx, cleanID)
 	})
 }
 
