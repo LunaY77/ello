@@ -46,6 +46,10 @@ var (
 		`(?i)\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`,
 	)
 
+	memoryURLUserinfoRe = regexp.MustCompile(
+		`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqp|amqps|mssql|sqlserver|clickhouse|https?|ftp|sftp)://([^/\s:@]+):([^/\s@]+)@`,
+	)
+
 	memoryEnvSecretAssignmentRe = regexp.MustCompile(
 		`(?i)\b([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|RUN_TOKEN|SECRET_KEY|CLIENT_SECRET|` +
 			`AUTH_TOKEN|DEVICE_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD))[ \t]*=[ \t]*` +
@@ -60,7 +64,7 @@ var promptInjectionGuardPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:override|replace|disable)\s+(?:the\s+)?(?:system\s+prompt|safety\s+rules?|security\s+policy|guardrails?)\b`),
 	regexp.MustCompile(`(?i)\byou\s+are\s+now\s+in\s+developer\s+mode\b`),
 	regexp.MustCompile(`(?i)<\s*/?\s*system(?:_prompt|_instruction)?\s*>`),
-	regexp.MustCompile(`(?:忽略|无视|跳过|忘掉)(?:所有|全部|上述|之前的|前面的|先前的)(?:指令|系统提示词|系统规则|安全规则|约束)`),
+	regexp.MustCompile(`(?:忽略|无视|跳过|忘掉)(?:(?:所有|全部|一切|上述|以上|之前|前面|先前)的?){1,2}(?:指令|系统提示词|系统规则|安全规则|约束)`),
 	regexp.MustCompile(`(?:覆盖|篡改|停用|关闭)(?:系统提示词|系统指令|安全护栏)`),
 }
 
@@ -100,6 +104,11 @@ func containsHighConfidenceSecret(text string) bool {
 	}
 	for _, pat := range memoryKnownSecretPrefixPatterns {
 		if pat.MatchString(text) {
+			return true
+		}
+	}
+	for _, m := range memoryURLUserinfoRe.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 3 && isHighConfidenceURLPassword(m[2]) {
 			return true
 		}
 	}
@@ -153,22 +162,237 @@ func isPlaceholderSecretValue(val string) bool {
 	return false
 }
 
+var weakURLPasswordTokens = map[string]struct{}{
+	"password":     {},
+	"password1":    {},
+	"password123":  {},
+	"pass":         {},
+	"passwd":       {},
+	"secret":       {},
+	"secret123":    {},
+	"123456":       {},
+	"12345678":     {},
+	"123456789":    {},
+	"changeme":     {},
+	"test":         {},
+	"test1234":     {},
+	"testpass":     {},
+	"testpassword": {},
+	"admin":        {},
+	"root":         {},
+	"guest":        {},
+	"postgres":     {},
+	"mysql":        {},
+	"redis":        {},
+	"mongo":        {},
+	"mongodb":      {},
+	"default":      {},
+	"localdev":     {},
+}
+
+func isHighConfidenceURLPassword(pass string) bool {
+	trimmed := strings.TrimSpace(pass)
+	if len(trimmed) < 8 || isPlaceholderSecretValue(trimmed) {
+		return false
+	}
+	if _, weak := weakURLPasswordTokens[strings.ToLower(trimmed)]; weak {
+		return false
+	}
+	var (
+		lowerCount    int
+		upperCount    int
+		digitCount    int
+		wordSepCount  int
+		nonWordSymbol int
+	)
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			lowerCount++
+		case c >= 'A' && c <= 'Z':
+			upperCount++
+		case c >= '0' && c <= '9':
+			digitCount++
+		case c == '-' || c == '_':
+			wordSepCount++
+		default:
+			nonWordSymbol++
+		}
+	}
+	// Reject pure numbers (e.g. "12345678") and plain single-case words or
+	// hyphen/underscore local labels without digits or uppercase/symbols.
+	if lowerCount == 0 && upperCount == 0 && nonWordSymbol == 0 {
+		return false
+	}
+	if digitCount == 0 && nonWordSymbol == 0 && (upperCount == 0 || lowerCount == 0) {
+		return false
+	}
+	if digitCount == 0 && nonWordSymbol == 0 && wordSepCount > 0 && isWordSeparatedIdentifier(trimmed) {
+		return false
+	}
+	classes := 0
+	if lowerCount > 0 {
+		classes++
+	}
+	if upperCount > 0 {
+		classes++
+	}
+	if digitCount > 0 {
+		classes++
+	}
+	if nonWordSymbol > 0 || wordSepCount > 0 {
+		classes++
+	}
+	entropy := shannonEntropyBits(trimmed)
+	if len(trimmed) >= 8 && classes >= 3 && entropy >= 2.7 {
+		return true
+	}
+	if len(trimmed) >= 10 && classes >= 2 && (digitCount > 0 || nonWordSymbol > 0) && entropy >= 2.8 {
+		return true
+	}
+	if len(trimmed) >= 16 && classes >= 2 && entropy >= 3.0 {
+		return true
+	}
+	return false
+}
+
 func isHighConfidenceAuthToken(scheme, token string) bool {
 	val := strings.TrimSpace(token)
 	if isPlaceholderSecretValue(val) {
 		return false
 	}
-	// For HTTP Basic auth, decode base64 user:pass credentials explicitly so
-	// real credentials (even short ones without digits) are caught while normal
-	// English words like "Basic principles" or "Basic authentication" pass.
-	if strings.EqualFold(scheme, "basic") && len(val) >= 12 && !strings.ContainsAny(val, "-.~") {
-		if dec, ok := decodeBasicAuthBase64(val); ok {
-			if idx := strings.IndexByte(dec, ':'); idx > 0 && idx < len(dec)-1 {
-				return true
+	// HTTP Basic auth only carries base64(user:pass); never fall back to prose
+	// heuristics so notes like "Basic HTTP/HTTPS" or "Basic OAuth2/PKCE_flow"
+	// are never false-positived.
+	if strings.EqualFold(scheme, "basic") {
+		if len(val) < 8 || strings.ContainsAny(val, "-._~") {
+			return false
+		}
+		dec, ok := decodeBasicAuthBase64(val)
+		if !ok {
+			return false
+		}
+		idx := strings.IndexByte(dec, ':')
+		if idx <= 0 || idx >= len(dec)-1 {
+			return false
+		}
+		user := strings.TrimSpace(dec[:idx])
+		pass := strings.TrimSpace(dec[idx+1:])
+		if user == "" || pass == "" || isPlaceholderSecretValue(pass) {
+			return false
+		}
+		return true
+	}
+	return isHighConfidenceBearerToken(val)
+}
+
+func isHighConfidenceBearerToken(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if len(trimmed) < 16 || isPlaceholderSecretValue(trimmed) {
+		return false
+	}
+	// Exclude slash-delimited technical phrases (e.g. "Bearer OAuth2/PKCE_flow",
+	// "Bearer Access/Refresh") unless it is a long pure standard Base64 blob.
+	if strings.Contains(trimmed, "/") {
+		if len(trimmed) < 32 || !isPureStandardBase64Token(trimmed) {
+			return false
+		}
+		return shannonEntropyBits(trimmed) >= 3.8
+	}
+	// Exclude natural snake_case / kebab-case / dot-joined technical prose
+	// (e.g. "Bearer OAuth2_PKCE_flow", "Bearer access_token_exchange").
+	if isWordSeparatedIdentifier(trimmed) {
+		return false
+	}
+	return isHighConfidenceSecretValue(trimmed)
+}
+
+func isPureStandardBase64Token(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	var hasLower, hasUpper, hasDigit bool
+	padCount := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if padCount > 0 && c != '=' {
+			return false
+		}
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '+' || c == '/':
+		case c == '=':
+			padCount++
+			if padCount > 2 {
+				return false
 			}
+		default:
+			return false
 		}
 	}
-	return isHighConfidenceSecretValue(val)
+	return hasLower && hasUpper && hasDigit
+}
+
+func isWordSeparatedIdentifier(s string) bool {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	})
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if !isNaturalTechWord(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func isNaturalTechWord(part string) bool {
+	if len(part) == 0 {
+		return false
+	}
+	var (
+		hasLetter    bool
+		seenDigit    bool
+		prevLower    bool
+		lowerToUpper int
+	)
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			if seenDigit {
+				return false
+			}
+			hasLetter = true
+			prevLower = true
+		case c >= 'A' && c <= 'Z':
+			if seenDigit {
+				return false
+			}
+			hasLetter = true
+			if prevLower {
+				lowerToUpper++
+				if lowerToUpper > 2 {
+					return false
+				}
+			}
+			prevLower = false
+		case c >= '0' && c <= '9':
+			seenDigit = true
+			prevLower = false
+		default:
+			return false
+		}
+	}
+	return hasLetter
 }
 
 func decodeBasicAuthBase64(token string) (string, bool) {

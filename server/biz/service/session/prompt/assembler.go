@@ -770,17 +770,17 @@ func renderMemoryLayer(
 		if len(projAllLines) > 0 {
 			if remLines > 0 {
 				reserveLines := min(len(projAllLines), max(2, remLines/3))
-				botCaps.maxLines = max(1, remLines-reserveLines)
+				botCaps.maxLines = min(remLines, max(1, remLines-reserveLines))
 			}
 			if remBytes > 0 {
 				projBytes := len(strings.Join(projAllLines, "\n"))
 				reserveBytes := min(projBytes, max(128, remBytes/3))
-				botCaps.maxBytes = max(64, remBytes-reserveBytes)
+				botCaps.maxBytes = min(remBytes, max(64, remBytes-reserveBytes))
 			}
 			if remTokens > 0 {
 				projTok := estimateTokens(strings.Join(projAllLines, "\n"))
 				reserveTok := min(projTok, max(int64(32), remTokens/3))
-				botCaps.maxTokens = max(16, remTokens-reserveTok)
+				botCaps.maxTokens = min(remTokens, max(int64(16), remTokens-reserveTok))
 			}
 		}
 		keptBot, truncBot, usedB, usedT := sliceLinesWithinBudget(botLines, botCaps)
@@ -828,17 +828,17 @@ func renderMemoryLayer(
 			if remLines > 0 {
 				fairShare := max(2, remLines/(remainingAfter+1))
 				reserve := min(laterLines, max(0, remLines-fairShare))
-				projCaps.maxLines = max(2, remLines-reserve)
+				projCaps.maxLines = min(remLines, max(2, remLines-reserve))
 			}
 			if remBytes > 0 {
 				fairShare := max(len(pg.heading)+32, remBytes/(remainingAfter+1))
 				reserve := min(laterBytes, max(0, remBytes-fairShare))
-				projCaps.maxBytes = max(len(pg.heading)+32, remBytes-reserve)
+				projCaps.maxBytes = min(remBytes, max(len(pg.heading)+32, remBytes-reserve))
 			}
 			if remTokens > 0 {
 				fairShare := max(int64(16), remTokens/int64(remainingAfter+1))
 				reserve := min(laterTokens, max(int64(0), remTokens-fairShare))
-				projCaps.maxTokens = max(int64(16), remTokens-reserve)
+				projCaps.maxTokens = min(remTokens, max(int64(16), remTokens-reserve))
 			}
 		}
 

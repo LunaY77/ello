@@ -796,6 +796,7 @@ func (s *Service) syncBotSessionChunksLocked(ctx context.Context, botID string, 
 		RowCount  int64  `gorm:"column:row_count"`
 	}
 	existingMax := make(map[string]maxSeqRow, len(sessions))
+	rewoundSessions := make(map[string]struct{})
 	if !full {
 		var aggs []maxSeqRow
 		if qErr := s.db.ReaderDB.WithContext(ctx).
@@ -803,6 +804,21 @@ func (s *Service) syncBotSessionChunksLocked(ctx context.Context, botID string, 
 			Scan(&aggs).Error; qErr == nil {
 			for _, a := range aggs {
 				existingMax[a.SessionID] = a
+			}
+		}
+		// Detect sessions where already-indexed chunks now belong to inactive
+		// (rewound) branch nodes. Real Ello Rewind keeps sessions.latest_seq
+		// monotonically increasing on the new branch, so seq comparison alone
+		// cannot spot ghost chunks from the deactivated branch.
+		var rewoundIDs []string
+		if qErr := s.db.ReaderDB.WithContext(ctx).
+			Raw(`SELECT DISTINCT sc.session_id
+				FROM session_chunks sc
+				JOIN session_nodes sn ON sn.session_id = sc.session_id AND sn.seq = sc.node_seq
+				WHERE sc.bot_id = ? AND sn.is_on_active_branch = 0`, botID).
+			Scan(&rewoundIDs).Error; qErr == nil {
+			for _, sid := range rewoundIDs {
+				rewoundSessions[sid] = struct{}{}
 			}
 		}
 	}
@@ -818,9 +834,10 @@ func (s *Service) syncBotSessionChunksLocked(ctx context.Context, botID string, 
 		}
 
 		agg, hasExisting := existingMax[sess.ID]
-		// Only short-circuit when indexed max_seq matches LatestSeq exactly;
-		// agg.MaxSeq > sess.LatestSeq indicates a rewind requiring reset.
-		if !full && hasExisting && sess.LatestSeq > 0 && agg.MaxSeq == sess.LatestSeq {
+		_, hasRewoundChunks := rewoundSessions[sess.ID]
+		// Only short-circuit when indexed max_seq matches LatestSeq exactly and
+		// no indexed chunk belongs to a deactivated (rewound) branch node.
+		if !full && hasExisting && !hasRewoundChunks && sess.LatestSeq > 0 && agg.MaxSeq == sess.LatestSeq {
 			sessionsIndexed++
 			continue
 		}
@@ -846,8 +863,8 @@ func (s *Service) syncBotSessionChunksLocked(ctx context.Context, botID string, 
 			isAuto = 1
 		}
 
-		needResetSession := full
-		if !full && hasExisting {
+		needResetSession := full || hasRewoundChunks
+		if !full && !needResetSession && hasExisting {
 			// Trigger full session chunk reset if the active branch rewound below
 			// previously indexed max_seq.
 			maxTurnSeq := turns[len(turns)-1].seq

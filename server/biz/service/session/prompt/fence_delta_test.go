@@ -633,7 +633,42 @@ func TestFileClearedDeleted100TopicCapMultiProjectFairnessAndCRLFWithBOM(t *test
 		}
 	}
 
-	// 4. Windows CRLF + UTF-8 BOM inside FenceQuotedText.
+	// 4. Narrow-window hard cap: MaxMemoryBytes=150 (and 50) across Bot + 2 bound projects
+	//    must strictly clamp actual loaded memory bytes <= MaxMemoryBytes.
+	for _, capBytes := range []int{150, 50} {
+		narrowAsm := NewAssembler(Options{
+			ElloHome:        home,
+			MaxMemoryBytes:  capBytes,
+			MaxMemoryLines:  200,
+			MaxMemoryTokens: 100000,
+		})
+		narrowOut, nErr := narrowAsm.Assemble(context.Background(), in)
+		if nErr != nil {
+			t.Fatalf("Assemble narrow cap=%d: %v", capBytes, nErr)
+		}
+		var narrowLayer Layer
+		for _, l := range narrowOut.Layers {
+			if l.Category == CategoryMemory {
+				narrowLayer = l
+			}
+		}
+		// Extract the fenced content inside <<< ... >>> and strip the trailing truncation footer.
+		openIdx := strings.Index(narrowLayer.Content, "<<<\n")
+		closeIdx := strings.LastIndex(narrowLayer.Content, "\n>>>")
+		if openIdx < 0 || closeIdx <= openIdx+4 {
+			t.Fatalf("narrow cap=%d missing fenced body:\n%s", capBytes, narrowLayer.Content)
+		}
+		fencedBody := narrowLayer.Content[openIdx+4 : closeIdx]
+		if footerIdx := strings.LastIndex(fencedBody, "\n("); footerIdx >= 0 && strings.Contains(fencedBody[footerIdx:], "more lines in MEMORY.md") {
+			fencedBody = fencedBody[:footerIdx]
+		}
+		if len(fencedBody) > capBytes {
+			t.Fatalf("narrow cap=%d exceeded hard byte budget: actualLoadedBytes=%d > %d\ncontent:\n%s",
+				capBytes, len(fencedBody), capBytes, fencedBody)
+		}
+	}
+
+	// 5. Windows CRLF + UTF-8 BOM inside FenceQuotedText.
 	fencedCRLF := FenceQuotedText("\ufeffline1\r\n>>>escape\r\nline2\r\n")
 	if strings.Contains(fencedCRLF, "\r") || strings.Contains(fencedCRLF, "\ufeff") {
 		t.Fatalf("FenceQuotedText failed to normalize CRLF/BOM: %q", fencedCRLF)

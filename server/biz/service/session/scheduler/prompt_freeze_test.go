@@ -987,3 +987,171 @@ func TestCompactionAndRewindPreserveMidSessionPromptDeltasAndReadonlyProjectFair
 		}
 	}
 }
+
+func TestNativeMidRunCompactionWithSelfMemoryWriteReemitsSoulDeltaOnNextTurn(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	fixedNow := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	pair, err := dal.Open(ctx, dal.Options{
+		Path:  filepath.Join(tmp, "ello.sqlite"),
+		Clock: func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	memSvc, err := memory.NewService(pair, tmp, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(pair, store)
+
+	botID := "bot_01MIDCOMP"
+	sessID := "sess_01MIDCOMP"
+	nowISO := dal.FormatISO(fixedNow)
+
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                    botID,
+			Name:                  "MidCompBot",
+			NameKey:               "midcompbot",
+			DefaultHarnessID:      string(sse.HarnessNative),
+			DefaultPermissionMode: "smart_auto",
+			CreatedAt:             nowISO,
+			UpdatedAt:             nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          sessID,
+			SessionKind: "home",
+			BotID:       botID,
+			HarnessID:   string(sse.HarnessNative),
+			Title:       "Mid-run compaction + self-write",
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	if _, err := memSvc.EnsureBotLayout(ctx, botID, "# MidCompBot\n\nSOUL_V1 baseline persona.\n"); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+	if _, err := memSvc.PutBotTopic(ctx, botID, "seed", memory.PutTopicInput{
+		Description: "Initial topic",
+		Type:        memory.TypeReference,
+		Body:        "Initial baseline fact.",
+	}); err != nil {
+		t.Fatalf("seed topic: %v", err)
+	}
+
+	runner := &freezeLifecycleRunner{}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:              pair,
+		Journal:         jCoord,
+		Runner:          runner,
+		Bus:             sse.NewEventBus(sse.BusOptions{}),
+		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp, MaxMemoryTokens: 100000}),
+		Clock:           func() time.Time { return fixedNow },
+	})
+	defer sched.Close()
+	memSvc.SetOnMemoryMutation(sched.RecordMemoryMutation)
+
+	// Turn 1: freeze SOUL_V1 into SystemPrompt.
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "mc_1", Text: "Turn 1"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 1: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 1: %v", err)
+	}
+
+	// External edit SOUL.md -> SOUL_V2 before Turn 2.
+	soulPath := filepath.Join(tmp, "bots", botID, "SOUL.md")
+	if err := os.WriteFile(soulPath, []byte("# MidCompBot\n\nSOUL_V2 critical mid-session directive.\n"), 0o600); err != nil {
+		t.Fatalf("write SOUL_V2: %v", err)
+	}
+
+	// Turn 2: receives SOUL_V2 delta, AND during the same Native run both
+	// self-writes Bot memory (triggering refreshPostRunSelfMemoryBaseline) AND
+	// appends a KindCompaction checkpoint comp_1 (compacting Turn 2's wire-only
+	// SOUL_V2 delta out of prompt history).
+	var turn2Err error
+	runner.setOnWait(func(req RunExecRequest) (RunOutcome, error) {
+		caller := memory.WriteCaller{
+			IsAgentRun: true,
+			BotID:      req.BotID,
+			SessionID:  req.SessionID,
+			RunID:      req.RunID,
+		}
+		if _, wErr := memSvc.PutBotTopic(ctx, botID, "turn2-self-note", memory.PutTopicInput{
+			Description: "Self note written during turn 2",
+			Type:        memory.TypeReference,
+			Body:        "Self-written topic during turn 2.",
+			Caller:      caller,
+		}); wErr != nil {
+			turn2Err = wErr
+			return RunOutcome{Status: RunStatusCompleted}, nil
+		}
+		if _, cErr := jCoord.AppendCompaction(ctx, sessID, "Native mid-run auto compaction", "", 4096); cErr != nil {
+			turn2Err = cErr
+		}
+		return RunOutcome{Status: RunStatusCompleted}, nil
+	})
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "mc_2", Text: "Turn 2"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 2: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 2: %v", err)
+	}
+	if turn2Err != nil {
+		t.Fatalf("turn 2 mid-run actions failed: %v", turn2Err)
+	}
+	runner.setOnWait(nil)
+
+	// Turn 3: must detect compactionAdvanced=true (NOT swallowed by post-run
+	// self-memory baseline refresh) and re-emit SOUL_V2 against frozen SOUL_V1!
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "mc_3", Text: "Turn 3"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 3: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 3: %v", err)
+	}
+
+	// Turn 4: steady state after Turn 3 re-sync -> zero redundant delta.
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "mc_4", Text: "Turn 4"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 4: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 4: %v", err)
+	}
+
+	reqs := runner.captured()
+	if len(reqs) != 4 {
+		t.Fatalf("captured %d requests, want 4", len(reqs))
+	}
+	for i := 1; i < 4; i++ {
+		if reqs[i].SystemPrompt != reqs[0].SystemPrompt {
+			t.Fatalf("turn %d SystemPrompt drifted from frozen SOUL_V1 prefix", i+1)
+		}
+	}
+	if !strings.Contains(reqs[1].ContextDeltaMarkdown, "SOUL_V2 critical mid-session directive.") {
+		t.Fatalf("Turn 2 expected SOUL_V2 delta, got:\n%s", reqs[1].ContextDeltaMarkdown)
+	}
+	for _, want := range []string{"[Ello soul update]", "SOUL_V2 critical mid-session directive."} {
+		if !strings.Contains(reqs[2].ContextDeltaMarkdown, want) {
+			t.Fatalf("Turn 3 after mid-run compaction+self-write dropped %q:\n%s", want, reqs[2].ContextDeltaMarkdown)
+		}
+	}
+	if reqs[3].ContextDeltaMarkdown != "" {
+		t.Fatalf("Turn 4 expected empty delta after Turn 3 compaction re-sync, got:\n%s", reqs[3].ContextDeltaMarkdown)
+	}
+}

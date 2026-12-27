@@ -429,7 +429,6 @@ func (s *Service) ApplyMemoryCandidateAcceptLocked(
 		}
 	}
 
-	s.notifyMemoryMutation(WriteCaller{}, scope, scopeID)
 	ev := dal.OutboxEvent{
 		Entity:   "memory",
 		Action:   dal.ChangeActionUpdated,
@@ -444,6 +443,13 @@ func (s *Service) ApplyMemoryCandidateAcceptLocked(
 		},
 	}
 	return []dal.OutboxEvent{ev}, rollbackFn, nil
+}
+
+// NotifyMemoryCandidateCommitted fires the memory mutation callback strictly
+// after ResolveMemoryCandidate commits its SQLite WriteTx and releases locks.
+// Implements inbox.MemoryCandidateTxApplier.
+func (s *Service) NotifyMemoryCandidateCommitted(scope, scopeID string) {
+	s.notifyMemoryMutation(WriteCaller{}, scope, scopeID)
 }
 
 // ApplyMemoryCandidateRejectLocked removes bots/<bot_id>/memory/inferred/<topic>.md

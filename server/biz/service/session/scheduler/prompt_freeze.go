@@ -514,9 +514,9 @@ func (s *RunScheduler) refreshPostRunSelfMemoryBaseline(
 		if plan.turnAnchorNodeID != "" {
 			updated.SyncedAnchorNodeID = plan.turnAnchorNodeID
 		}
-		if latestComp := s.latestActiveCompactionNodeID(context.WithoutCancel(ctx), plan.sessionID); latestComp != "" {
-			updated.SyncedCompactionNodeID = latestComp
-		}
+		// Keep pre-run SyncedCompactionNodeID intact so any auto-compaction
+		// written during this Native run still triggers compactionAdvanced on
+		// the next turn and re-emits compacted mid-session SOUL/RULES/MEMORY deltas.
 		plan.committedSnap = updated
 	}
 	plan.mu.Unlock()

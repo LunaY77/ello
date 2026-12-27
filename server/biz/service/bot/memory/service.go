@@ -1533,7 +1533,14 @@ func (s *Service) DeleteProjectTopicWithCaller(
 	}
 
 	unlock := s.locks.Lock("project:" + projectID)
-	defer unlock()
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			unlock()
+		}
+	}
+	defer release()
 
 	targetDir := memRel
 	raw, mtime, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
@@ -1563,6 +1570,7 @@ func (s *Service) DeleteProjectTopicWithCaller(
 	if err := s.deleteIndexedDoc(ctx, topicDocKey("project", projectID, topic)); err != nil {
 		return err
 	}
+	release()
 	s.notifyMemoryMutation(caller, "project", projectID)
 	s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionDeleted, map[string]string{"project_id": projectID}, memoryChangePatch{
 		Scope: "project",

@@ -606,6 +606,9 @@ type MemoryCandidateTxApplier interface {
 	ApplyMemoryCandidateRejectLocked(
 		botID, topicName string,
 	) (rollbackDisk func(), err error)
+	// NotifyMemoryCandidateCommitted is invoked strictly after WriteTx commits
+	// and all memory/inbox locks are released.
+	NotifyMemoryCandidateCommitted(scope, scopeID string)
 }
 
 // ResolveMemoryCandidate atomically validates and resolves a pending
@@ -632,9 +635,11 @@ func (s *Service) ResolveMemoryCandidate(
 	nowISO := dal.FormatISO(nowTime)
 
 	var (
-		result      *ResolutionResult
-		expiredItem bool
-		txErr       error
+		result           *ResolutionResult
+		expiredItem      bool
+		txErr            error
+		committedScope   string
+		committedScopeID string
 	)
 
 	func() {
@@ -793,6 +798,13 @@ func (s *Service) ResolveMemoryCandidate(
 					}
 					rollbackDisk = rbFn
 					events = append(events, memEvents...)
+					if strings.EqualFold(strings.TrimSpace(decodedPayload.Scope), "project") && rowProjID != "" {
+						committedScope = "project"
+						committedScopeID = rowProjID
+					} else {
+						committedScope = "bot"
+						committedScopeID = rowBotID
+					}
 				} else {
 					rbFn, rejErr := applier.ApplyMemoryCandidateRejectLocked(rowBotID, decodedPayload.TopicName)
 					if rejErr != nil {
@@ -836,6 +848,9 @@ func (s *Service) ResolveMemoryCandidate(
 			}
 		}
 		return nil, txErr
+	}
+	if applier != nil && committedScope != "" && committedScopeID != "" {
+		applier.NotifyMemoryCandidateCommitted(committedScope, committedScopeID)
 	}
 	return result, nil
 }

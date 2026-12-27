@@ -678,6 +678,7 @@ func readTopicFrontmatterOnly(expectedName string, r io.Reader) (*topicFrontmatt
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("read topic header: %w", err)
 	}
+	firstLine = strings.TrimPrefix(firstLine, "\xef\xbb\xbf")
 	if strings.TrimSuffix(strings.TrimSuffix(firstLine, "\n"), "\r") != "---" {
 		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
 	}
@@ -705,7 +706,8 @@ func readTopicFrontmatterOnly(expectedName string, r io.Reader) (*topicFrontmatt
 }
 
 func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*parsedTopicFile, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
 	}
@@ -756,9 +758,10 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 // Markdown string that may begin with a YAML frontmatter block, while always
 // discarding any caller-supplied source field so source cannot be forged.
 func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type) {
-	text := strings.ReplaceAll(raw, "\r\n", "\n")
+	cleanRaw := strings.TrimPrefix(raw, "\xef\xbb\xbf")
+	text := strings.ReplaceAll(cleanRaw, "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
-		return strings.TrimSpace(raw), "", ""
+		return strings.TrimSpace(cleanRaw), "", ""
 	}
 	rest := text[4:]
 	endIdx := strings.Index(rest, "\n---\n")
@@ -768,7 +771,7 @@ func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type)
 			endIdx = len(rest) - 4
 			bodyStart = len(rest)
 		} else {
-			return strings.TrimSpace(raw), "", ""
+			return strings.TrimSpace(cleanRaw), "", ""
 		}
 	}
 	var loose struct {
@@ -776,7 +779,7 @@ func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type)
 		Type        Type   `yaml:"type"`
 	}
 	if yaml.Unmarshal([]byte(rest[:endIdx]), &loose) != nil {
-		return strings.TrimSpace(raw), "", ""
+		return strings.TrimSpace(cleanRaw), "", ""
 	}
 	body := ""
 	if bodyStart < len(rest) {

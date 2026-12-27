@@ -534,6 +534,111 @@ func TestSyncBotSessionChunksConcurrentCronFloodRewindAndEmptySearchNoAmplificat
 	}
 }
 
+func TestRealRewindMonotonicSeqPurgesGhostChunksFromFTS5(t *testing.T) {
+	svc, pair, homeDir := openTestMemoryService(t)
+	ctx := context.Background()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	seedBotRow(t, pair, botID)
+	if _, err := svc.EnsureBotLayout(ctx, botID, "# Rewind Ghost Bot\n"); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+
+	jStore, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(homeDir, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	now := pair.NowISO()
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	if err := pair.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native",
+		Title: "Monotonic Rewind Session", LatestSeq: 2, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	appendNode := func(nodeID string, seq int64, role, text string) {
+		payload, _ := json.Marshal(map[string]any{
+			"item": map[string]any{"type": "message", "role": role, "content": text},
+		})
+		loc, aErr := jStore.Append(ctx, sessID, daljournal.Record{
+			V: daljournal.FormatVersionV4, NodeID: nodeID, Seq: seq,
+			Kind: daljournal.KindItem, CreatedAt: now, Data: payload,
+		})
+		if aErr != nil {
+			t.Fatalf("jStore.Append %s: %v", nodeID, aErr)
+		}
+		r := role
+		if err := pair.WriterQuery.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+			NodeID: nodeID, SessionID: sessID, Seq: seq, Kind: daljournal.KindItem,
+			Role: &r, ByteOffset: loc.ByteOffset, ByteLength: loc.ByteLength,
+			IsOnActiveBranch: 1, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("create session_node %s: %v", nodeID, err)
+		}
+	}
+
+	// Step 1: Turn 1 (seq=1) + Turn 2 (seq=2 with ghost token) indexed into session_chunks_fts.
+	appendNode("n_rw_1", 1, "user", "baseline_active_turn_1 question")
+	appendNode("n_rw_2", 2, "assistant", "rewound_ghost_secret_99 answer on old branch")
+
+	beforeRes, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: botID, Query: "rewound_ghost_secret_99", Limit: 5, IncludeSessions: true,
+	})
+	if err != nil || len(beforeRes.Hits) != 1 {
+		t.Fatalf("expected 1 hit for rewound_ghost_secret_99 before rewind, got %+v err=%v", beforeRes, err)
+	}
+
+	// Step 2: Real Ello Rewind semantics — deactivate seq=2 (is_on_active_branch=0),
+	// append new branch nodes seq=3 & seq=4 so sessions.latest_seq increases monotonically (2 -> 4).
+	if _, err := pair.WriterQuery.SessionNode.WithContext(ctx).
+		Where(pair.WriterQuery.SessionNode.SessionID.Eq(sessID), pair.WriterQuery.SessionNode.Seq.Eq(2)).
+		Update(pair.WriterQuery.SessionNode.IsOnActiveBranch, 0); err != nil {
+		t.Fatalf("deactivate seq=2: %v", err)
+	}
+	appendNode("n_rw_3", 3, "user", "new_branch_user_prompt_3")
+	appendNode("n_rw_4", 4, "assistant", "new_branch_active_answer_42 on replacement branch")
+	if _, err := pair.WriterQuery.Session.WithContext(ctx).
+		Where(pair.WriterQuery.Session.ID.Eq(sessID)).
+		Update(pair.WriterQuery.Session.LatestSeq, 4); err != nil {
+		t.Fatalf("advance latest_seq to 4: %v", err)
+	}
+
+	// Step 3: SearchMemory(IncludeSessions: true) MUST purge ghost seq=2 and index seq=4.
+	ghostRes, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: botID, Query: "rewound_ghost_secret_99", Limit: 5, IncludeSessions: true,
+	})
+	if err != nil {
+		t.Fatalf("SearchMemory ghost after rewind: %v", err)
+	}
+	if len(ghostRes.Hits) != 0 {
+		t.Fatalf("ghost chunk rewound_ghost_secret_99 leaked after monotonic rewind: %+v", ghostRes.Hits)
+	}
+	newBranchRes, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: botID, Query: "new_branch_active_answer_42", Limit: 5, IncludeSessions: true,
+	})
+	if err != nil || len(newBranchRes.Hits) != 1 {
+		t.Fatalf("expected 1 hit for new_branch_active_answer_42, got %+v err=%v", newBranchRes, err)
+	}
+
+	// Step 4: Even when sessions.latest_seq stays equal to agg.MaxSeq (pure rewind
+	// without appending a new branch yet), deactivating seq=4 must bypass the
+	// agg.MaxSeq == sess.LatestSeq short-circuit and purge seq=4.
+	if _, err := pair.WriterQuery.SessionNode.WithContext(ctx).
+		Where(pair.WriterQuery.SessionNode.SessionID.Eq(sessID), pair.WriterQuery.SessionNode.Seq.Eq(4)).
+		Update(pair.WriterQuery.SessionNode.IsOnActiveBranch, 0); err != nil {
+		t.Fatalf("deactivate seq=4: %v", err)
+	}
+	afterPureRewind, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: botID, Query: "new_branch_active_answer_42", Limit: 5, IncludeSessions: true,
+	})
+	if err != nil || len(afterPureRewind.Hits) != 0 {
+		t.Fatalf("expected 0 hits after pure rewind with unchanged latest_seq, got %+v err=%v", afterPureRewind, err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Exec(`INSERT INTO session_chunks_fts(session_chunks_fts) VALUES('integrity-check')`).Error; err != nil {
+		t.Fatalf("session_chunks_fts integrity-check failed after monotonic rewind: %v", err)
+	}
+}
+
 func TestCorruptTopicsBOMCRLFNestedFencesAnd28AdversarialFTS5Queries(t *testing.T) {
 	svc, pair, homeDir := openTestMemoryService(t)
 	ctx := context.Background()
@@ -545,18 +650,21 @@ func TestCorruptTopicsBOMCRLFNestedFencesAnd28AdversarialFTS5Queries(t *testing.
 
 	memDir := filepath.Join(homeDir, "bots", botID, "memory")
 
-	// 1. Drop 4 corrupt files (bad YAML, missing delimiter, empty file, UTF-8 BOM)
-	//    plus 1 valid Windows CRLF file directly on disk.
+	// 1. Drop 3 genuinely corrupt files (bad YAML, missing delimiter, empty file)
+	//    plus 2 valid Windows files (UTF-8 BOM + CRLF, and plain CRLF) directly on disk.
 	corruptFiles := map[string][]byte{
 		"bad-yaml":   []byte("---\nname: [unclosed\ntype: reference\n---\n\nbody\n"),
 		"no-delim":   []byte("Plain text without YAML frontmatter.\n"),
 		"empty-file": []byte(""),
-		"bom-file":   []byte("\xef\xbb\xbf---\r\nname: bom-file\r\ndescription: BOM header\r\ntype: reference\r\n---\r\n\r\nBOM body\r\n"),
 	}
 	for slug, raw := range corruptFiles {
 		if err := os.WriteFile(filepath.Join(memDir, slug+".md"), raw, 0o600); err != nil {
 			t.Fatalf("write corrupt %s: %v", slug, err)
 		}
+	}
+	bomValid := "\xef\xbb\xbf---\r\nname: bom-file\r\ndescription: BOM header\r\ntype: reference\r\nsource: owner\r\n---\r\n\r\nBOM body SentinelValidBOM.\r\n"
+	if err := os.WriteFile(filepath.Join(memDir, "bom-file.md"), []byte(bomValid), 0o600); err != nil {
+		t.Fatalf("write bom-file.md: %v", err)
 	}
 	crlfValid := "---\r\nname: crlf-valid\r\ndescription: Windows CRLF topic\r\ntype: reference\r\nsource: owner\r\n---\r\n\r\nLine Alpha CRLF.\r\nLine Beta CRLF.\r\n"
 	if err := os.WriteFile(filepath.Join(memDir, "crlf-valid.md"), []byte(crlfValid), 0o600); err != nil {
@@ -576,23 +684,54 @@ func TestCorruptTopicsBOMCRLFNestedFencesAnd28AdversarialFTS5Queries(t *testing.
 		}
 	}
 
+	// Valid UTF-8 BOM + CRLF topic must parse cleanly via GetBotTopic, List, Rebuild, and Search.
+	bomTopic, err := svc.GetBotTopic(ctx, botID, "bom-file")
+	if err != nil || bomTopic.Description != "BOM header" || !strings.Contains(bomTopic.Body, "SentinelValidBOM") {
+		t.Fatalf("GetBotTopic bom-file = (%+v, %v)", bomTopic, err)
+	}
+
 	// List, Rebuild, and Search must gracefully skip corrupt files and keep working!
 	listed, err := svc.ListBotMemory(ctx, botID, "", 50, true)
 	if err != nil {
 		t.Fatalf("ListBotMemory with corrupt files failed: %v", err)
 	}
-	if len(listed.Items) != 1 || listed.Items[0].Name != "crlf-valid" || len(listed.Problems) != 4 {
-		t.Fatalf("unexpected ListBotMemory with corrupt files: items=%d problems=%d", len(listed.Items), len(listed.Problems))
+	if len(listed.Items) != 2 || len(listed.Problems) != 3 {
+		t.Fatalf("unexpected ListBotMemory with corrupt+BOM files: items=%d problems=%d", len(listed.Items), len(listed.Problems))
 	}
 	rebuilt, err := svc.RebuildBotMemoryIndex(ctx, botID)
-	if err != nil || rebuilt.TopicsIndexed != 1 {
-		t.Fatalf("RebuildBotMemoryIndex with corrupt files = (%+v, %v)", rebuilt, err)
+	if err != nil || rebuilt.TopicsIndexed != 2 {
+		t.Fatalf("RebuildBotMemoryIndex with corrupt+BOM files = (%+v, %v)", rebuilt, err)
 	}
 	found, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
 		Scope: "bot", BotID: botID, Query: "Alpha CRLF", Limit: 5,
 	})
 	if err != nil || len(found.Items) != 1 || found.Items[0].Topic != "crlf-valid" {
 		t.Fatalf("SearchMemory crlf-valid = (%+v, %v)", found, err)
+	}
+	foundBOM, err := svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: botID, Query: "SentinelValidBOM", Limit: 5,
+	})
+	if err != nil || len(foundBOM.Items) != 1 || foundBOM.Items[0].Topic != "bom-file" {
+		t.Fatalf("SearchMemory bom-file = (%+v, %v)", foundBOM, err)
+	}
+
+	// InternalWriteWithCaller with BOM-prefixed embedded frontmatter strips frontmatter cleanly.
+	bomWriteRes, err := svc.InternalWriteWithCaller(
+		ctx,
+		botID,
+		nil,
+		"bom-embedded",
+		"\xef\xbb\xbf---\r\ndescription: Extracted from BOM\r\ntype: reference\r\n---\r\n\r\nClean BOM embedded body.\r\n",
+		nil,
+		"bot",
+		memory.WriteCaller{},
+	)
+	if err != nil {
+		t.Fatalf("InternalWriteWithCaller BOM embedded frontmatter: %v", err)
+	}
+	bomEmbedded, err := svc.GetBotTopic(ctx, botID, "bom-embedded")
+	if err != nil || bomWriteRes == nil || bomEmbedded.Description != "Extracted from BOM" || bomEmbedded.Body != "Clean BOM embedded body." {
+		t.Fatalf("GetBotTopic bom-embedded = (%+v, %v)", bomEmbedded, err)
 	}
 
 	// PatchBotTopic with Windows \r\n OldText & NewText on CRLF topic succeeds and updates FTS5.
