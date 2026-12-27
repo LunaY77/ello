@@ -1,10 +1,8 @@
 import {
   Check,
-  Cloud,
   FilePenLine,
   Folder,
   Hand,
-  Laptop,
   Plus,
   ShieldAlert,
   X,
@@ -16,7 +14,6 @@ import {
   isImeComposingKeyEvent,
 } from './bot-config-helpers';
 import type {
-  BotConfigComputerTarget,
   BotConfigPrimaryPermissionMode,
   BotConfigProfile,
   BotConfigProfilePatch,
@@ -50,7 +47,7 @@ export interface BotConfigPermissionsSectionProps {
  * 3. `权限与工作区`（Permissions & Workspace）单栏表单（`max-w-[680px]`）：
  * - 3 档精致结构化权限单选卡（`每次询问 / ask`、`自动编辑 / accept_edits`、`完全放行 / full_access`），
  *   零灰色解释小字、零 `> 20px` 琥珀色大块铺底、不暴露布尔工具开关；
- * - 真实 `computer_target`、`who_can_ask` 与 `projects: BotProjectGrant[]`（`读写 | 只读` + 添加/移除目录）。
+ * - 真实 `who_can_ask` 与 `projects: BotProjectGrant[]`（`读写 | 只读` + 添加/移除目录）。
  */
 export function BotConfigPermissionsSection({
   profile,
@@ -122,14 +119,6 @@ export function BotConfigPermissionsSection({
       keyword: { zh: '高权限', en: 'Elevated' },
       isDanger: true,
     },
-  ];
-
-  const hostOptions: readonly {
-    readonly id: BotConfigComputerTarget;
-    readonly label: { readonly zh: string; readonly en: string };
-  }[] = [
-    { id: 'local', label: { zh: '本机 Mac', en: 'Local Mac' } },
-    { id: 'cloud', label: { zh: '云端沙箱', en: 'Cloud sandbox' } },
   ];
 
   const whoOptions: readonly {
@@ -291,49 +280,6 @@ export function BotConfigPermissionsSection({
                         {pick(tile.keyword)}
                       </span>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* 运行主机 */}
-        <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
-            {pick({ zh: '运行主机', en: 'Runtime Host' })}
-          </span>
-          <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
-            <div
-              role="radiogroup"
-              aria-label={pick({ zh: '运行主机', en: 'Runtime Host' })}
-              className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
-            >
-              {hostOptions.map((opt) => {
-                const selected = profile.computerTarget === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-testid={`computer-target-${opt.id}`}
-                    onClick={() => {
-                      onUpdateProfile({ computerTarget: opt.id });
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      selected
-                        ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                        : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
-                  >
-                    {opt.id === 'local' ? (
-                      <Laptop aria-hidden="true" className="size-3.5" />
-                    ) : (
-                      <Cloud aria-hidden="true" className="size-3.5" />
-                    )}
-                    <span>{pick(opt.label)}</span>
                   </button>
                 );
               })}

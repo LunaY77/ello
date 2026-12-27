@@ -378,8 +378,6 @@ func TestStrictJSONDecode_RejectsNullCaseVariantsAndUnknownFields(t *testing.T) 
 		`{"host_id":"node-1","capabilities":["local_fs"]}{"trailing":1}`,
 		`{"host_id":"node-1","capabilities":["local_fs"],"lease":null}`,
 		`{"host_id":"node-1","capabilities":["local_fs"],"platform":null}`,
-		`{"host_id":"node-1","capabilities":["local_fs"],"lease":{"metadata":{"browser_page_id":"p1"}}}`,
-		`{"host_id":"node-1","capabilities":["local_fs"],"lease":{"metadata":{"tabs":[{"browser_page_id":"p1"}]}}}`,
 	}
 	for _, raw := range badPayloads {
 		var p RegisterParams
@@ -418,7 +416,6 @@ func TestStrictJSONDecode_RejectsNullCaseVariantsAndUnknownFields(t *testing.T) 
 	badFramePayloads := []string{
 		`{"JSONRPC":"2.0","METHOD":"host.register","PARAMS":{}}`,
 		`{"jsonrpc":"2.0","Method":"host.register","params":{}}`,
-		`{"jsonrpc":"2.0","method":"browser.event","params":{"event":"tab","payload":[{"browser_page_id":"p1"}]}}`,
 	}
 	for _, raw := range badFramePayloads {
 		var frame RPCFrame

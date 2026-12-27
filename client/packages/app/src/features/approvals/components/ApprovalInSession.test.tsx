@@ -1067,124 +1067,67 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     }
   });
 
-  it('omits remember_scope when resolving browser_write and computer_foreground approvals and compacts 30-char ULID badge with full title tooltip', async () => {
+  it('hides internal ULID badge and args_hash engineering copy while preserving expected_args_hash on cmd resolve', async () => {
     const backend = new FakeBackend();
-    const session = backend.addSession({ title: '高危浏览器与前台审批回归' });
-    const browserId = 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF';
-    const computerId = 'inb_01MA95K2F7V9W3X8Y4Z6GHIJKL';
+    const session = backend.addSession({ title: '高危命令审批回归' });
+    const cmdId = 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF';
 
-    backend.inbox.unshift(
-      {
-        id: browserId,
-        kind: 'browser_write',
-        state: 'pending',
-        bot_id: SEED_BOT_IDS.devLead,
-        session_id: session.id,
-        run_id: 'run-risk-1',
-        title:
-          '在受管浏览器执行写入点击 https://staging.example.com/checkout/confirm',
-        summary: 'Click #submit',
-        payload: {
-          browser_tab_id: 'btab_risk_1',
-          origin: 'https://staging.example.com',
-          action_summary: 'Click #submit',
-          action_args: { selector: '#submit' },
-        },
-        resolution: null,
-        args_hash: 'e'.repeat(64),
-        created_at: '2026-12-20T08:00:00.000Z',
-        resolved_at: null,
-        expires_at: null,
-        revision: 1,
+    backend.inbox.unshift({
+      id: cmdId,
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-risk-1',
+      title: '执行目录清理命令 rm -rf build',
+      summary: 'rm -rf build',
+      payload: {
+        tool: 'bash',
+        command: 'rm -rf build',
       },
-      {
-        id: computerId,
-        kind: 'computer_foreground',
-        state: 'pending',
-        bot_id: SEED_BOT_IDS.devLead,
-        session_id: session.id,
-        run_id: 'run-risk-1',
-        title: '前置切窗执行点击',
-        summary: 'Bring Safari foreground',
-        payload: {
-          app_name: 'Safari',
-          bundle_id: 'com.apple.Safari',
-          action_summary: 'Bring Safari foreground',
-          action_args: {},
-        },
-        resolution: null,
-        args_hash: 'f'.repeat(64),
-        created_at: '2026-12-20T08:00:01.000Z',
-        resolved_at: null,
-        expires_at: null,
-        revision: 2,
-      },
-    );
+      resolution: null,
+      args_hash: 'e'.repeat(64),
+      created_at: '2026-12-20T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
 
     backend.startRun(session.id, 'run-risk-1');
-    backend.appendOwnerMessage(session.id, '执行浏览器提交和窗口切换');
+    backend.appendOwnerMessage(session.id, '执行高危命令清理构建产物');
     backend.endRun(session.id);
 
     const user = userEvent.setup();
     open(backend, session.id);
 
-    const browserCard = await screen.findByRole('region', {
-      name: `等你批准 #${browserId}`,
+    const cmdCard = await screen.findByRole('region', {
+      name: `等你批准 #${cmdId}`,
     });
-    // 审批卡不再在视觉界面暴露内部主键胶囊或 args_hash 工程文案（仍通过协议载荷校验）
-    expect(within(browserCard).queryByTestId('approval-id-badge')).toBeNull();
-    expect(browserCard.textContent).not.toContain('#inb_');
-    expect(browserCard.textContent).not.toContain('args_hash');
+    // 审批卡不在视觉界面暴露内部主键胶囊或 args_hash 工程文案（仍通过协议载荷校验）
+    expect(within(cmdCard).queryByTestId('approval-id-badge')).toBeNull();
+    expect(cmdCard.textContent).not.toContain('#inb_');
+    expect(cmdCard.textContent).not.toContain('args_hash');
 
     await user.click(
-      within(browserCard).getByRole('button', { name: `允许 #${browserId}` }),
+      within(cmdCard).getByRole('button', { name: `允许 #${cmdId}` }),
     );
     await waitFor(() => {
-      expect(backend.inbox.find((item) => item.id === browserId)?.state).toBe(
+      expect(backend.inbox.find((item) => item.id === cmdId)?.state).toBe(
         'resolved',
       );
     });
-    const browserReq = backend.requests.find(
+    const cmdReq = backend.requests.find(
       (req) =>
-        req.method === 'POST' && req.path === `/v1/inbox/${browserId}/resolve`,
+        req.method === 'POST' && req.path === `/v1/inbox/${cmdId}/resolve`,
     );
-    const browserBody = browserReq?.body as Record<string, unknown> | undefined;
-    expect(browserBody).toMatchObject({
-      kind: 'browser_write',
+    const cmdBody = cmdReq?.body as Record<string, unknown> | undefined;
+    expect(cmdBody).toMatchObject({
+      kind: 'cmd',
       decision: 'allow',
       decided_via: 'app',
       expected_revision: 1,
       expected_args_hash: 'e'.repeat(64),
     });
-    expect(browserBody && 'remember_scope' in browserBody).toBe(false);
-
-    const computerCard = await screen.findByRole('region', {
-      name: `等你批准 #${computerId}`,
-    });
-    await user.click(
-      within(computerCard).getByRole('button', {
-        name: `拒绝 #${computerId}`,
-      }),
-    );
-    await waitFor(() => {
-      expect(backend.inbox.find((item) => item.id === computerId)?.state).toBe(
-        'rejected',
-      );
-    });
-    const computerReq = backend.requests.find(
-      (req) =>
-        req.method === 'POST' && req.path === `/v1/inbox/${computerId}/resolve`,
-    );
-    const computerBody = computerReq?.body as
-      Record<string, unknown> | undefined;
-    expect(computerBody).toMatchObject({
-      kind: 'computer_foreground',
-      decision: 'deny',
-      decided_via: 'app',
-      expected_revision: 2,
-      expected_args_hash: 'f'.repeat(64),
-    });
-    expect(computerBody && 'remember_scope' in computerBody).toBe(false);
   });
 
   it('renders pending, error, resolved, and fallback ApprovalCallCard states cleanly in English with zero Chinese residue', async () => {
@@ -1817,7 +1760,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect('selected_option_ids' in lastBody).toBe(false);
   });
 
-  it('P1-4: enforces fail-closed pending query, browser_handoff keycap suppression, and exclusive 1–9 shortcut ownership across multiple pending choice cards', async () => {
+  it('P1-4: enforces fail-closed pending query, cmd security-surface keycap suppression, and exclusive 1–9 shortcut ownership across multiple pending choice cards', async () => {
     const user = userEvent.setup();
 
     // 1. Fail-Closed：pending 列表失败未就绪、仅 history 返回 choice 时，禁止显示 1–9 键帽并禁键
@@ -1871,23 +1814,23 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     ).toBe(false);
     unmountFailClosed();
 
-    // 2. browser_handoff 共存：同会话存在浏览器接管（.security-surface）时隐藏 1–9 键帽并禁键
-    const backendHandoff = new FakeBackend();
-    const sHandoff = backendHandoff.addSession({
-      title: 'Browser Handoff 互斥',
+    // 2. cmd 审批共存：同会话存在命令安全审批（.security-surface）时隐藏 1–9 键帽并禁键
+    const backendCmdCoexist = new FakeBackend();
+    const sCmd = backendCmdCoexist.addSession({
+      title: 'Cmd Approval 互斥',
     });
-    backendHandoff.inbox.unshift(
+    backendCmdCoexist.inbox.unshift(
       {
-        id: 'inb_bh_choice',
+        id: 'inb_cmd_choice',
         kind: 'choice',
         state: 'pending',
         bot_id: SEED_BOT_IDS.devLead,
-        session_id: sHandoff.id,
-        run_id: 'run-bh-1',
-        title: '接管期间不可触发 1–9？',
+        session_id: sCmd.id,
+        run_id: 'run-cmd-1',
+        title: '命令审批期间不可触发 1–9？',
         summary: '',
         payload: {
-          question: '接管期间不可触发 1–9？',
+          question: '命令审批期间不可触发 1–9？',
           options: [{ id: 'ok', label: '确认', recommended: true }],
         },
         resolution: null,
@@ -1897,18 +1840,17 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         revision: 1,
       },
       {
-        id: 'inb_bh_handoff',
-        kind: 'browser_handoff',
+        id: 'inb_cmd_guard',
+        kind: 'cmd',
         state: 'pending',
         bot_id: SEED_BOT_IDS.devLead,
-        session_id: sHandoff.id,
-        run_id: 'run-bh-1',
-        title: '请完成登录验证',
-        summary: 'Login required',
+        session_id: sCmd.id,
+        run_id: 'run-cmd-1',
+        title: 'rm -rf tmp-cache',
+        summary: 'rm -rf tmp-cache',
         payload: {
-          browser_tab_id: 'btab_1',
-          reason: 'login',
-          origin: 'https://accounts.example.com',
+          tool: 'bash',
+          command: 'rm -rf tmp-cache',
         },
         resolution: null,
         created_at: '2026-12-22T11:10:01.000Z',
@@ -1917,14 +1859,16 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         revision: 1,
       },
     );
-    backendHandoff.startRun(sHandoff.id, 'run-bh-1');
-    backendHandoff.appendOwnerMessage(sHandoff.id, '测试浏览器接管互斥');
-    backendHandoff.endRun(sHandoff.id);
+    backendCmdCoexist.startRun(sCmd.id, 'run-cmd-1');
+    backendCmdCoexist.appendOwnerMessage(sCmd.id, '测试命令审批互斥');
+    backendCmdCoexist.endRun(sCmd.id);
 
-    const { unmount: unmountHandoff } = open(backendHandoff, sHandoff.id);
-    const bhCard = await screen.findByTestId('in-session-decision-card');
-    await screen.findByTestId('transcript-browser-handoff-row');
-    expect(within(bhCard).queryByTestId('decision-option-kbd-1')).toBeNull();
+    const { unmount: unmountCmdCoexist } = open(backendCmdCoexist, sCmd.id);
+    const cmdChoiceCard = await screen.findByTestId('in-session-decision-card');
+    await screen.findByRole('region', { name: '等你批准 #inb_cmd_guard' });
+    expect(
+      within(cmdChoiceCard).queryByTestId('decision-option-kbd-1'),
+    ).toBeNull();
     act(() => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
@@ -1932,11 +1876,11 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     });
     await user.keyboard('1');
     expect(
-      backendHandoff.requests.some(
-        (req) => req.path === '/v1/inbox/inb_bh_choice/resolve',
+      backendCmdCoexist.requests.some(
+        (req) => req.path === '/v1/inbox/inb_cmd_choice/resolve',
       ),
     ).toBe(false);
-    unmountHandoff();
+    unmountCmdCoexist();
 
     // 3. 多张待决 choice 卡：仅最新可视待决卡持有 1–9 键帽并响应按键，绝不让旧卡抢答
     const backendMulti = new FakeBackend();

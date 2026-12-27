@@ -505,8 +505,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       activeSubTabId: 'btab_recycle_1',
       history: ['https://example.com/docs'],
       historyIndex: 0,
-      controlOwner: 'human',
-      controlEpoch: 1,
     });
 
     const shell = createTestShell(backend);

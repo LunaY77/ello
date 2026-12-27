@@ -5,7 +5,6 @@ import {
   ExternalLink,
   Globe,
   Link2,
-  MousePointer2,
   PlugZap,
   Radio,
   RefreshCw,
@@ -26,7 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/hooks/use-i18n';
-import type { BrowserAgentCursorEvent, BrowserDevServer } from '@/lib/desktop';
+import type { BrowserDevServer } from '@/lib/desktop';
 
 export interface BrowserViewportStageProps {
   hostRef: RefObject<HTMLDivElement | null>;
@@ -37,7 +36,6 @@ export interface BrowserViewportStageProps {
   slowLoading: boolean;
   error: BrowserLoadError | null;
   devServers: readonly BrowserDevServer[];
-  agentCursor: BrowserAgentCursorEvent | null;
   headlessSnapshot: HeadlessBrowserSnapshot | null;
   /** 可选静态冻结帧 `data:image/*` URL（侧栏/分屏过渡动画期间覆盖原生视图避免缩放穿帮）。 */
   freezeFrameDataUrl?: string | null;
@@ -67,7 +65,6 @@ export function BrowserViewportStage({
   slowLoading,
   error,
   devServers,
-  agentCursor,
   headlessSnapshot,
   freezeFrameDataUrl = null,
   onJumpToUrl,
@@ -502,27 +499,6 @@ export function BrowserViewportStage({
           data-testid="browser-freeze-frame"
           className="pointer-events-none absolute inset-0 z-10 block size-full bg-background object-cover object-top-left select-none"
         />
-      ) : null}
-
-      {/* Static fallback marker when desktop main process emits browser.agent_cursor */}
-      {agentCursor && !loading ? (
-        <div
-          aria-live="polite"
-          data-testid="browser-agent-cursor"
-          style={{
-            left: `${Math.max(4, Math.min(92, agentCursor.x))}%`,
-            top: `${Math.max(4, Math.min(90, agentCursor.y))}%`,
-          }}
-          className="pointer-events-none absolute z-20 flex items-center gap-1.5"
-        >
-          <span className="inline-grid size-5 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
-            <MousePointer2 aria-hidden className="size-3" />
-          </span>
-          <span className="max-w-44 truncate rounded-md border border-border bg-popover px-2 py-0.5 text-2xs font-medium text-popover-foreground shadow-sm">
-            {agentCursor.label?.trim() ||
-              t('browser.agentCursorActive', { action: agentCursor.action })}
-          </span>
-        </div>
       ) : null}
     </div>
   );

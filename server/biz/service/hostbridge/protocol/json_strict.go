@@ -30,9 +30,6 @@ func DecodeStrictObject(raw []byte, dst any) error {
 	}
 	allowed := allowedStructJSONKeys(dst)
 	for k := range keys {
-		if strings.EqualFold(k, "browser_page_id") {
-			return errors.New("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
-		}
 		if _, ok := allowed[k]; !ok {
 			return fmt.Errorf("unknown field %q", k)
 		}
@@ -52,8 +49,7 @@ func DecodeStrictObject(raw []byte, dst any) error {
 }
 
 // ValidateOptionalMetadataObject validates that an optional json.RawMessage
-// metadata/event payload is either empty, null, or a JSON object free of
-// forbidden nested keys.
+// metadata/event payload is either empty, null, or a JSON object.
 func ValidateOptionalMetadataObject(raw json.RawMessage) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -63,7 +59,7 @@ func ValidateOptionalMetadataObject(raw json.RawMessage) error {
 	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
 		return errors.New("metadata must be a JSON object")
 	}
-	return rejectForbiddenKeyInRawJSON(trimmed)
+	return nil
 }
 
 // checkNestedStrictObjects validates nested struct, slice, map, and non-pointer
@@ -96,7 +92,7 @@ func validateNestedStructField(f reflect.StructField, keys map[string]json.RawMe
 		ft = ft.Elem()
 	}
 	if ft == rawMessageType {
-		return rejectForbiddenKeyInRawJSON(rawVal)
+		return nil
 	}
 	trimmed := bytes.TrimSpace(rawVal)
 	if bytes.Equal(trimmed, []byte("null")) {
@@ -139,9 +135,6 @@ func validateStrictSliceField(name string, elemType reflect.Type, trimmed []byte
 			continue
 		}
 		if baseElem == rawMessageType {
-			if err := rejectForbiddenKeyInRawJSON(elemTrim); err != nil {
-				return fmt.Errorf("field %q[%d]: %w", name, i, err)
-			}
 			continue
 		}
 		if baseElem.Kind() == reflect.Struct {
@@ -211,37 +204,4 @@ func derefStructType(v any) reflect.Type {
 		return nil
 	}
 	return t
-}
-
-func rejectForbiddenKeyInRawJSON(raw json.RawMessage) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil
-	}
-	switch trimmed[0] {
-	case '{':
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(trimmed, &obj); err != nil {
-			return nil
-		}
-		for k, v := range obj {
-			if strings.EqualFold(k, "browser_page_id") {
-				return errors.New("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
-			}
-			if err := rejectForbiddenKeyInRawJSON(v); err != nil {
-				return err
-			}
-		}
-	case '[':
-		var arr []json.RawMessage
-		if err := json.Unmarshal(trimmed, &arr); err != nil {
-			return nil
-		}
-		for _, elem := range arr {
-			if err := rejectForbiddenKeyInRawJSON(elem); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

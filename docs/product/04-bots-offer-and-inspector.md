@@ -138,7 +138,6 @@ erDiagram
         string default_effort "none | low | medium | high | xhigh | max"
         bool default_fast "快速模式开关"
         string default_permission_mode "inherit | ask | accept_edits | smart_auto | full_access"
-        string computer_target "local | cloud"
         string who_can_ask "owner_only | whitelist | any_connector_peer"
         string soul_revision "SOUL.md 强 ETag 摘要"
         string folder_id FK "所属文件夹 ID"
@@ -180,7 +179,7 @@ erDiagram
 ### 5.1 Public Control Plane 接口
 
 - **Bot 生命周期与状态控制**：
-  - `GET /v1/bots` / `POST /v1/bots` / `GET /v1/bots/:bot_id` / `PATCH /v1/bots/:bot_id`（更新 `name`、`role`、`avatar_ref`、引擎/模型/回退模型、权限、`computer_target`、`who_can_ask`、`allowed_skills` 与文件夹，校验 `expected_revision`）。
+  - `GET /v1/bots` / `POST /v1/bots` / `GET /v1/bots/:bot_id` / `PATCH /v1/bots/:bot_id`（更新 `name`、`role`、`avatar_ref`、引擎/模型/回退模型、权限、`who_can_ask`、`allowed_skills` 与文件夹，校验 `expected_revision`）。
   - `POST /v1/bots/:bot_id/pause` / `POST /v1/bots/:bot_id/resume`：切换单一 `paused` 状态。
   - `POST /v1/bots/:bot_id/home-session/reset`：携带可选 `Idempotency-Key` 头与 `{ force_stop?: boolean, expected_revision?: number }`，轮换全新 `Home` 主会话。
   - `DELETE /v1/bots/:bot_id`：查询参数 `mode=hard`、`reassign_to_bot_id=<bot_id>` 或 `allow_orphan_archive=true`、`expected_revision=<rev>`。

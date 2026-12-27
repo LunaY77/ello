@@ -95,7 +95,6 @@ func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
 		EffortOverride:         req.EffortOverride,
 		FastOverride:           req.FastOverride,
 		PermissionModeOverride: req.PermissionModeOverride,
-		ComputerTargetOverride: req.ComputerTargetOverride,
 	}
 	resp, err := h.svc.CreateSession(ctx, svcReq, strings.TrimSpace(req.GetIdempotencyKey()))
 	if err != nil {
@@ -191,7 +190,6 @@ func (h *Handler) PatchSession(ctx context.Context, c *app.RequestContext) {
 		EffortOverride:         optField(fields, "effort_override", req.EffortOverride),
 		FastOverride:           optField(fields, "fast_override", req.FastOverride),
 		PermissionModeOverride: optField(fields, "permission_mode_override", req.PermissionModeOverride),
-		ComputerTargetOverride: optField(fields, "computer_target_override", req.ComputerTargetOverride),
 	}
 	resp, err := h.svc.PatchSession(ctx, req.GetSid(), svcReq)
 	if err != nil {

@@ -100,8 +100,6 @@ func writeMockResponse(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"pending","question":"Deploy?","options":["Yes","No"],"recommended":"Yes","created_at":"2026-12-19T00:00:00Z"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/ask":
 		_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_1","status":"resolved","approved":true,"choice":"A"}`))
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/tabs":
-		_, _ = w.Write([]byte(`{"items":[{"id":"btab_1","profile_id":"bprof_1","url":"https://example.com"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/memory/search":
 		_, _ = w.Write([]byte(`{"ok":true,"scope":"bot","items":[{"topic":"arch","scope":"bot","revision":"r1","description":"notes","snippet":"Use standard.NewTransporter"}]}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/bots/") && strings.Contains(r.URL.Path, "/memory/"):
@@ -237,12 +235,12 @@ func TestRootHelpExcludesServerMaintenanceAndRemovedCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--help failed: %v", err)
 	}
-	for _, forbidden := range []string{"\n  serve ", "\n  db ", "\n  swarm ", "\n  space ", "\n  config ", "\n  workflow ", "--text"} {
+	for _, forbidden := range []string{"\n  serve ", "\n  db ", "\n  swarm ", "\n  space ", "\n  config ", "\n  workflow ", "\n  browser ", "--text"} {
 		if strings.Contains(out, forbidden) {
 			t.Fatalf("ello --help must not expose %q:\n%s", forbidden, out)
 		}
 	}
-	for _, group := range []string{"token", "doctor", "logs", "devices", "memory", "ask", "approvals", "automation", "browser", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "whoami"} {
+	for _, group := range []string{"token", "doctor", "logs", "devices", "memory", "ask", "approvals", "automation", "open", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "whoami"} {
 		if !strings.Contains(out, group) {
 			t.Fatalf("expected %q in root --help:\n%s", group, out)
 		}
@@ -338,38 +336,9 @@ func TestMemoryAndAskSubcommands(t *testing.T) {
 	}
 }
 
-func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
+func TestBotAndGitHubSubcommands(t *testing.T) {
 	mb := newMockBackend(t)
 	setupBridgeEnv(t, mb.server.URL)
-
-	// Browser subcommands over unified /v1/browser/*.
-	if _, _, err := runCLI([]string{"browser", "tabs", "--session-id", "sess_1"}, nil); err != nil {
-		t.Fatalf("browser tabs failed: %v", err)
-	}
-	if req := mb.lastRequest(t); req.Method != http.MethodGet || req.Path != "/v1/browser/tabs" || !strings.Contains(req.Query, "session_id=sess_1") {
-		t.Fatalf("browser tabs unexpected request: method=%s path=%s query=%s", req.Method, req.Path, req.Query)
-	}
-	browserCases := []struct {
-		args     []string
-		wantPath string
-		wantBody string
-	}{
-		{[]string{"browser", "open", "--profile-id", "prof_1", "--url", "https://example.com", "--pinned"}, "/v1/browser/open", `"profile_id":"prof_1"`},
-		{[]string{"browser", "snapshot", "--tab-id", "btab_1", "--delta=false", "--selector", "#main"}, "/v1/browser/snapshot", `"browser_tab_id":"btab_1"`},
-		{[]string{"browser", "action", "--tab-id", "btab_1", "--action", "fill", "--ref", "@e1", "--secret-ref", "sec_1", "--expect-url", "https://example.com"}, "/v1/browser/action", `"secret_ref":{"secret_ref":"sec_1"}`},
-		{[]string{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","ref":"@e1"}]`, "--bail=false"}, "/v1/browser/batch", `"browser_tab_id":"btab_1"`},
-		{[]string{"browser", "close", "--tab-id", "btab_1", "--force"}, "/v1/browser/close", `"force":true`},
-		{[]string{"browser", "handoff-resume", "--tab-id", "btab_1", "--action", "completed", "--note", "done"}, "/v1/browser/handoff-resume", `"action":"completed"`},
-	}
-	for _, tc := range browserCases {
-		if _, _, err := runCLI(tc.args, nil); err != nil {
-			t.Fatalf("%v failed: %v", tc.args, err)
-		}
-		req := mb.lastRequest(t)
-		if req.Path != tc.wantPath || !strings.Contains(req.Body, tc.wantBody) || strings.Contains(req.Body, "browser_page_id") {
-			t.Fatalf("%v unexpected request: path=%s body=%s", tc.args, req.Path, req.Body)
-		}
-	}
 
 	// bot create in Agent Run requires --offer (exit code 5).
 	_, errOut, err := runCLI([]string{"bot", "create", "--name", "qa"}, nil)
@@ -549,7 +518,7 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	// 2. Refuse non-loopback Agent Run URL even over HTTPS.
 	setupBridgeEnv(t, mb.server.URL)
 	t.Setenv("ELLO_URL", "https://remote.example.com")
-	_, errOut, err = runCLI([]string{"browser", "tabs"}, nil)
+	_, errOut, err = runCLI([]string{"bot", "list"}, nil)
 	if err == nil {
 		t.Fatal("expected remote Agent Run endpoint to fail")
 	}
@@ -586,9 +555,9 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	clearAllElloEnv(t, tmp)
 	t.Setenv("ELLO_RUN_AUTH_FILE", authFile)
 
-	out, errOut, err := runCLI([]string{"browser", "tabs"}, nil)
+	out, errOut, err := runCLI([]string{"bot", "list"}, nil)
 	if err != nil || !strings.Contains(out, `"ok":true`) {
-		t.Fatalf("UDS browser tabs via run_auth.json = (%q, stderr=%q, err=%v)", out, errOut, err)
+		t.Fatalf("UDS bot list via run_auth.json = (%q, stderr=%q, err=%v)", out, errOut, err)
 	}
 	if mb.requestCount() != 0 {
 		t.Fatal("expected UDS request not to touch TCP mock backend")
@@ -624,7 +593,7 @@ func TestPathGuardBlocksUNCMixedSlashDotDotAndDoctorHardening(t *testing.T) {
 
 	// ELLO_RUN_AUTH_FILE rejects UNC paths.
 	t.Setenv("ELLO_RUN_AUTH_FILE", `\\127.0.0.1\c$\Windows\win.ini`)
-	_, errOut, err := runCLI([]string{"browser", "tabs"}, nil)
+	_, errOut, err := runCLI([]string{"bot", "list"}, nil)
 	if err == nil {
 		t.Fatal("expected UNC ELLO_RUN_AUTH_FILE to fail")
 	}
@@ -694,8 +663,8 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 		{"bot", "--help"},
 		{"items", "--help"},
 		{"items", "update", "--help"},
-		{"browser", "--help"},
-		{"browser", "open", "--help"},
+		{"open", "--help"},
+		{"open", "url", "--help"},
 		{"worktree", "--help"},
 		{"terminal", "cleanup", "--help"},
 		{"memory", "search", "--help"},
@@ -731,7 +700,7 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 		t.Fatalf("expected explicit --token precedence, got %q", got)
 	}
 
-	// Scoped Agent Run sends ELLO_RUN_TOKEN to unified /v1/bots and /v1/browser/tabs
+	// Scoped Agent Run sends ELLO_RUN_TOKEN to unified /v1/bots and /v1/workbench/list
 	// even if a host token env var were present.
 	t.Setenv("ELLO_RUN_TOKEN", "secret_run_tok_xyz")
 	if _, _, err := runCLI([]string{"bot", "list"}, nil); err != nil {
@@ -740,8 +709,8 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	if req := mb.lastRequest(t); req.Path != "/v1/bots" || req.Headers.Get("Authorization") != "Bearer secret_run_tok_xyz" {
 		t.Fatalf("expected bot list in agent env to call /v1/bots with ELLO_RUN_TOKEN, got %+v", req)
 	}
-	if _, _, err := runCLI([]string{"browser", "tabs", "--run-token", "explicit_run_tok"}, nil); err != nil {
-		t.Fatalf("browser tabs with explicit --run-token failed: %v", err)
+	if _, _, err := runCLI([]string{"terminal", "list", "--run-token", "explicit_run_tok"}, nil); err != nil {
+		t.Fatalf("terminal list with explicit --run-token failed: %v", err)
 	}
 	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer explicit_run_tok" {
 		t.Fatalf("expected explicit --run-token precedence, got %q", got)
@@ -840,93 +809,40 @@ func TestItemsUpdateAutoRevisionAndCreateNeedsYouGuard(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
-	var (
-		mu           sync.Mutex
-		profilesJSON string
-		requests     []recordedRequest
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Headers: r.Header.Clone(), Body: string(raw)})
-		profJSON := profilesJSON
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/profiles":
-			_, _ = w.Write([]byte(profJSON))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/browser/open":
-			_, _ = w.Write([]byte(`{"id":"btab_9","profile_id":"bprof_auto","url":"https://example.com","title":"Example"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
+func TestOpenSubcommandsAndFocusDryRun(t *testing.T) {
+	mb := newMockBackend(t)
+	setupBridgeEnv(t, mb.server.URL)
 
-	lastReq := func() recordedRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		if len(requests) == 0 {
-			return recordedRequest{}
-		}
-		return requests[len(requests)-1]
+	// 1. ello open url <url> routes to POST /v1/workbench/focus with target_type="url".
+	outURL, errOut, err := runCLI([]string{"open", "url", "http://127.0.0.1:5173/preview", "--worktree", "wt_1"}, nil)
+	if err != nil || errOut != "" || !strings.Contains(outURL, `"ok":true`) {
+		t.Fatalf("ello open url failed: err=%v stderr=%q out=%s", err, errOut, outURL)
+	}
+	if req := mb.lastRequest(t); req.Method != http.MethodPost || req.Path != "/v1/workbench/focus" || !strings.Contains(req.Body, `"target_type":"url"`) || !strings.Contains(req.Body, `"url":"http://127.0.0.1:5173/preview"`) || !strings.Contains(req.Body, `"worktree_id":"wt_1"`) {
+		t.Fatalf("unexpected open url request: %+v", req)
 	}
 
-	// Part A: Scoped Agent Run mode calls unified /v1/browser/* with ELLO_RUN_TOKEN.
-	setupBridgeEnv(t, srv.URL)
-	mu.Lock()
-	profilesJSON = `{"items":[{"id":"bprof_bot_1","name":"Bot Profile","scope_kind":"bot","owner_id":"bot_1","partition_key":"persist:bprof_bot_1"}]}`
-	mu.Unlock()
-
-	outAgentJSON, errOut, err := runCLI([]string{"browser", "profiles", "--scope-kind", "bot"}, nil)
-	if err != nil || !strings.Contains(outAgentJSON, "bprof_bot_1") || strings.Contains(errOut, "MISSING_AUTH") {
-		t.Fatalf("agent browser profiles json = (%q, stderr=%q, err=%v)", outAgentJSON, errOut, err)
+	// 2. ello open file <path>:42 routes to POST /v1/workbench/focus with target_type="file" and line=42.
+	outFile, errOut, err := runCLI([]string{"open", "file", "src/main.ts:42"}, nil)
+	if err != nil || errOut != "" || !strings.Contains(outFile, `"ok":true`) {
+		t.Fatalf("ello open file failed: err=%v stderr=%q out=%s", err, errOut, outFile)
 	}
-	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=bot") || req.Headers.Get("Authorization") != "Bearer ert_run_tok" {
-		t.Fatalf("unexpected agent browser profiles request: %+v", req)
+	if req := mb.lastRequest(t); req.Method != http.MethodPost || req.Path != "/v1/workbench/focus" || !strings.Contains(req.Body, `"target_type":"file"`) || !strings.Contains(req.Body, `"file_path":"src/main.ts"`) || !strings.Contains(req.Body, `"line":42`) {
+		t.Fatalf("unexpected open file request: %+v", req)
 	}
 
-	mu.Lock()
-	requests = nil
-	mu.Unlock()
-	outOpenJSON, errOut, err := runCLI([]string{"browser", "open", "https://example.com"}, nil)
-	if err != nil || !strings.Contains(outOpenJSON, "btab_9") || strings.Contains(errOut, "MISSING_AUTH") {
-		t.Fatalf("agent browser open without --profile-id = (%q, stderr=%q, err=%v)", outOpenJSON, errOut, err)
-	}
-	mu.Lock()
-	if len(requests) != 1 || requests[0].Path != "/v1/browser/open" || !strings.Contains(requests[0].Body, `"profile_id":""`) {
-		t.Fatalf("expected single /v1/browser/open request with empty profile_id, got %+v", requests)
-	}
-	mu.Unlock()
-
-	if _, errOut, err := runCLI([]string{"browser", "open", "https://a.test", "--url", "https://b.test"}, nil); err == nil {
-		t.Fatalf("expected common.validation_error when both positional url and --url are set")
-	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+	// 3. ello open url rejects dangerous schemes locally (exit 2) without network requests.
+	if _, badStderr, badErr := runCLI([]string{"open", "url", "javascript:alert(1)"}, nil); badErr == nil {
+		t.Fatal("expected open url javascript: to fail")
+	} else if prob := decodeProblemDetail(t, badStderr); prob.Code != output.CodeValidationError {
 		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 
-	// Part B: Standalone Host CLI mode uses the same unified /v1/browser/* endpoints.
-	setupHostEnv(t, srv.URL)
-	t.Setenv("ELLO_TOKEN", "admin-tok")
-	mu.Lock()
-	profilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
-	requests = nil
-	mu.Unlock()
-
-	outPubJSON, _, err := runCLI([]string{"browser", "profiles", "--scope-kind", "global"}, nil)
-	if err != nil || !strings.Contains(outPubJSON, "bprof_only") {
-		t.Fatalf("standalone browser profiles json = (%q, %v)", outPubJSON, err)
-	}
-	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=global") || req.Headers.Get("Authorization") != "Bearer admin-tok" {
-		t.Fatalf("unexpected standalone browser profiles request: %+v", req)
-	}
-
-	if outHostOpen, errOut, err := runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil); err != nil || !strings.Contains(outHostOpen, "btab_9") {
-		t.Fatalf("standalone host browser open failed: err=%v stderr=%q out=%s", err, errOut, outHostOpen)
-	}
-	if req := lastReq(); req.Path != "/v1/browser/open" || req.Headers.Get("Authorization") != "Bearer admin-tok" {
-		t.Fatalf("unexpected standalone browser open request: %+v", req)
+	// 4. ello browser is unregistered (exit 2 common.invalid_request).
+	if _, unregStderr, unregErr := runCLI([]string{"browser", "tabs"}, nil); unregErr == nil {
+		t.Fatal("expected unregistered ello browser command to fail")
+	} else if prob := decodeProblemDetail(t, unregStderr); prob.Code != output.CodeInvalidRequest {
+		t.Fatalf("expected common.invalid_request for unregistered ello browser, got %+v", prob)
 	}
 }
 
@@ -1061,30 +977,5 @@ func TestCLIEndpointDiscoveryAndDefault18421Fallback(t *testing.T) {
 	}
 	if lastReq := mb.lastRequest(t); lastReq.Path != "/v1/bots/offer" || !strings.Contains(lastReq.Body, `"connector_ids":["conn_feishu_1","conn_github_2"]`) {
 		t.Fatalf("expected connector_ids in offer request body, got %+v", lastReq)
-	}
-}
-
-func TestBrowserActionAndBatchInteractiveApprovalTimeout(t *testing.T) {
-	var gotPaths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPaths = append(gotPaths, r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":              true,
-			"browser_tab_id":  "btab_cli_1",
-			"completed_steps": 1,
-		})
-	}))
-	defer srv.Close()
-
-	setupBridgeEnv(t, srv.URL)
-	if _, errOut, err := runCLI([]string{"browser", "action", "--tab-id", "btab_cli_1", "--action", "fill", "--selector", "#q", "--value", "hi"}, nil); err != nil {
-		t.Fatalf("ello browser action failed: err=%v stderr=%s", err, errOut)
-	}
-	if _, errOut, err := runCLI([]string{"browser", "batch", "--tab-id", "btab_cli_1", "--steps-json", `[{"action":"click","selector":"#go"}]`}, nil); err != nil {
-		t.Fatalf("ello browser batch failed: err=%v stderr=%s", err, errOut)
-	}
-	if len(gotPaths) != 2 || gotPaths[0] != "/v1/browser/action" || gotPaths[1] != "/v1/browser/batch" {
-		t.Fatalf("unexpected browser paths: %v", gotPaths)
 	}
 }

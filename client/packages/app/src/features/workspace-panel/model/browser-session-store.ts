@@ -1,10 +1,8 @@
 /**
- * 内置浏览器标签页关键会话态内存保活池（按 `browserTabId` 索引）：
- * 在切换会话导致外层分屏画布重建/切走时，无损保留子标签列表、当前激活子标签、
- * 地址栏历史栈与控制权状态，切回原会话时立即恢复而不丢失浏览上下文。
+ * 分屏网页预览标签页关键会话态内存保活池（按 `browserTabId` 索引）：
+ * 在切换会话导致外层分屏画布重建/切走时，无损保留子标签列表、当前激活子标签与地址栏历史栈，
+ * 切回原会话时立即恢复而不丢失浏览上下文。
  */
-
-import type { BrowserControlOwner } from '../components/browser-handoff-api';
 
 export interface PersistedBrowserSubTab {
   browser_tab_id: string;
@@ -17,8 +15,6 @@ export interface BrowserSessionSnapshot {
   activeSubTabId: string;
   history: string[];
   historyIndex: number;
-  controlOwner: BrowserControlOwner;
-  controlEpoch: number;
 }
 
 const MAX_KEPT_BROWSER_SESSIONS = 32;
@@ -45,8 +41,6 @@ export function setBrowserSessionSnapshot(
     activeSubTabId: snapshot.activeSubTabId,
     history: [...snapshot.history],
     historyIndex: snapshot.historyIndex,
-    controlOwner: snapshot.controlOwner,
-    controlEpoch: snapshot.controlEpoch,
   });
   while (browserSessionSnapshots.size > MAX_KEPT_BROWSER_SESSIONS) {
     const oldest = browserSessionSnapshots.keys().next().value;

@@ -249,7 +249,7 @@ function isElementHiddenOrInert(element: HTMLElement): boolean {
 /**
  * 判断当前 `DecisionInputBlock` 根容器是否允许响应全局 `1–9` 快捷键：
  * 1. 自身不得处于 `inert` / 隐藏 / 零尺寸保活子树内，且在真实排版中未被滚动容器裁剪到视口外；
- * 2. 若页面存在任一可见的高危授权面（`.security-surface`，含命令授权与 `browser_handoff`），严格禁用 `1–9`；
+ * 2. 若页面存在任一可见的高危命令授权面（`.security-surface`），严格禁用 `1–9`；
  * 3. 若页面存在打开的前景模态或浮层（`dialog` / `aria-modal` / Radix Popover）且自身不在该浮层内部，
  *    禁止底层会话卡抢先触发 `1–9` 提交；
  * 4. 同作用域内同时挂载多张启用 `1–9` 的可见决策卡时，仅允许最后（最新）一张卡响应，防止先挂载的旧卡抢答。

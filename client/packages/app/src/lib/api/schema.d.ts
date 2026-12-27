@@ -900,326 +900,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/browser/action': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Execute a guarded browser action
-     * @description Execute a guarded browser action. Runs a single action on browser_tab_id (or the latest session tab for screenshot/snapshot) with fail-closed agent security.
-     */
-    post: operations['AutomationService_RunBrowserAction'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/batch': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Execute a batch of guarded browser actions
-     * @description Execute a batch of guarded browser actions. Runs ordered action steps sequentially with fail-closed agent security.
-     */
-    post: operations['AutomationService_RunBrowserBatch'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/close': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Close a managed browser tab by ID
-     * @description Close a managed browser tab by ID. Enforces caller ownership and removes the tab registration.
-     */
-    post: operations['AutomationService_CloseBrowserTab'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/handoff-resume': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Resume a browser tab after human intervention
-     * @description Resume a browser tab after human intervention. Resolves any pending handoff card and returns tab control to the agent or caller.
-     */
-    post: operations['AutomationService_ResumeBrowserHandoff'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/open': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Open a managed browser tab with default profile resolution
-     * @description Open a managed browser tab with default profile resolution. Auto-selects the highest-priority visible profile when profile_id is omitted.
-     */
-    post: operations['AutomationService_OpenBrowserTab'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/profiles': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List managed browser profiles
-     * @description List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project); agent_run callers see only profiles visible to their scope.
-     */
-    get: operations['AutomationService_ListBrowserProfiles'];
-    put?: never;
-    /**
-     * Create a managed browser profile
-     * @description Create a managed browser profile. Allocates an isolated browser partition for global, bot, or project use.
-     */
-    post: operations['AutomationService_CreateBrowserProfile'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/profiles/{profile_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get browser profile details
-     * @description Get browser profile details. Returns metadata for a single managed browser profile by profile_id.
-     */
-    get: operations['AutomationService_GetBrowserProfile'];
-    put?: never;
-    post?: never;
-    /**
-     * Delete a managed browser profile
-     * @description Delete a managed browser profile. Removes the profile configuration by profile_id.
-     */
-    delete: operations['AutomationService_DeleteBrowserProfile'];
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/snapshot': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Capture a semantic browser snapshot
-     * @description Capture a semantic browser snapshot. Defaults to the current session's latest active open tab when browser_tab_id is omitted in an Agent Run.
-     */
-    post: operations['AutomationService_CaptureBrowserSnapshot'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List controlled browser tabs
-     * @description List controlled browser tabs. Optionally filters open tabs by session_id or project_id; agent_run callers are confined to their own run scope.
-     */
-    get: operations['AutomationService_ListBrowserTabs'];
-    put?: never;
-    /**
-     * Open a new controlled browser tab
-     * @description Open a new controlled browser tab. Launches a tab under the target profile and optional session or project scope.
-     */
-    post: operations['AutomationService_CreateBrowserTab'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get controlled browser tab details
-     * @description Get controlled browser tab details. Returns URL, title, control owner, control epoch, and handoff status.
-     */
-    get: operations['AutomationService_GetBrowserTab'];
-    put?: never;
-    post?: never;
-    /**
-     * Close a controlled browser tab
-     * @description Close a controlled browser tab. Closes the active page and removes its runtime registration.
-     */
-    delete: operations['AutomationService_DeleteBrowserTab'];
-    options?: never;
-    head?: never;
-    /**
-     * Update controlled browser tab metadata
-     * @description Update controlled browser tab metadata. Partially updates URL, title, pin state, host kind, or bindings.
-     */
-    patch: operations['AutomationService_PatchBrowserTab'];
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}/action': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Execute a single browser tab action
-     * @description Execute a single browser tab action. Runs a guarded DOM or navigation action and returns redacted effects.
-     */
-    post: operations['AutomationService_ExecuteBrowserTabAction'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}/batch': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Execute a batch of browser tab actions
-     * @description Execute a batch of browser tab actions. Runs ordered action steps sequentially with optional bail-on-error semantics.
-     */
-    post: operations['AutomationService_ExecuteBrowserTabBatch'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}/handoff/resume': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Resume automated control after human handoff
-     * @description Resume automated control after human handoff. Resolves any pending handoff inbox card and returns tab control to the agent.
-     */
-    post: operations['AutomationService_ResumeBrowserTabHandoff'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}/handoff/takeover': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Take over browser tab control for a human operator
-     * @description Take over browser tab control for a human operator. Advances control_epoch and pauses automated actions on the tab.
-     */
-    post: operations['AutomationService_TakeoverBrowserTabHandoff'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/browser/tabs/{browser_tab_id}/snapshot': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Capture a semantic browser tab snapshot
-     * @description Capture a semantic browser tab snapshot. Returns full, compact, interactive-only, or delta DOM accessibility text.
-     */
-    get: operations['AutomationService_GetBrowserTabSnapshot'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   '/v1/code-comments': {
     parameters: {
       query?: never;
@@ -4778,8 +4458,6 @@ export interface components {
       | 'delivery_error';
     /** @enum {string} */
     AutomationDeliveryStatus: 'pending' | 'sent' | 'failed' | 'skipped';
-    /** @description AutomationEmptyResponse represents an empty HTTP 204 No Content response. */
-    AutomationEmptyResponse: Record<string, never>;
     /**
      * @description AutomationHarnessConstraintView describes the resolved auth mode and active
      *      Ello automation safety guardrails for a single execution harness.
@@ -5009,7 +4687,6 @@ export interface components {
       archived_at?: string | null;
       avatar_ref?: string | null;
       color: string;
-      computer_target: components['schemas']['ComputerTarget'];
       created_at: string;
       default_effort: string;
       default_fast: boolean;
@@ -5229,7 +4906,6 @@ export interface components {
       archived_at?: string | null;
       avatar_ref?: string | null;
       color: string;
-      computer_target: components['schemas']['ComputerTarget'];
       created_at: string;
       default_effort: string;
       default_fast: boolean;
@@ -5280,239 +4956,6 @@ export interface components {
       title: string;
       updated_at: string;
     };
-    /** @description BrowserActionEffects summarizes redacted side effects of a browser action. */
-    BrowserActionEffects: {
-      blocked_print: boolean;
-      console_errors: string[];
-      delta_snapshot?: string | null;
-      dialogs: string[];
-      downloads: components['schemas']['BrowserDownloadEffect'][];
-      handoff_detected?:
-        components['schemas']['BrowserHandoffDetection'] | null;
-      navigated: boolean;
-      new_tab_ids: string[];
-      title: string;
-      url: string;
-    };
-    /** @description BrowserActionExtraArgs carries typed action-specific options. */
-    BrowserActionExtraArgs: {
-      /** Format: int32 */
-      amount?: number;
-      annotate?: boolean;
-      direction?: string;
-      /** Format: int32 */
-      ms?: number;
-      prompt_text?: string;
-    };
-    /** @enum {string} */
-    BrowserActionKind:
-      | 'goto'
-      | 'click'
-      | 'fill'
-      | 'type'
-      | 'select'
-      | 'press'
-      | 'scroll'
-      | 'hover'
-      | 'wait'
-      | 'upload'
-      | 'dialog'
-      | 'eval'
-      | 'read'
-      | 'screenshot'
-      | 'snapshot';
-    /** @description BrowserActionResult is the redacted outcome of a single browser action. */
-    BrowserActionResult: {
-      action: components['schemas']['BrowserActionKind'];
-      approval_inbox_item_id?: string | null;
-      approval_required: boolean;
-      browser_tab_id: string;
-      effects: components['schemas']['BrowserActionEffects'];
-      error_code?: string | null;
-      error_message?: string | null;
-      handoff_inbox_item_id?: string | null;
-      host_kind: components['schemas']['BrowserHostKind'];
-      ok: boolean;
-      output: string;
-      paused_for_handoff: boolean;
-    };
-    /** @description BrowserActionStep describes a single browser action step inside a batch request. */
-    BrowserActionStep: {
-      action?: string;
-      compact?: boolean | null;
-      cursor?: components['schemas']['BrowserCursorPosition'] | null;
-      delta?: boolean | null;
-      expect_url?: string | null;
-      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
-      interactive_only?: boolean | null;
-      key?: string | null;
-      ref?: string | null;
-      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
-      selector?: string | null;
-      /** Format: int32 */
-      timeout_ms?: number;
-      url?: string | null;
-      value?: string | null;
-    };
-    /** @description BrowserBatchResult aggregates step results and final effects for a batch. */
-    BrowserBatchResult: {
-      approval_inbox_item_id?: string | null;
-      approval_required: boolean;
-      bail: boolean;
-      browser_tab_id: string;
-      /** Format: int32 */
-      completed_steps: number;
-      error_code?: string | null;
-      error_message?: string | null;
-      final_effects: components['schemas']['BrowserActionEffects'];
-      handoff_inbox_item_id?: string | null;
-      host_kind: components['schemas']['BrowserHostKind'];
-      ok: boolean;
-      paused_for_handoff: boolean;
-      results: components['schemas']['BrowserBatchStepResult'][];
-      /** Format: int32 */
-      stopped_at_index?: number | null;
-      /** Format: int32 */
-      total_steps: number;
-    };
-    /** @description BrowserBatchStepResult records a single step inside a batch execution. */
-    BrowserBatchStepResult: {
-      action: components['schemas']['BrowserActionKind'];
-      effects: components['schemas']['BrowserActionEffects'];
-      error_code?: string | null;
-      error_message?: string | null;
-      /** Format: int32 */
-      index: number;
-      ok: boolean;
-      output: string;
-    };
-    /** @enum {string} */
-    BrowserControlOwner: 'agent' | 'human';
-    /** @description BrowserCursorPosition carries optional virtual cursor coordinates. */
-    BrowserCursorPosition: {
-      label?: string | null;
-      /** Format: double */
-      x?: number;
-      /** Format: double */
-      y?: number;
-    };
-    /**
-     * @description BrowserDownloadEffect describes a browser file download triggered during an
-     *      action along with its initiating Bot attribution metadata.
-     */
-    BrowserDownloadEffect: {
-      filename: string;
-      initiated_by_bot_id?: string | null;
-      initiated_by_bot_name?: string | null;
-      mime_type?: string | null;
-      /** Format: int64 */
-      size_bytes?: number | null;
-      url: string;
-    };
-    /** @description BrowserHandoffDetection describes a matched human-handoff boundary event. */
-    BrowserHandoffDetection: {
-      category: string;
-      domain?: string | null;
-      inbox_reason: string;
-      initiated_by_bot_id?: string | null;
-      initiated_by_bot_name?: string | null;
-      instruction: string;
-      matched_rule?: string | null;
-      matched_signal: string;
-      origin: string;
-      realtime_reason: string;
-      reason: string;
-      reason_label: string;
-      trigger_action?: string | null;
-      trigger_selector?: string | null;
-    };
-    /** @enum {string} */
-    BrowserHandoffReason:
-      | 'passkey'
-      | '2fa'
-      | 'captcha'
-      | 'login'
-      | 'payment'
-      | 'permission'
-      | 'other';
-    /**
-     * @description BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume
-     *      and POST /v1/browser/handoff-resume.
-     */
-    BrowserHandoffResumeResponse: {
-      resolved_inbox_item_id?: string | null;
-      session_woken?: boolean | null;
-      tab: components['schemas']['BrowserTabView'];
-      wake_run_id?: string | null;
-    };
-    /** @description BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover. */
-    BrowserHandoffTakeoverResponse: {
-      tab: components['schemas']['BrowserTabView'];
-    };
-    /** @enum {string} */
-    BrowserHostKind: 'desktop' | 'headless';
-    /** @description BrowserProfileListResponse wraps browser profile summaries. */
-    BrowserProfileListResponse: {
-      items: components['schemas']['BrowserProfileView'][];
-    };
-    /** @enum {string} */
-    BrowserProfileScope: 'global' | 'project' | 'bot';
-    /** @description BrowserProfileView is the read-only projection of a browser profile partition. */
-    BrowserProfileView: {
-      created_at: string;
-      id: string;
-      name: string;
-      owner_id?: string | null;
-      partition_key: string;
-      scope_kind: components['schemas']['BrowserProfileScope'];
-    };
-    /** @description BrowserSecretRefPayload wraps an opaque credential handle for fill/type actions. */
-    BrowserSecretRefPayload: {
-      secret_ref?: string;
-    };
-    /** @description BrowserSnapshotResult holds a compacted or delta DOM/accessibility snapshot. */
-    BrowserSnapshotResult: {
-      browser_tab_id: string;
-      /** Format: int32 */
-      changed_lines: number;
-      /** Format: int32 */
-      full_char_count: number;
-      host_kind: components['schemas']['BrowserHostKind'];
-      is_delta: boolean;
-      /** Format: int32 */
-      output_char_count: number;
-      preserved_refs: string[];
-      /** Format: double */
-      savings_ratio: number;
-      snapshot: string;
-      title: string;
-      url: string;
-    };
-    /** @description BrowserTabListResponse wraps controlled browser tab summaries. */
-    BrowserTabListResponse: {
-      items: components['schemas']['BrowserTabView'][];
-    };
-    /** @description BrowserTabView is the read-only projection of a controlled browser tab. */
-    BrowserTabView: {
-      browser_tab_id: string;
-      /** Format: int64 */
-      control_epoch: number;
-      control_owner: components['schemas']['BrowserControlOwner'];
-      created_at: string;
-      handoff_active: boolean;
-      handoff_detection?:
-        components['schemas']['BrowserHandoffDetection'] | null;
-      handoff_inbox_item_id?: string | null;
-      host_kind: components['schemas']['BrowserHostKind'];
-      is_pinned: boolean;
-      last_active_at: string;
-      opened_by: string;
-      profile_id: string;
-      project_id?: string | null;
-      session_id?: string | null;
-      title: string;
-      url: string;
-    };
     /** @description CancelAskRequest cancels a pending choice Inbox ask card created by the caller Bot. */
     CancelAskRequest: {
       reason?: string | null;
@@ -5561,20 +5004,6 @@ export interface components {
       status: string;
       task?: components['schemas']['SwarmTaskView'] | null;
       task_id: string;
-    };
-    /**
-     * @description CaptureBrowserSnapshotRequest captures a semantic DOM snapshot via POST /v1/browser/snapshot.
-     *      When browser_tab_id is empty inside an Agent Run, the latest active session tab is used.
-     */
-    CaptureBrowserSnapshotRequest: {
-      browser_tab_id?: string;
-      compact?: boolean | null;
-      computer_target?: components['schemas']['ComputerTarget'] | null;
-      delta?: boolean | null;
-      interactive_only?: boolean | null;
-      is_background_automation?: boolean;
-      preferred_host_id?: string | null;
-      selector?: string | null;
     };
     /** @description ChangeEventItem represents one incremental control-plane delta record. */
     ChangeEventItem: {
@@ -5637,17 +5066,6 @@ export interface components {
     };
     /** @enum {string} */
     CloneJobStatus: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-    /** @description CloseBrowserTabRequest closes a managed browser tab via POST /v1/browser/close. */
-    CloseBrowserTabRequest: {
-      browser_tab_id?: string;
-      force?: boolean;
-    };
-    /** @description CloseBrowserTabResponse confirms tab closure via POST /v1/browser/close. */
-    CloseBrowserTabResponse: {
-      browser_tab_id: string;
-      closed: boolean;
-      ok: boolean;
-    };
     /** @description CodeCommentListResponse returns keyset-paginated code review comments. */
     CodeCommentListResponse: {
       has_more: boolean;
@@ -5719,8 +5137,6 @@ export interface components {
       ok: boolean;
       task: components['schemas']['SwarmTaskView'];
     };
-    /** @enum {string} */
-    ComputerTarget: 'local' | 'cloud';
     /** @description ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries. */
     ConnectorAuditLogListResponse: {
       has_more: boolean;
@@ -5953,7 +5369,6 @@ export interface components {
       allowed_skills?: string[];
       avatar_ref?: string | null;
       color?: string;
-      computer_target?: components['schemas']['ComputerTarget'];
       default_effort?: components['schemas']['ReasoningEffortLevel'];
       default_fast?: boolean;
       default_harness_id?: string;
@@ -5974,27 +5389,6 @@ export interface components {
       project_ids?: string[];
       role?: string;
       who_can_ask?: components['schemas']['WhoCanAskMode'];
-    };
-    /** @description CreateBrowserProfileRequest creates a new isolated browser profile. */
-    CreateBrowserProfileRequest: {
-      name?: string;
-      owner_id?: string | null;
-      partition_key?: string | null;
-      profile_id?: string | null;
-      scope_kind?: components['schemas']['BrowserProfileScope'];
-    };
-    /** @description CreateBrowserTabRequest opens a new controlled browser tab. */
-    CreateBrowserTabRequest: {
-      computer_target?: string | null;
-      is_background_automation?: boolean;
-      is_pinned?: boolean;
-      opened_by?: string;
-      preferred_host_id?: string | null;
-      profile_id?: string;
-      project_id?: string | null;
-      session_id?: string | null;
-      title?: string;
-      url?: string;
     };
     /** @description CreateCodeCommentRequest creates a new line-level code comment. */
     CreateCodeCommentRequest: {
@@ -6065,7 +5459,6 @@ export interface components {
     /** @description CreateSessionRequest creates a new session with optional Idempotency-Key. */
     CreateSessionRequest: {
       bot_id?: string;
-      computer_target_override?: components['schemas']['ComputerTarget'] | null;
       effort_override?: string | null;
       ephemeral?: boolean | null;
       fast_override?: boolean | null;
@@ -6303,7 +5696,6 @@ export interface components {
     };
     /** @description EffectiveConfigView reports resolved runtime configuration for a session. */
     EffectiveConfigView: {
-      computer_target: components['schemas']['ComputerTarget'];
       effort: string;
       fallback_model?: string | null;
       fast: boolean;
@@ -6344,7 +5736,6 @@ export interface components {
       | 'session.run_cancelled'
       | 'session.stop_unknown'
       | 'collab.already_resolved'
-      | 'browser.driver_error'
       | 'connector.auth_error'
       | 'harness.auth_required'
       | 'harness.model_unavailable'
@@ -6386,52 +5777,6 @@ export interface components {
       target_session_id: string;
       wait_kind: components['schemas']['EventWaitKind'];
       work_item_id?: string | null;
-    };
-    /** @description ExecuteBrowserTabActionRequest executes a single controlled browser action. */
-    ExecuteBrowserTabActionRequest: {
-      action?: components['schemas']['BrowserActionKind'];
-      actor?: string;
-      allow_full_access?: boolean;
-      bot_id?: string;
-      bot_permission_mode?: components['schemas']['BotPermissionMode'];
-      compact?: boolean | null;
-      computer_target?: string | null;
-      cursor?: components['schemas']['BrowserCursorPosition'] | null;
-      delta?: boolean | null;
-      expect_url?: string | null;
-      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
-      harness?: components['schemas']['HarnessId'];
-      interactive_only?: boolean | null;
-      is_background_automation?: boolean;
-      key?: string | null;
-      preferred_host_id?: string | null;
-      ref?: string | null;
-      run_id?: string | null;
-      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
-      selector?: string | null;
-      session_id?: string | null;
-      session_permission_mode?: components['schemas']['SessionPermissionMode'];
-      /** Format: int32 */
-      timeout_ms?: number;
-      url?: string | null;
-      value?: string | null;
-    };
-    /** @description ExecuteBrowserTabBatchRequest executes an ordered sequence of browser actions. */
-    ExecuteBrowserTabBatchRequest: {
-      actor?: string;
-      allow_full_access?: boolean;
-      bail?: boolean | null;
-      bot_id?: string;
-      bot_permission_mode?: components['schemas']['BotPermissionMode'];
-      computer_target?: string | null;
-      expect_url?: string | null;
-      harness?: components['schemas']['HarnessId'];
-      is_background_automation?: boolean;
-      preferred_host_id?: string | null;
-      run_id?: string | null;
-      session_id?: string | null;
-      session_permission_mode?: components['schemas']['SessionPermissionMode'];
-      steps?: components['schemas']['BrowserActionStep'][];
     };
     /** @description ExportHealthView reports process-level span export counters and sanitized errors. */
     ExportHealthView: {
@@ -6816,26 +6161,6 @@ export interface components {
       bot_id?: string;
     };
     /** @enum {string} */
-    HandoffCategory:
-      | 'passkey_webauthn'
-      | 'oauth_sso'
-      | 'two_factor_otp'
-      | 'captcha_turnstile'
-      | 'payment_checkout'
-      | 'file_picker'
-      | 'os_permission_notifications'
-      | 'os_permission_geolocation'
-      | 'os_permission_camera'
-      | 'os_permission_microphone'
-      | 'os_permission_clipboard'
-      | 'os_permission_usb_bluetooth'
-      | 'os_permission_local_network'
-      | 'password_manager_dialog'
-      | 'login_wall'
-      | 'native_dialog_print'
-      | 'certificate_client_auth'
-      | 'manual_takeover';
-    /** @enum {string} */
     HandoffStrategy: 'latest_status' | 'recent_turns' | 'full_transcript';
     /** @enum {string} */
     HandoverHarnessPolicy:
@@ -6945,14 +6270,14 @@ export interface components {
       size_bytes: number;
     };
     /** @enum {string} */
-    HostCapability: 'webview_browser' | 'design_mode' | 'macos_computer_use';
+    HostCapability:
+      'design_mode' | 'linux_shell' | 'docker_ops' | 'local_git' | 'local_fs';
     /** @description HostInfo is an immutable snapshot of a connected execution host. */
     HostInfo: {
       /** Format: int32 */
       active_jobs: number;
       arch?: string;
       capabilities: components['schemas']['HostCapability'][];
-      cdp_ws_url?: string;
       connected_at: string;
       connection_id: string;
       device_id?: string;
@@ -6967,11 +6292,9 @@ export interface components {
       os?: string;
       transport: string;
     };
-    /** @description HostLeaseMetadata holds desktop CDP lease details and host runtime metadata. */
+    /** @description HostLeaseMetadata holds execution host lease details and runtime metadata. */
     HostLeaseMetadata: {
       app_version?: string;
-      cdp_token_header?: string;
-      cdp_ws_url?: string;
       electron_version?: string;
       lease_id?: string;
       metadata?: {
@@ -7018,9 +6341,6 @@ export interface components {
       | 'choice'
       | 'fail'
       | 'memory_candidate'
-      | 'browser_handoff'
-      | 'browser_write'
-      | 'computer_foreground'
       | 'soul_edit'
       | 'bot_offer';
     /** @description InboxListResponse returns keyset-paginated Inbox items. */
@@ -7285,20 +6605,6 @@ export interface components {
       langfuse_configured: boolean;
       trace_url_template?: string | null;
     };
-    /**
-     * @description OpenBrowserTabRequest opens a managed browser tab via POST /v1/browser/open.
-     *      When profile_id is empty, the server resolves a default managed profile within
-     *      the authenticated caller scope.
-     */
-    OpenBrowserTabRequest: {
-      computer_target?: components['schemas']['ComputerTarget'] | null;
-      is_background_automation?: boolean;
-      is_pinned?: boolean;
-      preferred_host_id?: string | null;
-      profile_id?: string;
-      title?: string;
-      url?: string;
-    };
     /** @description OrchestrateEmptyResponse represents an empty HTTP 204 No Content response. */
     OrchestrateEmptyResponse: Record<string, never>;
     /** @description PairingCodeResponse is returned by POST /v1/pairing/codes. */
@@ -7334,15 +6640,6 @@ export interface components {
     };
     /** @enum {string} */
     PairingTransportHint: 'direct' | 'relay';
-    /** @description PatchBrowserTabRequest partially updates controlled browser tab metadata. */
-    PatchBrowserTabRequest: {
-      host_kind?: components['schemas']['BrowserHostKind'] | null;
-      is_pinned?: boolean | null;
-      project_id?: string | null;
-      session_id?: string | null;
-      title?: string | null;
-      url?: string | null;
-    };
     /** @description PatchSessionQueueItemRequest edits a queued message item. */
     PatchSessionQueueItemRequest: {
       delivery_mode?: components['schemas']['QueueDeliveryMode'] | null;
@@ -7354,7 +6651,6 @@ export interface components {
     /** @description PatchSessionRequest updates session metadata under expected_revision. */
     PatchSessionRequest: {
       archived?: boolean | null;
-      computer_target_override?: components['schemas']['ComputerTarget'] | null;
       effort_override?: string | null;
       /** Format: int64 */
       expected_revision?: number;
@@ -7780,9 +7076,6 @@ export interface components {
       updated_at: string;
     };
     /** @enum {string} */
-    RealtimeHandoffReason:
-      'passkey' | 'captcha' | 'login' | 'payment' | 'permission' | 'other';
-    /** @enum {string} */
     ReasoningEffortLevel:
       | 'none'
       | 'minimal'
@@ -7994,28 +7287,6 @@ export interface components {
       revision: number;
       rewind_id: string;
     };
-    /**
-     * @description ResumeBrowserHandoffRequest resumes a browser tab after human intervention via
-     *      POST /v1/browser/handoff-resume.
-     */
-    ResumeBrowserHandoffRequest: {
-      action?: string;
-      browser_tab_id?: string;
-      decided_via?: components['schemas']['InboxDecidedVia'];
-      expected_args_hash?: string | null;
-      /** Format: int64 */
-      expected_control_epoch?: number | null;
-      note?: string | null;
-    };
-    /** @description ResumeBrowserTabHandoffRequest returns tab control from human back to agent. */
-    ResumeBrowserTabHandoffRequest: {
-      action?: string;
-      decided_via?: components['schemas']['InboxDecidedVia'];
-      expected_args_hash?: string | null;
-      /** Format: int64 */
-      expected_control_epoch?: number | null;
-      note?: string | null;
-    };
     /** @enum {string} */
     ResumeMode: 'inline' | 'durable_resume' | 'none';
     /** @description ResumeSessionRequest resumes an interrupted or failed session run. */
@@ -8057,38 +7328,6 @@ export interface components {
         [key: string]: unknown;
       } | null;
       override_prompt?: string | null;
-    };
-    /** @description RunBrowserActionRequest executes a single browser action via POST /v1/browser/action. */
-    RunBrowserActionRequest: {
-      action?: components['schemas']['BrowserActionKind'];
-      browser_tab_id?: string;
-      compact?: boolean | null;
-      computer_target?: components['schemas']['ComputerTarget'] | null;
-      cursor?: components['schemas']['BrowserCursorPosition'] | null;
-      delta?: boolean | null;
-      expect_url?: string | null;
-      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
-      interactive_only?: boolean | null;
-      is_background_automation?: boolean;
-      key?: string | null;
-      preferred_host_id?: string | null;
-      ref?: string | null;
-      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
-      selector?: string | null;
-      /** Format: int32 */
-      timeout_ms?: number;
-      url?: string | null;
-      value?: string | null;
-    };
-    /** @description RunBrowserBatchRequest executes a sequence of browser actions via POST /v1/browser/batch. */
-    RunBrowserBatchRequest: {
-      bail?: boolean | null;
-      browser_tab_id?: string;
-      computer_target?: components['schemas']['ComputerTarget'] | null;
-      expect_url?: string | null;
-      is_background_automation?: boolean;
-      preferred_host_id?: string | null;
-      steps?: components['schemas']['BrowserActionStep'][];
     };
     /** @description RunScoreResponse reports local persistence and Langfuse forwarding results. */
     RunScoreResponse: {
@@ -8245,7 +7484,6 @@ export interface components {
     };
     /** @description SessionOverridesView captures explicit per-session overrides. */
     SessionOverridesView: {
-      computer_target?: components['schemas']['ComputerTarget'] | null;
       effort?: string | null;
       fast?: boolean | null;
       model?: string | null;
@@ -8533,13 +7771,6 @@ export interface components {
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
-    /** @description TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator. */
-    TakeoverBrowserTabHandoffRequest: {
-      /** Format: int64 */
-      expected_control_epoch?: number | null;
-      note?: string | null;
-      reason?: string | null;
-    };
     /** @description TerminalListResponse returns managed PTY terminals for a worktree. */
     TerminalListResponse: {
       has_more: boolean;
@@ -8723,7 +7954,6 @@ export interface components {
       allowed_skills?: string[];
       avatar_ref?: string | null;
       color?: string | null;
-      computer_target?: components['schemas']['ComputerTarget'] | null;
       default_effort?: components['schemas']['ReasoningEffortLevel'] | null;
       default_fast?: boolean | null;
       default_harness_id?: string | null;
@@ -9165,7 +8395,6 @@ export interface components {
       | 'swarm_dispatch'
       | 'github_pr'
       | 'github_issue'
-      | 'browser_tab'
       | 'url';
     /** @description WorkItemLinkView represents a single work_item_links entry. */
     WorkItemLinkView: {
@@ -9294,10 +8523,9 @@ export interface components {
       url?: string;
       worktree_id?: string;
     };
-    /** @description WorkbenchBrowserOpenResponse reports the opened preview tab and UI acknowledgement status. */
+    /** @description WorkbenchBrowserOpenResponse reports the opened preview URL and UI acknowledgement status. */
     WorkbenchBrowserOpenResponse: {
       ack_status: string;
-      browser_tab_id?: string | null;
       ok: boolean;
       url: string;
     };
@@ -9364,7 +8592,6 @@ export interface components {
     };
     /** @description WorkbenchLeaseView describes one active managed workbench lease. */
     WorkbenchLeaseView: {
-      browser_tab_ids: string[];
       created_at: string;
       item_id?: string | null;
       lease_id: string;
@@ -9409,7 +8636,6 @@ export interface components {
     /** @description WorkbenchStageResponse summarizes the staged terminal, lease, preview URL, and ack status. */
     WorkbenchStageResponse: {
       ack_status: string;
-      browser_tab_id?: string | null;
       lease_id: string;
       ok: boolean;
       ready: boolean;
@@ -11131,512 +10357,6 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['BotView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_RunBrowserAction: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['RunBrowserActionRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserActionResult'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_RunBrowserBatch: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['RunBrowserBatchRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserBatchResult'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_CloseBrowserTab: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['CloseBrowserTabRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['CloseBrowserTabResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ResumeBrowserHandoff: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['ResumeBrowserHandoffRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserHandoffResumeResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_OpenBrowserTab: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['OpenBrowserTabRequest'];
-      };
-    };
-    responses: {
-      /** @description Created */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserTabView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ListBrowserProfiles: {
-    parameters: {
-      query?: {
-        scope_kind?: components['schemas']['BrowserProfileScope'] | null;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserProfileListResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_CreateBrowserProfile: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['CreateBrowserProfileRequest'];
-      };
-    };
-    responses: {
-      /** @description Created */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserProfileView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_GetBrowserProfile: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        profile_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserProfileView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_DeleteBrowserProfile: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        profile_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description No Content */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_CaptureBrowserSnapshot: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['CaptureBrowserSnapshotRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserSnapshotResult'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ListBrowserTabs: {
-    parameters: {
-      query?: {
-        session_id?: string | null;
-        project_id?: string | null;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserTabListResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_CreateBrowserTab: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['CreateBrowserTabRequest'];
-      };
-    };
-    responses: {
-      /** @description Created */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserTabView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_GetBrowserTab: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserTabView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_DeleteBrowserTab: {
-    parameters: {
-      query?: {
-        actor?: string | null;
-        force?: boolean | null;
-      };
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description No Content */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_PatchBrowserTab: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['PatchBrowserTabRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserTabView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ExecuteBrowserTabAction: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['ExecuteBrowserTabActionRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserActionResult'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ExecuteBrowserTabBatch: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['ExecuteBrowserTabBatchRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserBatchResult'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_ResumeBrowserTabHandoff: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['ResumeBrowserTabHandoffRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserHandoffResumeResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_TakeoverBrowserTabHandoff: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['TakeoverBrowserTabHandoffRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserHandoffTakeoverResponse'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  AutomationService_GetBrowserTabSnapshot: {
-    parameters: {
-      query?: {
-        delta?: boolean | null;
-        interactive_only?: boolean | null;
-        compact?: boolean | null;
-        selector?: string | null;
-        bot_id?: string | null;
-        session_id?: string | null;
-        session_permission_mode?:
-          components['schemas']['SessionPermissionMode'] | null;
-        computer_target?: string | null;
-      };
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['BrowserSnapshotResult'];
         };
       };
       default: components['responses']['DefaultError'];

@@ -25,25 +25,19 @@ import (
 //     `created_bot_id`) with `--connector` propagation, connector ACL grant,
 //     and automatic idle session wake-up.
 //  3. Real `GET /v1/usage` `by_model` aggregation from executed runs.
-//  4. Browser handoff resume (`POST /v1/browser/tabs/:id/handoff/resume`) with
-//     `expected_control_epoch` 409 conflict rejection, 200 resume, and automatic
-//     idle session wake-up.
-//  5. Force-stop Home Chat reset (`force_stop: true`) immediately cancelling a
+//  4. Force-stop Home Chat reset (`force_stop: true`) immediately cancelling a
 //     live in-flight run via domains.go's wired SetRunCanceller.
-func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
+func TestL1OfferUsageDiscoveryAndForceStop(t *testing.T) {
 	ctx := t.Context()
 
 	var (
 		mu               sync.Mutex
 		offerCmdOut      string
 		offerStatusOut   string
-		handoffWakeSeen  bool
 		offerTurnDone    = make(chan struct{})
 		offerTurnOnce    sync.Once
 		offerWakeDone    = make(chan struct{})
 		offerWakeOnce    sync.Once
-		handoffWakeDone  = make(chan struct{})
-		handoffWakeOnce  sync.Once
 		blockStarted     = make(chan struct{})
 		blockStartOnce   sync.Once
 		blockCancelled   = make(chan struct{})
@@ -160,14 +154,6 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 			blockStartOnce.Do(func() { close(blockStarted) })
 			<-r.Context().Done()
 			blockCancelOnce.Do(func() { close(blockCancelled) })
-			return
-
-		case strings.Contains(latestUserText, "Browser Handoff Resumed"):
-			mu.Lock()
-			handoffWakeSeen = true
-			mu.Unlock()
-			writeChunk(stopWithUsageSSE("cmpl-handoff-wake", "browser-resumed-ok", 400, 120, 100))
-			handoffWakeOnce.Do(func() { close(handoffWakeDone) })
 			return
 
 		case strings.Contains(latestUserText, "Bot Offer Accepted"):
@@ -437,76 +423,7 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 		t.Fatalf("missing local/live-offer-usage-model in GET /v1/usage by_model: %s", string(usageBody))
 	}
 
-	// 4. Verify browser handoff takeover + resume expected_control_epoch (409 -> 200) + idle wake.
-	tabResp, tabBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs", srv.APIToken, map[string]any{
-		"profile_id": "default",
-		"session_id": homeSID,
-		"url":        "https://example.com/login",
-		"title":      "Login Page",
-		"opened_by":  "bot:" + leaderBot.ID,
-	})
-	if tabResp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /v1/browser/tabs = %d (%s)", tabResp.StatusCode, string(tabBody))
-	}
-	var tabView struct {
-		BrowserTabID string `json:"browser_tab_id"`
-		ControlEpoch int64  `json:"control_epoch"`
-	}
-	if uErr := json.Unmarshal(tabBody, &tabView); uErr != nil || tabView.BrowserTabID == "" {
-		t.Fatalf("decode browser tab: %v (%s)", uErr, string(tabBody))
-	}
-	toResp, toBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+tabView.BrowserTabID+"/handoff/takeover", srv.APIToken, map[string]any{
-		"reason":                 "login",
-		"expected_control_epoch": tabView.ControlEpoch,
-	})
-	if toResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST handoff/takeover = %d (%s)", toResp.StatusCode, string(toBody))
-	}
-	var toResult struct {
-		Tab struct {
-			ControlEpoch int64 `json:"control_epoch"`
-		} `json:"tab"`
-	}
-	if uErr := json.Unmarshal(toBody, &toResult); uErr != nil {
-		t.Fatalf("decode takeover: %v (%s)", uErr, string(toBody))
-	}
-	staleResp, staleBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+tabView.BrowserTabID+"/handoff/resume", srv.APIToken, map[string]any{
-		"action":                 "completed",
-		"expected_control_epoch": toResult.Tab.ControlEpoch + 42,
-	})
-	if staleResp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 on stale handoff/resume epoch, got %d (%s)", staleResp.StatusCode, string(staleBody))
-	}
-	resResp, resBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+tabView.BrowserTabID+"/handoff/resume", srv.APIToken, map[string]any{
-		"action":                 "completed",
-		"note":                   "live login complete",
-		"expected_control_epoch": toResult.Tab.ControlEpoch,
-	})
-	if resResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST handoff/resume = %d (%s)", resResp.StatusCode, string(resBody))
-	}
-	var resResult struct {
-		Tab struct {
-			ControlOwner string `json:"control_owner"`
-			ControlEpoch int64  `json:"control_epoch"`
-		} `json:"tab"`
-		SessionWoken *bool `json:"session_woken"`
-	}
-	if uErr := json.Unmarshal(resBody, &resResult); uErr != nil ||
-		resResult.Tab.ControlOwner != "agent" || resResult.Tab.ControlEpoch != toResult.Tab.ControlEpoch+1 ||
-		resResult.SessionWoken == nil || !*resResult.SessionWoken {
-		t.Fatalf("unexpected live handoff/resume result: %+v (%s)", resResult, string(resBody))
-	}
-	waitSignal(handoffWakeDone, "idle session wake after browser handoff resume")
-	waitIdle(homeSID)
-	mu.Lock()
-	gotHandoffWake := handoffWakeSeen
-	mu.Unlock()
-	if !gotHandoffWake {
-		t.Fatal("expected handoff wake turn to run on idle session")
-	}
-
-	// 5. Force-stop Home Chat reset cancels live in-flight run immediately.
+	// 4. Force-stop Home Chat reset cancels live in-flight run immediately.
 	holdResp, holdBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+homeSID+"/messages", srv.APIToken, map[string]any{
 		"parts": []map[string]any{{"type": "text", "text": "HOLD_STREAM_FOR_FORCE_STOP"}},
 	})
@@ -529,6 +446,6 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 	}
 	waitSignal(blockCancelled, "force-stop run cancellation")
 
-	t.Logf("live compiled ello-server pid=%d verified CLI 18421/server.json discovery, atomic Bot Offer (%s -> %s), by_model usage, handoff/resume 409+wake, and force-stop home reset",
+	t.Logf("live compiled ello-server pid=%d verified CLI 18421/server.json discovery, atomic Bot Offer (%s -> %s), by_model usage, and force-stop home reset",
 		srv.PID, offerJSON.OfferID, *accResult.CreatedBotID)
 }

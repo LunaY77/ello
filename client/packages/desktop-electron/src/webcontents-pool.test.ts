@@ -274,10 +274,7 @@ describe('WebContentsViewPool', () => {
 
     // 2. 归还回收后再打开新标签：内部空白页历史自动裁剪，can_go_back === false
     const firstWc = mock.createdViews[0]?.webContents;
-    const lease1 = appHandle.windowManager.getLease('btab_warm_1');
-    lease1?.acquire('cdp-check');
     expect(appHandle.windowManager.destroyTab('btab_warm_1')).toBe(true);
-    expect(lease1?.isAttached).toBe(false);
 
     const tab2 = await appHandle.windowManager.createTab({
       browserTabId: 'btab_warm_2',

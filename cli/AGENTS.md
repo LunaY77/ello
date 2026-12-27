@@ -9,7 +9,7 @@
 - **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅允许依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（锁定兼容 `go 1.25.0`、零 CGO）与 Go 标准库（离线读取 `.gz` 轮转日志直接使用标准库 `compress/gzip`），**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK、`coder/websocket`、`golang.org/x/term`、`golang.org/x/sys` 或其他未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
 - **纯 Go 零 CGO 交叉编译**：`CGO_ENABLED=0` 在 macOS、Linux 与 Windows (`GOOS=windows GOARCH=amd64`) 上必须均可零报错编译，不嵌入任何数据库迁移或服务端维护命令（严禁暴露 `serve` 或 `db`）。
 - **契约与内嵌 OpenAPI 自动生成**：`cli/internal/api/client_gen.go` 与确定性 gzip 压缩内嵌资产 `cli/internal/schemadata/openapi.json.gz`（固定清空头部时间戳 `ModTime = time.Time{}` 与 `OS = 255`，保证两次运行零 diff 且零 `/internal/` 路径泄漏）均由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成产物；极少量需要保留显式零值/空切片/传输扩展的手写端点封装统一收口在单文件 `cli/internal/api/endpoints.go`。
-- **目录分层与开发期工具隔离**：`cli/cmd/` 下仅保留可发布产品二进制入口 `cli/cmd/ello/`；开发期技能生成与防漂移校验器放在 `cli/tools/skillgen/`（`go run ./tools/skillgen --write|--check`）；公共运行时、语义错误包装、声明式校验链、写操作执行器与本地路径沙箱集中在 `cli/internal/clictx/`；`cli/internal/commands/` 仅保留极简顶层装配 `root.go` 与端到端命令测试，具体业务命令按 4 个领域子包组织：`collab/`（`bot`/`session`/`items`/`ask`/`approvals`/`mail`/`delegate`/`wait`）、`workbench/`（`terminal`/`open`/`browser`/`worktree`/`memory`）、`automation/`（`automation`/`github`/`events`）与 `system/`（`diagnostics`/`logs`/`schema`/`api`/`skills`）。
+- **目录分层与开发期工具隔离**：`cli/cmd/` 下仅保留可发布产品二进制入口 `cli/cmd/ello/`；开发期技能生成与防漂移校验器放在 `cli/tools/skillgen/`（`go run ./tools/skillgen --write|--check`）；公共运行时、语义错误包装、声明式校验链、写操作执行器与本地路径沙箱集中在 `cli/internal/clictx/`；`cli/internal/commands/` 仅保留极简顶层装配 `root.go` 与端到端命令测试，具体业务命令按 4 个领域子包组织：`collab/`（`bot`/`session`/`items`/`ask`/`approvals`/`mail`/`delegate`/`wait`）、`workbench/`（`terminal`/`open`/`worktree`/`memory`）、`automation/`（`automation`/`github`/`events`）与 `system/`（`diagnostics`/`logs`/`schema`/`api`/`skills`）。
 
 ---
 
@@ -23,17 +23,17 @@
 2. **16 KiB 硬截断分页与 `--fields` 字段投影**：
    - 列表、读取与离线日志查询类命令统一经 `cli/internal/output/` 裁剪输出，全局支持 `--fields <a,b.c>` 字段投影、以及按命令支持 `--limit` / `--tail` 与 `--cursor`。
    - 单次响应超过 **16 KiB** 时按条目边界或 UTF-8 行边界安全截断，并附 `"truncated":true`、续读游标（`next_cursor`）与下一步命令提示（`next_command`），避免撑爆调用方上下文。
-3. **全局 7 档语义退出码 + 顶层扁平 RFC 9457 `stderr` 与 35 码统一词表**：
-   - 全部本地与远端错误码严格收敛至 35 个稳定 `domain.reason` 规范码（详见 `cli/internal/output/catalog.go`），细节保留在 `details.reason` / `details.entity` / `details.dom_reason`：
+3. **全局 7 档语义退出码 + 顶层扁平 RFC 9457 `stderr` 与 34 码统一词表**：
+   - 全部本地与远端错误码严格收敛至 34 个稳定 `domain.reason` 规范码（详见 `cli/internal/output/catalog.go`），细节保留在 `details.reason` / `details.entity` / `details.dom_reason`：
      - **`0` (`ExitOK`)**：成功；
      - **`1` (`ExitRuntime`)**：不可重试的内部或运行时错误（`500` / `common.internal_error`）、`session.run_cancelled`、本地文件/资源损坏、托管子命令失败（`terminal run|wait --wait-exit` / `doctor`）；
      - **`2` (`ExitValidation`)**：HTTP `400` / `405` / `413` / `415` / `422`、Cobra 参数或标志错误、不可信路径/输入校验拦截、`--fields`/`--jq` 语法错、`harness.context_overflow`；
      - **`3` (`ExitAuth`)**：HTTP `401` / `403`、`auth.*`（含 `auth.host_token_required`）、`workspace.path_forbidden`、`common.policy_blocked`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`；
-     - **`4` (`ExitNotFound`)**：HTTP `404`、`common.not_found`（含本地 Project/Schema/Skill/Reference/Profile 未找到）；
+     - **`4` (`ExitNotFound`)**：HTTP `404`、`common.not_found`（含本地 Project/Schema/Skill/Reference 未找到）；
      - **`5` (`ExitConflict`)**：HTTP `409`、`common.conflict`、`common.revision_conflict`、`common.resource_busy`、`common.idempotency_conflict`、`collab.already_resolved`（含缺失 `--yes` / `--offer`）；
-     - **`6` (`ExitRetryable`)**：所有非 409 的 `retryable: true` 故障——HTTP `429` / `502` / `503` / `504`、守护进程断连、网络/流/`--jq` 超时、`common.rate_limited`、`common.upstream_rate_limited`、`common.upstream_error`、`common.service_unavailable`、`common.timeout`、`harness.execution_error`、`harness.model_unavailable`、`browser.driver_error`、`host.unavailable`、`session.stop_unknown`。
+     - **`6` (`ExitRetryable`)**：所有非 409 的 `retryable: true` 故障——HTTP `429` / `502` / `503` / `504`、守护进程断连、网络/流/`--jq` 超时、`common.rate_limited`、`common.upstream_rate_limited`、`common.upstream_error`、`common.service_unavailable`、`common.timeout`、`harness.execution_error`、`harness.model_unavailable`、`host.unavailable`、`session.stop_unknown`。
    - 所有命令失败统一向 `stderr` 输出与 `ello-server` 同构的单行紧凑**顶层扁平 RFC 9457** JSON 对象（零外层 `error` 套壳）：`{"type":"urn:ello:error:...","title":"...","status":...,"detail":"...","instance":"/v1/...","code":"domain.reason","origin":"client|system|upstream","retryable":false,"retry_after_seconds":...,"hint":"...","request_id":"...","trace_id":"...","fields":[...],"details":{...},"guidance":"...","next_actions":[...]}`。其中 `origin` 与 `retryable` 恒输出；`trace_id` 优先取响应体并兜底取 `X-Trace-ID` 响应头；`request_id` 优先取响应体并兜底取 `X-Request-ID` 响应头；`retry_after_seconds` 优先取 HTTP `Retry-After` 头并兜底取响应体。
-   - 浏览器动作/批处理失败（`browser action|batch|screenshot`）与会话流错误（`session send --stream` 解析 SSE 扁平 `ProblemDetail` 与 `trace_id`）全链路统一输出扁平 RFC 9457 `stderr`；仅 `terminal run|wait --wait-exit` 与 `doctor` 保留结构化 `stdout` 报告 + 退出码 `1` 语义。
+   - 会话流错误（`session send --stream` 解析 SSE 扁平 `ProblemDetail` 与 `trace_id`）全链路统一输出扁平 RFC 9457 `stderr`；仅 `terminal run|wait --wait-exit` 与 `doctor` 保留结构化 `stdout` 报告 + 退出码 `1` 语义。
 4. **不可信输入纵深校验 + `--dry-run` + `--idempotency-key` + 无锁只读**：
    - 请求发出前统一拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码及 UNC / NTFS ADS / Windows 保留设备名，直接以退出码 `2` 零网络拒绝。
    - 所有副作用写/删命令统一支持全局 `--dry-run`（本地校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` JSON，零网络发送）；核心写/发消息命令（`session send`、`items create`、`mail send`、`delegate start` 等）支持 `--idempotency-key <key>` 透传 HTTP `Idempotency-Key` 头。

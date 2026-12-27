@@ -12,7 +12,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
@@ -78,8 +77,6 @@ type domainBundle struct {
 	mailboxSvc       *mailbox.Service
 	eventWaitSvc     *eventwait.Service
 	automationEngine *automation.Engine
-	headlessPool     *browser.HeadlessBrowserPool
-	browserSvc       *browser.Service
 	connectorMgr     *core.Manager
 	connectorOutbox  *core.Outbox
 	githubSvc        *github.Service

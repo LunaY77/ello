@@ -18,7 +18,6 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -612,8 +611,8 @@ func TestFullRuntimeAssemblyUnifiedOpenAPIContract(t *testing.T) {
 		t.Fatalf("artifact route past global BodyLimit = %d %s, want 404 (host offline, not 413)", st, string(raw))
 	}
 
-	// 4. Verify public RBAC on all 4 newly mounted domains.
-	for _, path := range []string{"/v1/hosts", "/v1/automations", "/v1/browser/profiles", "/v1/connectors"} {
+	// 4. Verify public RBAC on all 3 extended public domains.
+	for _, path := range []string{"/v1/hosts", "/v1/automations", "/v1/connectors"} {
 		st, _ = doReq(http.MethodGet, rt.BaseURL+path, "", nil, nil)
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated GET %s = %d, want 401", path, st)
@@ -680,7 +679,7 @@ func TestFullRuntimeAssemblyUnifiedOpenAPIContract(t *testing.T) {
 
 	for _, ep := range [][3]string{
 		{http.MethodPost, "/v1/mail/inbox", `{}`},
-		{http.MethodGet, "/v1/browser/tabs", ""},
+		{http.MethodGet, "/v1/workbench/list", ""},
 	} {
 		var bodyBytes []byte
 		if ep[2] != "" {
@@ -1523,115 +1522,5 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	scratchAfterRollback, _ := os.ReadDir(filepath.Join(rt.domains.dataDir, "chat-scratch"))
 	if len(scratchAfterRollback) != len(scratchBeforeRollback) {
 		t.Fatalf("rolled-back bot_offer must not leak chat-scratch directories: before=%d after=%d", len(scratchBeforeRollback), len(scratchAfterRollback))
-	}
-}
-
-// TestBrowserHandoffResumeEpochCheckAndIdleSessionWake verifies that
-// POST /v1/browser/tabs/:tab_id/handoff/resume rejects stale expected_control_epoch
-// with HTTP 409, resolves the linked browser_handoff inbox item, returns control
-// to agent, and automatically wakes the linked idle session.
-func TestBrowserHandoffResumeEpochCheckAndIdleSessionWake(t *testing.T) {
-	wakeReceived := make(chan string, 2)
-	rt, _ := startAssembledHTTPAppWithMockLLM(t, func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		select {
-		case wakeReceived <- string(raw):
-		default:
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"id\":\"cmpl-handoff\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"local/test-assembly-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"browser resumed\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-	})
-
-	ctx := context.Background()
-	modelID := "local/test-assembly-model"
-	botView, err := rt.domains.botSvc.Create(ctx, botsvc.CreateBotInput{
-		Name:                  "BrowserHandoffBot",
-		Role:                  "Browser Worker",
-		DefaultHarnessID:      "native",
-		DefaultModel:          &modelID,
-		DefaultPermissionMode: "full_access",
-	})
-	if err != nil || botView.HomeSessionID == nil {
-		t.Fatalf("create browser bot: %v", err)
-	}
-	homeSID := *botView.HomeSessionID
-
-	tab, err := rt.domains.browserSvc.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID: browser.DefaultProfileID,
-		SessionID: &homeSID,
-		URL:       "https://github.com/login",
-		Title:     "Sign in",
-		OpenedBy:  "bot:" + botView.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateTab: %v", err)
-	}
-	inbItem, err := rt.domains.inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
-		Kind:      inbox.KindBrowserHandoff,
-		BotID:     botView.ID,
-		SessionID: &homeSID,
-		Title:     "Complete login on github.com",
-		Payload:   json.RawMessage(fmt.Sprintf(`{"browser_tab_id":%q,"reason":"login","origin":"https://github.com","instruction":"Complete GitHub login and click Resume."}`, tab.BrowserTabID)),
-	})
-	if err != nil {
-		t.Fatalf("CreateItem browser_handoff: %v", err)
-	}
-	entry, ok, err := rt.domains.browserSvc.Ledger().SetHandoffState(tab.BrowserTabID, true, &inbItem.ID)
-	if err != nil || !ok {
-		t.Fatalf("SetHandoffState: ok=%v err=%v", ok, err)
-	}
-
-	// 1. Stale expected_control_epoch returns HTTP 409 without resolving inbox or waking session.
-	staleStatus, staleBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/browser/tabs/"+tab.BrowserTabID+"/handoff/resume", rt.APIToken, map[string]any{
-		"action":                 "completed",
-		"expected_control_epoch": entry.ControlEpoch + 7,
-	})
-	if staleStatus != http.StatusConflict {
-		t.Fatalf("expected 409 on stale expected_control_epoch, got %d (%s)", staleStatus, string(staleBody))
-	}
-	stillPending, err := rt.domains.inboxSvc.GetItem(ctx, inbItem.ID)
-	if err != nil || stillPending.State != inbox.StatePending {
-		t.Fatalf("expected inbox item still pending after 409, got %+v err=%v", stillPending, err)
-	}
-
-	// 2. Matching expected_control_epoch resolves inbox item, switches control to agent, and wakes idle session.
-	okStatus, okBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/browser/tabs/"+tab.BrowserTabID+"/handoff/resume", rt.APIToken, map[string]any{
-		"action":                 "completed",
-		"note":                   "2FA finished",
-		"expected_control_epoch": entry.ControlEpoch,
-	})
-	if okStatus != http.StatusOK {
-		t.Fatalf("POST handoff/resume = %d (%s)", okStatus, string(okBody))
-	}
-	var resResp struct {
-		Tab struct {
-			ControlOwner  string `json:"control_owner"`
-			ControlEpoch  int64  `json:"control_epoch"`
-			HandoffActive bool   `json:"handoff_active"`
-		} `json:"tab"`
-		ResolvedInboxItemID *string `json:"resolved_inbox_item_id"`
-		SessionWoken        *bool   `json:"session_woken"`
-		WakeRunID           *string `json:"wake_run_id"`
-	}
-	if err := json.Unmarshal(okBody, &resResp); err != nil {
-		t.Fatalf("decode handoff/resume response: %v (%s)", err, string(okBody))
-	}
-	if resResp.Tab.ControlOwner != "agent" || resResp.Tab.HandoffActive || resResp.Tab.ControlEpoch != entry.ControlEpoch+1 ||
-		resResp.ResolvedInboxItemID == nil || *resResp.ResolvedInboxItemID != inbItem.ID ||
-		resResp.SessionWoken == nil || !*resResp.SessionWoken || resResp.WakeRunID == nil || *resResp.WakeRunID == "" {
-		t.Fatalf("unexpected handoff/resume response: %+v (%s)", resResp, string(okBody))
-	}
-	resolvedItem, err := rt.domains.inboxSvc.GetItem(ctx, inbItem.ID)
-	if err != nil || resolvedItem.State != inbox.StateResolved {
-		t.Fatalf("expected browser_handoff inbox item resolved, got %+v err=%v", resolvedItem, err)
-	}
-
-	select {
-	case wakePayload := <-wakeReceived:
-		if !strings.Contains(wakePayload, tab.BrowserTabID) || !strings.Contains(wakePayload, "2FA finished") {
-			t.Fatalf("expected browser handoff wake prompt to include tab ID and note, got %s", wakePayload)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for idle session wake run after browser handoff resume")
 	}
 }

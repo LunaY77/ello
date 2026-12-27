@@ -76,9 +76,6 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     browserFocusComment: defineInvokeRoute(
       'ello:desktop:browser:focus-comment',
     ),
-    browserResolveDownload: defineInvokeRoute(
-      'ello:desktop:browser:resolve-download',
-    ),
     readLocalTextFile: defineInvokeRoute('ello:desktop:fs:read-local-text'),
     windowTitlebarDoubleClick: defineInvokeRoute(
       'ello:desktop:window:titlebar-double-click',
@@ -93,10 +90,6 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
 /** 全部受控主进程推送事件 IPC 路由注册表（与 `DesktopEventMap` 编译期双向锁死）。 */
 export const DESKTOP_EVENT_ROUTES: Readonly<DesktopEventMap> =
   Object.freeze<DesktopEventMap>({
-    eventAgentCursor: defineEventRoute('ello:desktop:event:agent-cursor'),
-    eventHandoffRequired: defineEventRoute(
-      'ello:desktop:event:handoff-required',
-    ),
     eventTabUpdated: defineEventRoute('ello:desktop:event:tab-updated'),
     eventElementCommentAdded: defineEventRoute(
       'ello:desktop:event:element-comment-added',
@@ -147,7 +140,6 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserSetInspectMode: DESKTOP_INVOKE_ROUTES.browserSetInspectMode.channel,
   browserSyncComments: DESKTOP_INVOKE_ROUTES.browserSyncComments.channel,
   browserFocusComment: DESKTOP_INVOKE_ROUTES.browserFocusComment.channel,
-  browserResolveDownload: DESKTOP_INVOKE_ROUTES.browserResolveDownload.channel,
   readLocalTextFile: DESKTOP_INVOKE_ROUTES.readLocalTextFile.channel,
   windowTitlebarDoubleClick:
     DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
@@ -156,8 +148,6 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   setLocale: DESKTOP_INVOKE_ROUTES.setLocale.channel,
   setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
   setZoomFactor: DESKTOP_INVOKE_ROUTES.setZoomFactor.channel,
-  eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
-  eventHandoffRequired: DESKTOP_EVENT_ROUTES.eventHandoffRequired.channel,
   eventTabUpdated: DESKTOP_EVENT_ROUTES.eventTabUpdated.channel,
   eventElementCommentAdded:
     DESKTOP_EVENT_ROUTES.eventElementCommentAdded.channel,
@@ -283,17 +273,12 @@ export function createElloDesktopBridge(
       invoke('browserSyncComments', browserTabId, comments, labels),
     focusBrowserComment: (browserTabId, commentId, labels) =>
       invoke('browserFocusComment', browserTabId, commentId, labels),
-    resolveBrowserDownload: (browserTabId, downloadId, decision) =>
-      invoke('browserResolveDownload', browserTabId, downloadId, decision),
     readLocalTextFile: (request) => invoke('readLocalTextFile', request),
     windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
     focusWindow: () => invoke('windowFocus'),
     setThemeSource: (theme) => invoke('setThemeSource', theme),
     setLocale: (locale) => invoke('setLocale', locale),
     setUnreadBadge: (request) => invoke('setUnreadBadge', request),
-    onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
-    onHandoffRequired: (listener) =>
-      subscribe('eventHandoffRequired', listener),
     onTabUpdated: (listener) => subscribe('eventTabUpdated', listener),
     onElementCommentAdded: (listener) =>
       subscribe('eventElementCommentAdded', listener),

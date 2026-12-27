@@ -1,8 +1,8 @@
 # Electron 40 桌面端主进程与原生浏览器实现
 
-本文档详述 `@ello/desktop-electron` 主进程的服务发现与守护进程托管自启、macOS `44px` 无框窗口红绿灯校准、`sandbox: true` 双 Preload IPC 安全桥、凭据隔离与 API 代理、原生 `WebContentsView` 6-LRU 视口池、**`browserCaptureFreezeFrame` 冻结帧捕获与遮挡恢复全链路**、受管本地 HTML 安全预览、本机 `HostBridgeClient` 同屏联动以及 `./scripts/run-electron-smoke.sh` 自动化冒烟。
+本文档详述 `@ello/desktop-electron` 主进程的服务发现与守护进程托管自启、macOS `44px` 无框窗口红绿灯校准、`sandbox: true` 双 Preload IPC 安全桥、凭据隔离与 API 代理、原生 `WebContentsView` 6-LRU 视口池、**`browserCaptureFreezeFrame` 冻结帧捕获与遮挡恢复全链路**、受管本地 HTML 安全预览、本机 `HostBridgeClient` 宿主在线注册以及 `./scripts/run-electron-smoke.sh` 自动化冒烟。
 - **源码目录**：`client/packages/desktop-electron/src/`、`client/packages/desktop-contract/src/`、`client/packages/app/src/lib/desktop/`
-- **关联文档**：[前端与桌面端架构总览](client-architecture.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md) · [内置浏览器与人工接力规范](../product/09-builtin-browser-and-handoff.md) · [未读、免打扰与桌面通知规范](../product/03-unread-dnd-and-notifications.md)
+- **关联文档**：[前端与桌面端架构总览](client-architecture.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md) · [桌面分屏网页预览板与元素批注规范](../product/09-builtin-browser-and-handoff.md) · [未读、免打扰与桌面通知规范](../product/03-unread-dnd-and-notifications.md)
 
 ---
 
@@ -116,7 +116,7 @@ flowchart LR
 - **Profile 隔离**：每个浏览器 Profile 映射到独立 Chromium 持久化分区 `persist:ello-profile-<profileId>`（默认 `default`）。
 - **6-LRU 跨空间后台保活（`MAX_HIDDEN_KEEP_ALIVE_TABS = 6`）**：用户在多会话/多 Bot 间切换时，按 `lastAccessedSeq` 保留最近访问的最多 **6 个**隐藏 `WebContentsView` 实例免重载；超出上限时自动解绑、清空并归还 `WebContentsViewPool` 预热池。
 - **内嵌可视化沙箱守卫（`visual-frame-guard.ts`）**：拦截 `ello-visual:*` 沙箱 iframe 的越权顶层跳转与弹窗派生。
-- **业务截图双路径**：常规截图走 `webContents.capturePage(rect)`；macOS 锁屏或后台 Space 导致合成器不可用时，临时租用 `ElectronDebuggerLease` 回退至 CDP `Page.captureScreenshot`。
+- **原生视口截图**：直接通过 `webContents.capturePage(rect)` 完成整页或框选区域截图并贴入对话输入框，全链路无需远程调试协议或后端浏览器控制接口。
 
 ### 4.2 受管 Worktree 本地 `file://` HTML 安全围栏
 
@@ -161,19 +161,19 @@ sequenceDiagram
 ```
 
 **防闪烁与竞态不变量**：
-1. **瞬时预算与安全降级**：主进程 `captureTabFreezeFrame` 绝不等待 `did-finish-load` 或触发 CDP 回退，默认 `DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS = 250ms`、JPEG 质量 `FREEZE_FRAME_JPEG_QUALITY = 85`；标签已关闭、进程崩溃、空帧或超时均安全返回 `null`，绝不阻断交互。
+1. **瞬时预算与安全降级**：主进程 `captureTabFreezeFrame` 绝不等待 `did-finish-load`，默认 `DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS = 250ms`、JPEG 质量 `FREEZE_FRAME_JPEG_QUALITY = 85`；标签已关闭、进程崩溃、空帧或超时均安全返回 `null`，绝不阻断交互。
 2. **渲染侧代际与重叠保护**：同一轮遮挡内若 `overlayOpen` 与 `nativeBrowserOccludedCount` 先后变化，已在途或已落帧的捕获保持完整不被二次副作用误清；`280ms` 渲染侧兜底超时确保即使 `rAF` 暂停也会强制隐藏原生视图，避免遮挡 DOM 浮层；切换子标签或卸载组件时立即递增 `freezeSeqRef` 并清空状态，杜绝跨页残影。
 3. **无交集豁免**：纯悬停 Tooltip 与显式声明 `data-ello-allow-native-browser="true"` 的左侧无交集批注浮窗不触发遮挡避让。
 
 ---
 
-## 5. 本机 `HostBridgeClient` 同屏自动化、系统通知与 `run-electron-smoke.sh`
+## 5. 本机 `HostBridgeClient` 宿主在线注册、元素批注、系统通知与 `run-electron-smoke.sh`
 
-### 5.1 本机同屏联动与人工接力
+### 5.1 本机宿主在线注册与元素批注
 
-- 桌面端连上本机控制面后自动激活 `HostBridgeClient`（`WS /v1/hosts/bridge`）与本机回环 `CdpWsProxy`（`127.0.0.1:0` + 256-bit 随机令牌 + `Host`/`Origin` 校验，单帧上限 16 MB）。
-- Bot 调用 `ello browser open|snapshot|action|batch` 时，在线桌面端优先同屏驱动当前 `BrowserTab` 渲染 `browser.agent_cursor` 虚拟光标并执行快照/交互；离线时控制面自动回退至后台无头浏览器池。
-- 人工批注元素通过 `inspect-script.ts` 封装在 Closed Shadow DOM 内并以随机 Nonce 验签回传；遇到登录/MFA 触发 `browser.handoff_required` 后，用户在 `BrowserTab` 完成操作并携带 `expected_control_epoch` 归还控制权。
+- 桌面端连上本机控制面后自动激活 `HostBridgeClient`（`WS /v1/hosts/bridge`），上报桌面宿主在线态与 `design_mode` 能力；结合 Global SSE（`?client=gui`）接收 `ello open url` / `ello open file` 触发的轻量 `ui.navigate` 导航指令，在右侧分屏平滑打开或切换网页预览标签。
+- 人工批注元素通过 `inspect-script.ts` 封装在 Closed Shadow DOM 内并以随机 Nonce 验签回传，附带元素局部裁剪截图写入会话草稿。
+- 若需执行带登录态网页自动化、表单交互或原生桌面 GUI 操控，请分别调用外部 **`ego-browser`（`ego-lite`）** 与 **`cua-driver`** Skill / CLI。
 
 ### 5.2 Dock 角标与原生桌面通知路由
 

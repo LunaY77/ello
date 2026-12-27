@@ -1,11 +1,11 @@
 # Ello
 
-Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **Go 1.25 + CloudWeGo Hertz** 有状态控制面内核、领域无关的自研 **`server/pkg/agent/`** 运行时工具箱、零服务端依赖的独立 **`ello` CLI** 以及 **Electron 40 + React 19** 桌面与 Web 薄投影构建。系统支持三层变焦多 Bot 协作工作台（所有 Bot 画布 ↔ 单 Bot 三页签概览 ↔ 单会话 1–4 格二叉树分屏）、全局唯一「一叠（Deck）」与会话内决策卡、实时委派胶囊与单流分屏围观、四引擎统一调度（Native / Claude / Codex / Antigravity）、三层权限与内联审批、真 PTY 终端、内置浏览器同屏自动化与冻结帧平滑遮挡、设置 `12+1` 内嵌用量与多供应商额度监控、跨主机无状态执行节点以及飞书 / QQ / GitHub 外部连接器。
+Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **Go 1.25 + CloudWeGo Hertz** 有状态控制面内核、领域无关的自研 **`server/pkg/agent/`** 运行时工具箱、零服务端依赖的独立 **`ello` CLI** 以及 **Electron 40 + React 19** 桌面与 Web 薄投影构建。系统支持三层变焦多 Bot 协作工作台（所有 Bot 画布 ↔ 单 Bot 三页签概览 ↔ 单会话 1–4 格二叉树分屏）、全局唯一「一叠（Deck）」与会话内决策卡、实时委派胶囊与单流分屏围观、四引擎统一调度（Native / Claude / Codex / Antigravity）、三层权限与内联审批、真 PTY 终端、桌面端轻量同屏网页预览板与冻结帧平滑遮挡、设置 `12+1` 内嵌用量与多供应商额度监控、跨主机无状态执行节点以及飞书 / QQ / GitHub 外部连接器。
 
 ## 核心运行形态
 
-- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（269 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
-- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 7 档语义退出码），内置 **24 个命令组 / 108 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 面向人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
+- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（247 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
+- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 7 档语义退出码），内置 **24 个命令组 / 101 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 面向人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
 - **无状态跨主机执行节点（`ello-node`）**：零 SQLite / Hertz / `biz/dal` 依赖的独立二进制，通过 `ello://pair` 安全配对后建立反向 `WS /v1/hosts/bridge` 长连接，在远端主机受控执行终端、文件监听与子进程任务。
 - **Electron 40 桌面端与 Web 控制台（`client/`）**：由 `@ello/desktop-contract`、`@ello/desktop-electron`（`extraResources` 仅内置 `ello-server` 与 `ello`，自动发现 `run/server.json` 或拉起内置 `ello-server`，支持 macOS `44px` 无框红绿灯校准与 `WebContentsView` 冻结帧捕获）与 `@ello/app`（React 19 + React Compiler 1.0）三包组成（详见 [`client/README.md`](client/README.md)）。
 
@@ -35,11 +35,11 @@ Ello 桌面壳层采用 `--floor` 环境底板（支持按当前 Bot 头像主�
 ```text
 ello/
 ├── go.work         # Go 1.25 顶层工作区，统一编排 ./server 与 ./cli
-├── idl/            # 顶层 Protobuf 契约：public/（11 份统一 /v1/* 控制面契约）
+├── idl/            # 顶层 Protobuf 契约：public/（10 份统一 /v1/* 控制面契约）
 ├── server/         # 控制面与执行节点：cmd/{ello-server,ello-node,idlgen,gen,archcheck}、biz/、pkg/agent/、script/、tests/
 ├── cli/            # 独立 CLI 模块（零 server/ 依赖）：cmd/ello、tools/skillgen、internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}
 ├── client/         # 前端 pnpm workspace：@ello/desktop-contract、@ello/desktop-electron、@ello/app
-├── skills-src/     # 唯一手写技能真源（存根共享块、主指南、排障指南与 7 篇按需主题参考册）
+├── skills-src/     # 唯一手写技能真源（存根共享块、主指南、排障指南与 6 篇按需主题参考册）
 ├── skills/         # 由 skillgen 生成的极简官方技能存根（ello 与 ello-help，与 server/.../bundled/ 字节同步）
 ├── resources/      # 只增不减官方技能发布指纹清单（resources/skills/released-digests.json）
 ├── integrations/   # 外围集成（如 Magpie 本地模型网关插件）

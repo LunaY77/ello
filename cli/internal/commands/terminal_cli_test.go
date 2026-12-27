@@ -133,7 +133,7 @@ func TestTerminalLifecycleUnifiedV1AndRemovedSpaceCommand(t *testing.T) {
 			if noOpen {
 				_, _ = w.Write([]byte(`{"ok":true,"terminal_id":"term_3","pgid":6161,"lease_id":"lease_3","lease_level":"acceptance","url":"http://127.0.0.1:5173","ready_ms":80,"reused":false,"no_open":true,"ack_status":"no_subscriber"}`))
 			} else {
-				_, _ = w.Write([]byte(`{"ok":true,"terminal_id":"term_3","pgid":6161,"lease_id":"lease_3","lease_level":"acceptance","url":"http://127.0.0.1:5173","ready_ms":80,"reused":false,"browser_tab_id":"btab_stage_1","ack_status":"no_subscriber"}`))
+				_, _ = w.Write([]byte(`{"ok":true,"terminal_id":"term_3","pgid":6161,"lease_id":"lease_3","lease_level":"acceptance","url":"http://127.0.0.1:5173","ready_ms":80,"reused":false,"ack_status":"no_subscriber"}`))
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workbench/list":
 			record(r)
@@ -205,7 +205,7 @@ func TestTerminalLifecycleUnifiedV1AndRemovedSpaceCommand(t *testing.T) {
 		t.Fatalf("terminal stage --no-open failed: err=%v out=%s", err, out)
 	}
 	out, _, err = runCLI([]string{"terminal", "stage", "--command", "pnpm dev", "--url", "http://127.0.0.1:5173"}, nil)
-	if err != nil || !strings.Contains(out, `"browser_tab_id":"btab_stage_1"`) {
+	if err != nil || !strings.Contains(out, `"url":"http://127.0.0.1:5173"`) {
 		t.Fatalf("terminal stage failed: err=%v out=%s", err, out)
 	}
 

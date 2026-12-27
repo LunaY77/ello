@@ -24,8 +24,6 @@ describe('browser-session-store', () => {
       activeSubTabId: 'btab_1',
       history: ['http://localhost:5173', 'http://localhost:5173/dashboard'],
       historyIndex: 1,
-      controlOwner: 'human' as const,
-      controlEpoch: 2,
     };
 
     setBrowserSessionSnapshot('btab_1', initial);
@@ -46,8 +44,6 @@ describe('browser-session-store', () => {
       activeSubTabId: 'btab_1',
       history: ['http://localhost:5173', 'http://localhost:5173/dashboard'],
       historyIndex: 1,
-      controlOwner: 'human',
-      controlEpoch: 2,
     });
 
     deleteBrowserSessionSnapshot('btab_1');
@@ -61,8 +57,6 @@ describe('browser-session-store', () => {
         activeSubTabId: `btab_${String(i)}`,
         history: [`https://example.com/${String(i)}`],
         historyIndex: 0,
-        controlOwner: 'agent',
-        controlEpoch: 0,
       });
     }
     expect(getBrowserSessionSnapshot('btab_0')).toBeUndefined();

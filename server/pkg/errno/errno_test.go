@@ -19,7 +19,7 @@ type catalogSnapshotRow struct {
 	Title       string
 }
 
-func TestCatalogGoldenSnapshot35Codes(t *testing.T) {
+func TestCatalogGoldenSnapshot34Codes(t *testing.T) {
 	want := []catalogSnapshotRow{
 		{"common.invalid_request", DomainCommon, 400, OriginClient, false, 2, "Invalid Request"},
 		{"common.validation_error", DomainCommon, 422, OriginClient, false, 2, "Validation Error"},
@@ -48,7 +48,6 @@ func TestCatalogGoldenSnapshot35Codes(t *testing.T) {
 		{"session.run_cancelled", DomainSession, 409, OriginClient, false, 1, "Run Cancelled"},
 		{"session.stop_unknown", DomainSession, 503, OriginSystem, true, 6, "Stop Status Unknown"},
 		{"collab.already_resolved", DomainCollab, 409, OriginClient, false, 5, "Already Resolved"},
-		{"browser.driver_error", DomainBrowser, 502, OriginUpstream, true, 6, "Browser Driver Error"},
 		{"connector.auth_error", DomainConnector, 502, OriginUpstream, false, 3, "Connector Auth Error"},
 		{"harness.auth_required", DomainHarness, 502, OriginUpstream, false, 3, "Harness Auth Required"},
 		{"harness.model_unavailable", DomainHarness, 503, OriginUpstream, true, 6, "Model Unavailable"},

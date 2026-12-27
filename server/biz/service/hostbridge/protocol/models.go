@@ -46,34 +46,19 @@ type Capability string
 
 // Supported host execution capabilities.
 const (
-	CapabilityWebviewBrowser     Capability = "webview_browser"
-	CapabilityDesignMode         Capability = "design_mode"
-	CapabilityMacOSComputerUse   Capability = "macos_computer_use"
-	CapabilityLinuxShell         Capability = "linux_shell"
-	CapabilityDockerOps          Capability = "docker_ops"
-	CapabilityLocalGit           Capability = "local_git"
-	CapabilityLocalFS            Capability = "local_fs"
-	CapabilityWindowsComputerUse Capability = "windows_computer_use"
+	CapabilityDesignMode Capability = "design_mode"
+	CapabilityLinuxShell Capability = "linux_shell"
+	CapabilityDockerOps  Capability = "docker_ops"
+	CapabilityLocalGit   Capability = "local_git"
+	CapabilityLocalFS    Capability = "local_fs"
 )
 
 var knownCapabilities = map[Capability]struct{}{
-	CapabilityWebviewBrowser:     {},
-	CapabilityDesignMode:         {},
-	CapabilityMacOSComputerUse:   {},
-	CapabilityLinuxShell:         {},
-	CapabilityDockerOps:          {},
-	CapabilityLocalGit:           {},
-	CapabilityLocalFS:            {},
-	CapabilityWindowsComputerUse: {},
-}
-
-// ComputerUseCapabilities returns the ordered desktop computer-use capabilities
-// supported across platforms.
-func ComputerUseCapabilities() []Capability {
-	return []Capability{
-		CapabilityMacOSComputerUse,
-		CapabilityWindowsComputerUse,
-	}
+	CapabilityDesignMode: {},
+	CapabilityLinuxShell: {},
+	CapabilityDockerOps:  {},
+	CapabilityLocalGit:   {},
+	CapabilityLocalFS:    {},
 }
 
 // IsValidCapability reports whether c is a recognized host capability.
@@ -90,9 +75,6 @@ func KnownCapabilities() []Capability {
 		CapabilityLinuxShell,
 		CapabilityLocalFS,
 		CapabilityLocalGit,
-		CapabilityMacOSComputerUse,
-		CapabilityWebviewBrowser,
-		CapabilityWindowsComputerUse,
 	}
 }
 
@@ -131,15 +113,6 @@ type TransportKind string
 const (
 	TransportDirect TransportKind = "direct"
 	TransportRelay  TransportKind = "relay"
-)
-
-// BrowserRouteTarget identifies where a browser action will execute.
-type BrowserRouteTarget string
-
-// Supported browser execution route targets.
-const (
-	BrowserTargetDesktop  BrowserRouteTarget = "desktop"
-	BrowserTargetHeadless BrowserRouteTarget = "headless"
 )
 
 // Config configures the host registry and bridge runtime.
@@ -183,22 +156,17 @@ func (c Config) Normalized() Config {
 	return out
 }
 
-// LeaseMetadata holds desktop CDP lease details and host runtime metadata.
+// LeaseMetadata holds execution host lease details and runtime metadata.
 type LeaseMetadata struct {
 	LeaseID         string          `json:"lease_id,omitempty"`
-	CDPWSURL        string          `json:"cdp_ws_url,omitempty"`
-	CDPTokenHeader  string          `json:"cdp_token_header,omitempty"`
 	ElectronVersion string          `json:"electron_version,omitempty"`
 	Platform        string          `json:"platform,omitempty"`
 	AppVersion      string          `json:"app_version,omitempty"`
 	Metadata        json.RawMessage `json:"metadata,omitempty"`
 }
 
-// Validate checks CDP URL syntax and rejects forbidden metadata keys.
+// Validate checks optional metadata object structure.
 func (m LeaseMetadata) Validate() error {
-	if m.CDPWSURL != "" && !isWSURL(m.CDPWSURL) {
-		return errors.New("lease.cdp_ws_url must start with 'ws://' or 'wss://'")
-	}
 	if len(m.Metadata) > 0 {
 		if err := ValidateOptionalMetadataObject(m.Metadata); err != nil {
 			return err
@@ -211,7 +179,6 @@ func (m LeaseMetadata) Validate() error {
 type RegisterParams struct {
 	HostID       string        `json:"host_id"`
 	Capabilities []Capability  `json:"capabilities"`
-	CDPWSURL     string        `json:"cdp_ws_url,omitempty"`
 	Lease        LeaseMetadata `json:"lease,omitempty"`
 	Platform     string        `json:"platform,omitempty"`
 	ShellVersion string        `json:"shell_version,omitempty"`
@@ -235,9 +202,6 @@ func (p RegisterParams) Validate() error {
 			return fmt.Errorf("unsupported host capability %q", capName)
 		}
 	}
-	if p.CDPWSURL != "" && !isWSURL(p.CDPWSURL) {
-		return errors.New("cdp_ws_url must start with 'ws://' or 'wss://'")
-	}
 	if err := p.Lease.Validate(); err != nil {
 		return err
 	}
@@ -251,14 +215,6 @@ func (p RegisterParams) Validate() error {
 		return errors.New("host registration metadata field exceeds maximum length")
 	}
 	return nil
-}
-
-// EffectiveCDPWSURL returns the active CDP WebSocket URL, preferring the top-level field.
-func (p RegisterParams) EffectiveCDPWSURL() string {
-	if p.CDPWSURL != "" {
-		return p.CDPWSURL
-	}
-	return p.Lease.CDPWSURL
 }
 
 // EffectiveOS returns the normalized OS label from explicit OS or platform fallbacks.
@@ -286,14 +242,12 @@ type RegisterResult struct {
 
 // HeartbeatParams is the JSON-RPC payload sent on host.heartbeat.
 type HeartbeatParams struct {
-	HostID         string         `json:"host_id"`
-	LeaseEpoch     *int64         `json:"lease_epoch,omitempty"`
-	Capabilities   []Capability   `json:"capabilities,omitempty"`
-	CDPWSURL       string         `json:"cdp_ws_url,omitempty"`
-	Lease          *LeaseMetadata `json:"lease,omitempty"`
-	ActiveTabCount *int           `json:"active_tab_count,omitempty"`
-	ActiveJobs     *int           `json:"active_jobs,omitempty"`
-	At             string         `json:"at,omitempty"`
+	HostID       string         `json:"host_id"`
+	LeaseEpoch   *int64         `json:"lease_epoch,omitempty"`
+	Capabilities []Capability   `json:"capabilities,omitempty"`
+	Lease        *LeaseMetadata `json:"lease,omitempty"`
+	ActiveJobs   *int           `json:"active_jobs,omitempty"`
+	At           string         `json:"at,omitempty"`
 }
 
 // Validate checks host.heartbeat parameter bounds and capability values.
@@ -309,16 +263,10 @@ func (p HeartbeatParams) Validate() error {
 			return fmt.Errorf("unsupported host capability %q", capName)
 		}
 	}
-	if p.CDPWSURL != "" && !isWSURL(p.CDPWSURL) {
-		return errors.New("cdp_ws_url must start with 'ws://' or 'wss://'")
-	}
 	if p.Lease != nil {
 		if err := p.Lease.Validate(); err != nil {
 			return err
 		}
-	}
-	if p.ActiveTabCount != nil && *p.ActiveTabCount < 0 {
-		return errors.New("active_tab_count must be >= 0")
 	}
 	if p.ActiveJobs != nil && *p.ActiveJobs < 0 {
 		return errors.New("active_jobs must be >= 0")
@@ -368,7 +316,6 @@ type HostInfo struct {
 	HostID          string        `json:"host_id"`
 	ConnectionID    string        `json:"connection_id"`
 	Capabilities    []Capability  `json:"capabilities"`
-	CDPWSURL        string        `json:"cdp_ws_url,omitempty"`
 	Lease           LeaseMetadata `json:"lease"`
 	ConnectedAt     string        `json:"connected_at"`
 	LastHeartbeatAt string        `json:"last_heartbeat_at"`
@@ -418,14 +365,6 @@ type ArtifactUploadResponse struct {
 // ArtifactUploadPathParams binds the host_id path parameter for artifact uploads.
 type ArtifactUploadPathParams struct {
 	HostID string `path:"host_id"`
-}
-
-// RouteDecision describes where a browser request will be dispatched.
-type RouteDecision struct {
-	Target   BrowserRouteTarget `json:"target"`
-	HostID   string             `json:"host_id,omitempty"`
-	CDPWSURL string             `json:"cdp_ws_url,omitempty"`
-	Reason   string             `json:"reason"`
 }
 
 // ExecStreamKind classifies a streaming output chunk from a remote execution.
@@ -744,12 +683,6 @@ type ExecOutcome struct {
 	TruncatedBytes  int64             `json:"truncated_bytes,omitempty"`
 }
 
-// BrowserEventParams represents an inbound browser.event notification payload.
-type BrowserEventParams struct {
-	Event   string          `json:"event"`
-	Payload json.RawMessage `json:"payload,omitempty"`
-}
-
 // RPCError carries a JSON-RPC 2.0 error object.
 type RPCError struct {
 	Code    int    `json:"code"`
@@ -834,8 +767,4 @@ func (e *HostDisconnectedError) ErrNo() *errno.Error {
 // Unwrap allows errors.Is matching against errno.HostUnavailable.
 func (e *HostDisconnectedError) Unwrap() error {
 	return errno.HostUnavailable
-}
-
-func isWSURL(raw string) bool {
-	return strings.HasPrefix(raw, "ws://") || strings.HasPrefix(raw, "wss://")
 }

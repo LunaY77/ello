@@ -35,19 +35,8 @@ export {
   type WorkbenchViewportMode,
 } from './components/workbench';
 export {
-  BrowserDownloadBanner,
-  BrowserHandoffBanner,
-  type BrowserDownloadBannerProps,
-  type BrowserHandoffBannerProps,
-} from './components/BrowserHandoffBanner';
-export {
   createBrowserSubTabId,
-  extractBrowserHandoffAttribution,
-  extractHandoffDomain,
   formatCompactHost,
-  formatDownloadBytes,
-  isDownloadHandoffEvent,
-  resolveHandoffReasonLabel,
 } from './components/browser-types';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
 export {

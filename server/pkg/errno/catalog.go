@@ -20,7 +20,7 @@ func register(spec Spec) Spec {
 	return spec
 }
 
-// Canonical 35-code Ello control-plane error catalog.
+// Canonical 34-code Ello control-plane error catalog.
 var (
 	// Common domain (17 codes): constructible across all backend packages.
 	InvalidRequest = register(Spec{
@@ -354,20 +354,6 @@ var (
 		DefaultDetail:   "This approval or decision item has already been resolved.",
 		DefaultHint:     "Refresh the collaboration item to view the recorded decision.",
 		defaultCategory: CategoryConflict,
-	})
-
-	// Browser domain (1 code).
-	BrowserDriverError = register(Spec{
-		Code:            "browser.driver_error",
-		Owner:           DomainBrowser,
-		HTTPStatus:      http.StatusBadGateway,
-		Origin:          OriginUpstream,
-		Retryable:       true,
-		CLIExitCode:     6,
-		Title:           "Browser Driver Error",
-		DefaultDetail:   "Managed browser driver or DOM action failed.",
-		DefaultHint:     "Capture a fresh page snapshot and verify the target element before retrying.",
-		defaultCategory: CategoryUpstream,
 	})
 
 	// Connector domain (1 code).

@@ -1569,7 +1569,6 @@ func (s *Service) insertForkedSessionRow(
 		EffortOverride:         effortOverride,
 		FastOverride:           fastOverride,
 		PermissionModeOverride: sse.CloneStringPtr(source.PermissionModeOverride),
-		ComputerTargetOverride: sse.CloneStringPtr(source.ComputerTargetOverride),
 		ContextWindow:          source.ContextWindow,
 		Revision:               1,
 		CreatedAt:              now,

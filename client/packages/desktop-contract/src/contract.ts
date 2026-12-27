@@ -1,18 +1,15 @@
 import type {
-  BrowserAgentCursorEvent,
   BrowserCaptureFreezeFrameResult,
   BrowserCreateTabOptions,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
   BrowserElementCommentUpdatedEvent,
-  BrowserHandoffEvent,
   BrowserInspectLabels,
   BrowserScreenshotRect,
   BrowserScreenshotResult,
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
-  DesktopBrowserDownloadDecision,
   DesktopLocale,
   DesktopLogLevel,
   DesktopNavHistoryEvent,
@@ -20,7 +17,6 @@ import type {
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
-  DesktopResolveBrowserDownloadResult,
   DesktopThemeSource,
   DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
@@ -192,15 +188,6 @@ export interface DesktopInvokeMap {
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
   >;
-  browserResolveDownload: DesktopInvokeRoute<
-    'ello:desktop:browser:resolve-download',
-    [
-      browserTabId: string,
-      downloadId: string,
-      decision: DesktopBrowserDownloadDecision,
-    ],
-    DesktopResolveBrowserDownloadResult
-  >;
   readLocalTextFile: DesktopInvokeRoute<
     'ello:desktop:fs:read-local-text',
     [request: DesktopReadLocalTextFileRequest],
@@ -240,14 +227,6 @@ export interface DesktopInvokeMap {
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
 export interface DesktopEventMap {
-  eventAgentCursor: DesktopEventRoute<
-    'ello:desktop:event:agent-cursor',
-    BrowserAgentCursorEvent
-  >;
-  eventHandoffRequired: DesktopEventRoute<
-    'ello:desktop:event:handoff-required',
-    BrowserHandoffEvent
-  >;
   eventTabUpdated: DesktopEventRoute<
     'ello:desktop:event:tab-updated',
     BrowserTabSnapshot
@@ -393,11 +372,6 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
-  resolveBrowserDownload?(
-    browserTabId: string,
-    downloadId: string,
-    decision: DesktopBrowserDownloadDecision,
-  ): Promise<DesktopResolveBrowserDownloadResult>;
   readLocalTextFile(
     request: DesktopReadLocalTextFileRequest,
   ): Promise<DesktopReadLocalTextFileResult>;
@@ -408,12 +382,6 @@ export interface ElloDesktopBridge {
   setUnreadBadge?(
     request: DesktopUnreadBadgeRequest,
   ): Promise<DesktopUnreadBadgeResult>;
-  onAgentCursor(
-    listener: (payload: BrowserAgentCursorEvent) => void,
-  ): () => void;
-  onHandoffRequired(
-    listener: (payload: BrowserHandoffEvent) => void,
-  ): () => void;
   onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
   onElementCommentAdded(
     listener: (payload: BrowserElementCommentEvent) => void,

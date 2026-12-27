@@ -1,9 +1,7 @@
 package workbench
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 )
 
 func TestParsePathAndLineWindowsDriveSafety(t *testing.T) {
@@ -20,14 +18,27 @@ func TestParsePathAndLineWindowsDriveSafety(t *testing.T) {
 	}
 }
 
-func TestBrowserBatchTimeoutEstimation(t *testing.T) {
-	if browserApprovalWaitTimeout < 5*time.Minute {
-		t.Fatalf("browserApprovalWaitTimeout = %s, want >= 5m", browserApprovalWaitTimeout)
+func TestValidateOpenURLTargetSafety(t *testing.T) {
+	for _, valid := range []string{
+		"http://127.0.0.1:5173",
+		"https://example.com/report",
+		"file:///tmp/report.html",
+		"artifacts/preview.htm",
+	} {
+		if err := validateOpenURLTarget(valid); err != nil {
+			t.Fatalf("expected validateOpenURLTarget(%q) to pass, got %v", valid, err)
+		}
 	}
-	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"fill","timeout_ms":20000},{"action":"click"}]`)); got != 35*time.Second {
-		t.Fatalf("estimateBatchExecutionTimeout = %s, want 35s", got)
-	}
-	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"wait","timeout_ms":900000}]`)); got != browserBatchMaxActionWait {
-		t.Fatalf("estimateBatchExecutionTimeout clamp = %s, want %s", got, browserBatchMaxActionWait)
+	for _, invalid := range []string{
+		"",
+		"javascript:alert(1)",
+		"data:text/html,<h1>x</h1>",
+		"file:///tmp/../secret.html",
+		"file:///tmp/api.token",
+		"notes.txt",
+	} {
+		if err := validateOpenURLTarget(invalid); err == nil {
+			t.Fatalf("expected validateOpenURLTarget(%q) to fail", invalid)
+		}
 	}
 }

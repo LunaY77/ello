@@ -353,8 +353,6 @@ func linkKindLabelZH(kind LinkKind) string {
 		return "子任务"
 	case LinkKindSwarmDispatch:
 		return "子任务派发"
-	case LinkKindBrowserTab:
-		return "浏览器标签"
 	case LinkKindURL:
 		return "链接"
 	default:

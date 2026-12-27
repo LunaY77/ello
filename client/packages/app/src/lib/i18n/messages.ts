@@ -1258,41 +1258,6 @@ export const MESSAGES = {
     'The target server refused the connection. Check that your local dev server is running.',
   ],
   'browser.retry': ['重试', 'Retry'],
-  'browser.handoffBadge': ['需要你接管', 'Needs You'],
-  'browser.handoffTitle': [
-    'Agent 已暂停，等待你完成验证',
-    'Agent paused for human verification',
-  ],
-  'browser.handoffContinue': ['继续执行', 'Continue Agent'],
-  'browser.handoffCancel': ['取消', 'Cancel'],
-  'browser.handoffReasonPasskey': [
-    'Passkey / 生物认证',
-    'Passkey / biometric auth',
-  ],
-  'browser.handoffReasonCaptcha': [
-    '人机验证 / CAPTCHA',
-    'CAPTCHA verification',
-  ],
-  'browser.handoffReasonLogin': ['账号登录 / 2FA', 'Sign-in / 2FA'],
-  'browser.handoffReasonPayment': ['支付确认', 'Payment confirmation'],
-  'browser.handoffReasonPermission': [
-    '浏览器权限确认',
-    'Browser permission prompt',
-  ],
-  'browser.handoffReasonOther': ['人工操作确认', 'Manual verification'],
-  'browser.handoffDefaultMsg': [
-    '请在当前页面完成 {origin} 的验证，完成后点击“继续执行”交回 Agent。',
-    'Complete verification on {origin}, then select Continue Agent to resume.',
-  ],
-  'browser.handoffResumed': ['已交回 Agent 继续执行', 'Handed back to agent'],
-  'browser.handoffCancelled': [
-    '已取消本次浏览器操作',
-    'Browser action cancelled',
-  ],
-  'browser.agentCursorActive': [
-    'Agent 操作中：{action}',
-    'Agent active: {action}',
-  ],
   'browser.webModeGuideTitle': [
     '当前为纯 Web 模式',
     'Running in pure Web mode',
@@ -1317,25 +1282,6 @@ export const MESSAGES = {
   'browser.closeSubTab': ['关闭标签页 {title}', 'Close tab {title}'],
   'browser.subTabListLabel': ['浏览器子标签页', 'Browser sub-tabs'],
   'browser.blankTabTitle': ['新标签页', 'New Tab'],
-  'browser.agentControlling': [
-    'Agent 正在操作页面',
-    'Agent is controlling this page',
-  ],
-  'browser.takeoverControl': ['接管控制', 'Take over'],
-  'browser.takeoverSuccess': ['已接管页面控制权', 'You now control this page'],
-  'browser.humanControlling': [
-    '你正在接管页面',
-    'You are controlling this page',
-  ],
-  'browser.humanControllingDesc': [
-    '当前页面已暂停 Agent 自动操作；完成后可交回 Agent 继续执行。',
-    'Agent actions are paused while you interact with the page. Hand it back when ready.',
-  ],
-  'browser.handoffResumeAction': ['完成并交回 Agent', 'Done & resume Agent'],
-  'browser.handoffConflictSynced': [
-    '控制权状态已更新，已自动同步最新状态',
-    'Control state changed; synced to latest state',
-  ],
   'browser.portOfflineTitle': [
     '本地服务尚未启动',
     'Local server is not running',

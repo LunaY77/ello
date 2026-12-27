@@ -3,9 +3,7 @@ import {
   MIN_ZOOM_FACTOR,
   clampZoomFactor,
   createElloDesktopBridge,
-  type BrowserAgentCursorEvent,
   type BrowserCaptureFreezeFrameResult,
-  type BrowserHandoffEvent,
   type ElloDesktopBridge,
 } from '@ello/desktop-contract';
 
@@ -15,8 +13,6 @@ import type {
   ElectronWebFrame,
 } from './electron-types.js';
 
-export type DesktopAgentCursorPayload = BrowserAgentCursorEvent;
-export type DesktopHandoffPayload = BrowserHandoffEvent;
 export type ElloDesktopPreloadApi = ElloDesktopBridge;
 export type { BrowserCaptureFreezeFrameResult };
 

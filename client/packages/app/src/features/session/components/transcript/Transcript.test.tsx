@@ -1,12 +1,6 @@
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 const stepViewRenderCounts = new Map<string, number>();
@@ -34,10 +28,7 @@ import {
 } from '../../model/process-timeline';
 import { buildSteps } from '../../model/steps';
 import { toolView, type ToolCall } from '../../model/tool-view';
-import {
-  useTranscript,
-  type TranscriptState as TranscriptData,
-} from '../../model/use-transcript';
+import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 import { DiffView } from '../tools/DiffView';
 
 import { AssistantItemRefChip } from './AssistantRefChip';
@@ -53,7 +44,6 @@ import { TurnRail } from './TurnRail';
 
 import { HarnessIcon } from '@/components/bot-avatar';
 import { PaneActiveContext } from '@/components/layouts';
-import { useShell } from '@/features/connection';
 import { SideQuestionFoldRow } from '@/features/workspace-panel';
 import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
@@ -68,19 +58,9 @@ import {
   type StreamRunError,
   type StreamToolItem,
 } from '@/store/stream-buffer';
-import {
-  botSpaceKey,
-  getWorkbenchActions,
-  getWorkbenchState,
-  resetWorkbenchState,
-  selectSpaceTabsByKind,
-} from '@/store/workbench';
-import { FakeBackend } from '@/testing/fake-backend';
+import { getWorkbenchState, resetWorkbenchState } from '@/store/workbench';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
-import {
-  createTestShell,
-  renderWithProviders,
-} from '@/testing/RenderWithProviders';
+import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 function loaded(
   records: readonly RecordLine[],
@@ -1864,59 +1844,6 @@ describe('Transcript', () => {
     expect(
       within(expandedTrace).getAllByTestId('timeline-tool-row'),
     ).toHaveLength(2);
-  });
-
-  it('consumes live browser.handoff_required events and renders compact security-surface jump row', async () => {
-    resetWorkbenchState();
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    const session = backend.addSession({
-      id: 'sess-browser-handoff',
-      title: 'Browser Handoff',
-    });
-    getWorkbenchActions().activateBotSpace(session.bot_id, 'Dev Lead');
-    backend.appendOwnerMessage(session.id, '触发网页登录接力');
-    const shell = createTestShell(backend);
-
-    function LiveHandoffHarness() {
-      const s = useShell();
-      const transcript = useTranscript(session.id);
-      useEffect(() => s?.openStream(session.id), [s]);
-      return (
-        <Transcript
-          sessionId={session.id}
-          transcript={transcript}
-          outgoing={[]}
-          runningRunId={null}
-        />
-      );
-    }
-
-    renderWithProviders(<LiveHandoffHarness />, { shell });
-    await waitFor(() => {
-      expect(backend.streamConnections(session.id)).toBeGreaterThan(0);
-    });
-
-    backend.emitSessionEvent(session.id, 'browser.handoff_required', {
-      browser_tab_id: 'btab_login_77',
-      reason: 'login',
-      origin: 'https://github.com/login',
-      inbox_item_id: 'inb_bh_77',
-      message: '请完成 GitHub 登录',
-    });
-
-    const handoffRow = await screen.findByTestId(
-      'transcript-browser-handoff-row',
-    );
-    expect(handoffRow.className).toContain('security-surface');
-    expect(handoffRow).toHaveTextContent('请完成 GitHub 登录');
-    await user.click(screen.getByTestId('transcript-browser-handoff-open-btn'));
-    expect(
-      selectSpaceTabsByKind(
-        getWorkbenchState().spacesByKey[botSpaceKey(session.bot_id)],
-        'browser',
-      ).some((t) => t.browserTabId === 'btab_login_77'),
-    ).toBe(true);
   });
 
   it('renders work_item_ask_answered and work_item_comment as compact borderless notices instead of raw user bubbles and jumps to work item detail on click', async () => {

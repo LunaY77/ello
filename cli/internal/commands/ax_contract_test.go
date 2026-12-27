@@ -336,12 +336,6 @@ func TestAXUntrustedInputDefenseAndDryRunZeroNetwork(t *testing.T) {
 		}
 	}
 
-	// browser handoff-resume --dry-run must match /v1/browser/handoff-resume.
-	hrOut, hrErr, err := runCLI([]string{"browser", "handoff-resume", "--tab-id", "btab_1", "--dry-run"}, nil)
-	if err != nil || !strings.Contains(hrOut, `"/v1/browser/handoff-resume"`) {
-		t.Fatalf("browser handoff-resume --dry-run = (%q, stderr=%q, err=%v)", hrOut, hrErr, err)
-	}
-
 	if hits != 0 {
 		t.Fatalf("expected ZERO HTTP calls across all bad inputs and --dry-run tests, got %d", hits)
 	}

@@ -175,13 +175,10 @@ describe('WindowManager', () => {
     expect(mock.childViews.size).toBe(0);
 
     // Switch isolated profile recreates WebContentsView under new partition and preserves URL
-    const firstLease = manager.getLease('btab_main01');
-    firstLease?.acquire('cdp-test');
     const switched = await manager.switchProfile('btab_main01', 'staging');
     expect(switched.profile_id).toBe('staging');
     expect(switched.partition_key).toBe('persist:ello-profile-staging');
     expect(switched.url).toBe('http://localhost:5173/');
-    expect(firstLease?.isAttached).toBe(false);
     expect(mock.createdPartitions).toEqual([
       'persist:ello-profile-default',
       'persist:ello-profile-staging',
@@ -1295,146 +1292,6 @@ describe('WindowManager', () => {
     }
   });
 
-  it('pauses agent-triggered will-download, emits download_id, supports allow/cancel resolution, and cleans up on tab close', async () => {
-    const mock = createMockElectronRuntime();
-    const manager = new WindowManager(mock.runtime);
-    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
-
-    await manager.createTab({
-      browserTabId: 'btab_dl_guard',
-      url: 'https://github.com/LunaY77/ello/releases',
-    });
-    manager.recordTabAgentAction('btab_dl_guard', {
-      action: 'click',
-      selector: 'a.download-csv',
-      botId: 'bot_coder',
-      botName: '@coder',
-    });
-
-    const tabWc = mock.createdViews[0]?.webContents;
-    expect(tabWc).toBeDefined();
-    if (!tabWc) return;
-
-    // 1. Agent download pauses item (does not immediately cancel), emits download_id, and resumes on allow
-    let paused = false;
-    let resumed = false;
-    let cancelled = false;
-    mock.triggerWillDownload(
-      'persist:ello-profile-default',
-      {
-        getFilename: () => 'report-2026.csv',
-        getTotalBytes: () => 1_468_006,
-        getURL: () =>
-          'https://github.com/LunaY77/ello/releases/report-2026.csv',
-        pause: () => {
-          paused = true;
-        },
-        resume: () => {
-          resumed = true;
-        },
-        cancel: () => {
-          cancelled = true;
-        },
-      },
-      tabWc,
-    );
-
-    expect(paused).toBe(true);
-    expect(cancelled).toBe(false);
-    const mainWc = mock.getMainWebContents();
-    const handoffMsg = mainWc?.sentMessages.find(
-      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired,
-    );
-    const payload = handoffMsg?.args[0] as
-      { download_id?: string; [k: string]: unknown } | undefined;
-    expect(payload).toMatchObject({
-      browser_tab_id: 'btab_dl_guard',
-      category: 'download',
-      reason_label: '触发文件下载',
-      trigger_action: 'download',
-      initiated_by_bot_id: 'bot_coder',
-      initiated_by_bot_name: 'coder',
-      domain: 'github.com',
-      filename: 'report-2026.csv',
-      size_bytes: 1_468_006,
-    });
-    expect(typeof payload?.download_id).toBe('string');
-    const firstDownloadId = payload?.download_id ?? '';
-    expect(firstDownloadId.startsWith('dl_')).toBe(true);
-
-    // Cross-tab resolution is rejected
-    expect(
-      manager.resolveBrowserDownload('btab_other', firstDownloadId, 'allow'),
-    ).toMatchObject({ ok: false, reason: 'not_found' });
-    expect(resumed).toBe(false);
-
-    // Legitimate allow resumes item and consumes single-use entry
-    expect(
-      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
-    ).toEqual({
-      ok: true,
-      download_id: firstDownloadId,
-      decision: 'allow',
-      reason: 'resolved',
-    });
-    expect(resumed).toBe(true);
-    expect(cancelled).toBe(false);
-    expect(
-      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
-    ).toMatchObject({ ok: false, reason: 'not_found' });
-
-    // 2. Second download in English locale emits localized English reason_label and cancels via resolveBrowserDownload('cancel')
-    manager.setLocale('en');
-    let secondCancelled = false;
-    mock.triggerWillDownload(
-      'persist:ello-profile-default',
-      {
-        getFilename: () => 'malware.bin',
-        getTotalBytes: () => 4096,
-        getURL: () => 'https://github.com/LunaY77/ello/releases/malware.bin',
-        pause: () => undefined,
-        resume: () => undefined,
-        cancel: () => {
-          secondCancelled = true;
-        },
-      },
-      tabWc,
-    );
-    const secondPayload = mainWc?.sentMessages
-      .filter((m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired)
-      .at(-1)?.args[0] as
-      { download_id?: string; reason_label?: string } | undefined;
-    expect(secondPayload?.reason_label).toBe('File download triggered');
-    expect(
-      manager.resolveBrowserDownload(
-        'btab_dl_guard',
-        secondPayload?.download_id ?? '',
-        'cancel',
-      ),
-    ).toMatchObject({ ok: true, decision: 'cancel', reason: 'resolved' });
-    expect(secondCancelled).toBe(true);
-
-    // 3. Pending download is automatically cancelled when its browser tab closes
-    let orphanCancelled = false;
-    mock.triggerWillDownload(
-      'persist:ello-profile-default',
-      {
-        getFilename: () => 'orphan.zip',
-        getTotalBytes: () => 1024,
-        getURL: () => 'https://github.com/LunaY77/ello/releases/orphan.zip',
-        pause: () => undefined,
-        resume: () => undefined,
-        cancel: () => {
-          orphanCancelled = true;
-        },
-      },
-      tabWc,
-    );
-    expect(orphanCancelled).toBe(false);
-    manager.destroyTab('btab_dl_guard');
-    expect(orphanCancelled).toBe(true);
-  });
-
   it('awaits in-flight initial load and double requestAnimationFrame before capturePage, and retries once on an unpainted solid dark frame', async () => {
     vi.useFakeTimers();
     const mock = createMockElectronRuntime();
@@ -1530,66 +1387,18 @@ describe('WindowManager', () => {
     );
   });
 
-  it('sets and clears CDP device metrics override when capturing an unattached 0x0 WebContentsView, and cleans up load listeners on tab destroy', async () => {
+  it('cleans up pending load listeners when a tab is destroyed during screenshot wait', async () => {
     vi.useFakeTimers();
     const mock = createMockElectronRuntime();
     const manager = new WindowManager(mock.runtime);
     await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
 
-    // 1. Unattached tab (bounds 0x0, visible=false): capturePage returns empty 0x0 -> CDP fallback sets 1280x800 metrics and clears in finally
-    await manager.createTab({
-      browserTabId: 'btab_unattached_cdp',
-      url: 'http://127.0.0.1:8899/canvas.html',
-    });
-    const unattachedWc = mock.createdViews[0]?.webContents;
-    expect(unattachedWc).toBeDefined();
-    if (!unattachedWc) return;
-
-    const cdpPng = makeTestPng(1280, 800, (x, y) => [
-      (x * 7) & 0xff,
-      (y * 3) & 0xff,
-      180,
-    ]);
-    unattachedWc.capturePage = () =>
-      Promise.resolve({
-        toPNG: () => Buffer.alloc(0),
-        getSize: () => ({ width: 0, height: 0 }),
-      });
-    unattachedWc.mockDebugger.setCommandResponder((method) => {
-      if (method === 'Page.captureScreenshot') {
-        return { data: cdpPng.toString('base64') };
-      }
-      return {};
-    });
-
-    const shot = await manager.captureTabScreenshotResult(
-      'btab_unattached_cdp',
-    );
-    expect(shot.width).toBe(1280);
-    expect(shot.height).toBe(800);
-    expect(shot.dataUrl).toBe(
-      `data:image/png;base64,${cdpPng.toString('base64')}`,
-    );
-    expect(unattachedWc.mockDebugger.commands.map((c) => c.method)).toEqual([
-      'Emulation.setDeviceMetricsOverride',
-      'Page.captureScreenshot',
-      'Emulation.clearDeviceMetricsOverride',
-    ]);
-    expect(unattachedWc.mockDebugger.commands[0]?.params).toEqual({
-      width: 1280,
-      height: 800,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    expect(manager.getLease('btab_unattached_cdp')?.refCount).toBe(0);
-
-    // 2. Destroying a tab while screenshot is waiting for load cleans up all listeners without leaking
     await manager.createTab({
       browserTabId: 'btab_destroy_while_loading',
       url: 'http://127.0.0.1:8899/slow.html',
       bounds: { x: 0, y: 0, width: 640, height: 480, visible: true },
     });
-    const slowWc = mock.createdViews[1]?.webContents;
+    const slowWc = mock.createdViews[0]?.webContents;
     expect(slowWc).toBeDefined();
     if (!slowWc) return;
 

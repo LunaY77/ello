@@ -34,7 +34,6 @@ function makeBot(overrides: Partial<Bot> & { readonly id: string }): Bot {
     archived_at: null,
     avatar_ref: null,
     color: 'indigo',
-    computer_target: 'local',
     created_at: minutesAgo(120),
     default_effort: 'medium',
     default_fast: false,
@@ -114,7 +113,6 @@ function makeSession(
     },
     created_at: minutesAgo(60),
     effective_config: {
-      computer_target: 'local',
       effort: 'medium',
       fallback_model: null,
       fast: false,

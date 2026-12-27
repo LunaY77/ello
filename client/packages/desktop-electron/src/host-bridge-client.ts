@@ -1,11 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import type { CdpWsProxy } from './cdp-proxy.js';
-import { DESKTOP_IPC_CHANNELS, type DesktopLogLevel } from './desktop-ipc.js';
-import {
-  executeHostBridgeBrowserAction,
-  executeHostBridgeBrowserSnapshot,
-} from './host-bridge-browser-exec.js';
+import type { DesktopLogLevel } from './desktop-ipc.js';
 import type { WindowManager } from './window-manager.js';
 
 export const JSONRPC_PARSE_ERROR = -32700;
@@ -14,9 +9,9 @@ export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 
-/** Host Bridge 支持的能力标识集合（默认通告 `["webview_browser"]`）。 */
+/** Host Bridge 支持的能力标识集合（桌面节点默认通告 `["design_mode"]`）。 */
 export type HostCapability =
-  'webview_browser' | 'design_mode' | 'macos_computer_use';
+  'design_mode' | 'linux_shell' | 'docker_ops' | 'local_git' | 'local_fs';
 
 /** 兼容 Node 24 原生 `WebSocket` 与测试替身的最小传输接口。 */
 export interface WebSocketLike {
@@ -47,8 +42,6 @@ export interface HostBridgeClientOptions {
    * 票据永不写入日志；返回 `null` 或抛错时按退避周期重试。
    */
   ticketProvider?: () => Promise<string | null>;
-  /** 当服务端下发 `browser.snapshot` / `browser.action` 的标签尚未在本地物化时，按需回查持久化 URL。 */
-  lookupTabUrl?: (browserTabId: string) => Promise<string | null>;
   hostId?: string;
   displayName?: string;
   shellVersion?: string;
@@ -57,8 +50,7 @@ export interface HostBridgeClientOptions {
   reconnectBaseDelayMs?: number;
   maxReconnectDelayMs?: number;
   autoReconnect?: boolean;
-  windowManager: WindowManager;
-  cdpProxy: CdpWsProxy;
+  windowManager: Pick<WindowManager, 'listTabIds'>;
   webSocketFactory?: WebSocketFactory;
   onLog?: (
     level: DesktopLogLevel,
@@ -72,15 +64,6 @@ interface PendingRpc {
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
-
-const VALID_HANDOFF_REASONS = new Set([
-  'passkey',
-  'captcha',
-  'login',
-  'payment',
-  'permission',
-  'other',
-]);
 
 function defaultWebSocketFactory(url: string): WebSocketLike {
   const GlobalWebSocket = globalThis.WebSocket as unknown as
@@ -101,26 +84,6 @@ function decodeWsEventText(data: unknown): string {
   return '';
 }
 
-/** 校验并提取统一的 `browser_tab_id`，严禁接受已废弃的 `browser_page_id`（A2 裁决）。 */
-export function extractRequiredBrowserTabId(
-  params: Record<string, unknown>,
-): string {
-  if ('browser_page_id' in params) {
-    throw new JsonRpcMethodError(
-      JSONRPC_INVALID_PARAMS,
-      'Use "browser_tab_id" instead of forbidden "browser_page_id" (decision A2)',
-    );
-  }
-  const tabId = params.browser_tab_id;
-  if (typeof tabId !== 'string' || !tabId.trim()) {
-    throw new JsonRpcMethodError(
-      JSONRPC_INVALID_PARAMS,
-      'Parameter "browser_tab_id" must be a non-empty string',
-    );
-  }
-  return tabId.trim();
-}
-
 /** 结构化 JSON-RPC 2.0 业务错误。 */
 export class JsonRpcMethodError extends Error {
   readonly code: number;
@@ -133,7 +96,7 @@ export class JsonRpcMethodError extends Error {
 
 /**
  * 连接到 Ello 控制面 `WS /v1/hosts/bridge` 的双向 JSON-RPC 2.0 桌面宿主桥接客户端。
- * 上行通告 `capabilities: ["webview_browser"]` 与周期心跳，下行响应 `browser.*` RPC。
+ * 上行通告宿主节点能力集与周期心跳，退出时发送 `host.unregister` 即时注销在线状态。
  */
 export class HostBridgeClient {
   readonly hostId: string;
@@ -141,17 +104,13 @@ export class HostBridgeClient {
   private readonly bridgeUrl: string;
   private readonly ticket?: string;
   private readonly ticketProvider?: () => Promise<string | null>;
-  private readonly lookupTabUrl?: (
-    browserTabId: string,
-  ) => Promise<string | null>;
   private readonly displayName?: string;
   private readonly shellVersion: string;
   private readonly heartbeatIntervalMs: number;
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectDelayMs: number;
   private readonly autoReconnect: boolean;
-  private readonly windowManager: WindowManager;
-  private readonly cdpProxy: CdpWsProxy;
+  private readonly windowManager: Pick<WindowManager, 'listTabIds'>;
   private readonly wsFactory: WebSocketFactory;
   private readonly onLog?: (
     level: DesktopLogLevel,
@@ -174,18 +133,16 @@ export class HostBridgeClient {
     this.bridgeUrl = options.bridgeUrl;
     this.ticket = options.ticket;
     this.ticketProvider = options.ticketProvider;
-    this.lookupTabUrl = options.lookupTabUrl;
     this.hostId =
       options.hostId?.trim() || `host_${randomBytes(6).toString('hex')}`;
     this.displayName = options.displayName?.trim() || undefined;
     this.shellVersion = options.shellVersion ?? '0.1.0';
-    this.capabilities = options.capabilities ?? ['webview_browser'];
+    this.capabilities = options.capabilities ?? ['design_mode'];
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 1_000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 15_000;
     this.autoReconnect = options.autoReconnect ?? true;
     this.windowManager = options.windowManager;
-    this.cdpProxy = options.cdpProxy;
     this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory;
     this.onLog = options.onLog;
   }
@@ -264,7 +221,7 @@ export class HostBridgeClient {
       if (this.ws !== socket || this.disposed) return;
       const text = decodeWsEventText(event.data);
       if (text) {
-        void this.handleIncomingText(text);
+        this.handleIncomingText(text);
       }
     });
 
@@ -278,7 +235,7 @@ export class HostBridgeClient {
     });
   }
 
-  /** 主动断开连接并禁止继续重连，先尝试发送 `host.unregister` 让服务端立即回退无头模式。 */
+  /** 主动断开连接并禁止继续重连，先发送 `host.unregister` 即时注销桌面宿主会话。 */
   dispose(): void {
     if (this.disposed) return;
     if (this.connected && this.ws) {
@@ -398,7 +355,6 @@ export class HostBridgeClient {
         hostId: this.hostId,
         error: err instanceof Error ? err.message : String(err),
       });
-      // 注册失败由下一次心跳或重连恢复。
     }
   }
 
@@ -465,7 +421,7 @@ export class HostBridgeClient {
     }
   }
 
-  private async handleIncomingText(rawText: string): Promise<void> {
+  private handleIncomingText(rawText: string): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
@@ -497,7 +453,6 @@ export class HostBridgeClient {
     const hasMethod = typeof msg.method === 'string';
     const hasId = typeof msg.id === 'string' || typeof msg.id === 'number';
 
-    // 回执帧：匹配本端发起的 RPC。
     if (!hasMethod && hasId) {
       const key = String(msg.id);
       const pending = this.pending.get(key);
@@ -530,266 +485,12 @@ export class HostBridgeClient {
       return;
     }
 
-    const method = msg.method as string;
-    const rawParams = msg.params;
-    const params: Record<string, unknown> =
-      rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)
-        ? (rawParams as Record<string, unknown>)
-        : {};
-
-    try {
-      const result = await this.dispatchMethod(method, params);
-      if (hasId) {
-        this.sendSuccessResponse(msg.id as string | number, result);
-      }
-    } catch (err) {
-      if (hasId) {
-        if (err instanceof JsonRpcMethodError) {
-          this.sendErrorResponse(
-            msg.id as string | number,
-            err.code,
-            err.message,
-          );
-        } else {
-          this.sendErrorResponse(
-            msg.id as string | number,
-            JSONRPC_INTERNAL_ERROR,
-            err instanceof Error ? err.message : String(err),
-          );
-        }
-      }
-    }
-  }
-
-  private async dispatchMethod(
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<unknown> {
-    if ('browser_page_id' in params) {
-      throw new JsonRpcMethodError(
-        JSONRPC_INVALID_PARAMS,
-        'Use "browser_tab_id" instead of forbidden "browser_page_id" (decision A2)',
+    if (hasId) {
+      this.sendErrorResponse(
+        msg.id as string | number,
+        JSONRPC_METHOD_NOT_FOUND,
+        `Unknown RPC method: "${msg.method as string}"`,
       );
-    }
-
-    switch (method) {
-      case 'browser.snapshot': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        return await executeHostBridgeBrowserSnapshot(
-          {
-            windowManager: this.windowManager,
-            lookupTabUrl: this.lookupTabUrl,
-          },
-          params,
-          browserTabId,
-        );
-      }
-
-      case 'browser.action': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        return await executeHostBridgeBrowserAction(
-          {
-            windowManager: this.windowManager,
-            lookupTabUrl: this.lookupTabUrl,
-          },
-          params,
-          browserTabId,
-        );
-      }
-
-      case 'browser.tabs.list':
-        return { tabs: this.windowManager.listTabs() };
-
-      case 'browser.tabs.create': {
-        const browserTabId =
-          typeof params.browser_tab_id === 'string'
-            ? params.browser_tab_id
-            : undefined;
-        const profileId =
-          typeof params.profile_id === 'string' ? params.profile_id : undefined;
-        const url = typeof params.url === 'string' ? params.url : undefined;
-        const tab = await this.windowManager.createTab({
-          browserTabId,
-          profileId,
-          url,
-        });
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventTabUpdated,
-          tab,
-        );
-        return tab;
-      }
-
-      case 'browser.tabs.navigate': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        if (typeof params.url !== 'string' || !params.url.trim()) {
-          throw new JsonRpcMethodError(
-            JSONRPC_INVALID_PARAMS,
-            'Parameter "url" must be a non-empty string',
-          );
-        }
-        const tab = await this.windowManager.navigate(browserTabId, params.url);
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventTabUpdated,
-          tab,
-        );
-        return tab;
-      }
-
-      case 'browser.tabs.close': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        this.cdpProxy.disconnectTab(browserTabId);
-        const closed = this.windowManager.destroyTab(browserTabId);
-        return { browser_tab_id: browserTabId, closed };
-      }
-
-      case 'browser.tabs.cdp_endpoint': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        if (!this.windowManager.getLease(browserTabId)) {
-          throw new JsonRpcMethodError(
-            JSONRPC_INVALID_PARAMS,
-            `Unknown browser_tab_id: "${browserTabId}"`,
-          );
-        }
-        return {
-          browser_tab_id: browserTabId,
-          cdp_ws_url: this.cdpProxy.getCdpUrl(browserTabId),
-        };
-      }
-
-      case 'browser.tabs.set_profile': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        if (
-          typeof params.profile_id !== 'string' ||
-          !params.profile_id.trim()
-        ) {
-          throw new JsonRpcMethodError(
-            JSONRPC_INVALID_PARAMS,
-            'Parameter "profile_id" must be a non-empty string',
-          );
-        }
-        const tab = await this.windowManager.switchProfile(
-          browserTabId,
-          params.profile_id,
-        );
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventTabUpdated,
-          tab,
-        );
-        return tab;
-      }
-
-      case 'browser.tabs.toggle_devtools': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        const open = typeof params.open === 'boolean' ? params.open : undefined;
-        const tab = this.windowManager.toggleDevTools(browserTabId, open);
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventTabUpdated,
-          tab,
-        );
-        return tab;
-      }
-
-      case 'browser.agent_cursor': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        const x = typeof params.x === 'number' ? params.x : 0;
-        const y = typeof params.y === 'number' ? params.y : 0;
-        const action =
-          typeof params.action === 'string' && params.action.trim()
-            ? params.action.trim()
-            : 'move';
-        const label = typeof params.label === 'string' ? params.label : null;
-        const payload = {
-          browser_tab_id: browserTabId,
-          x,
-          y,
-          action,
-          label,
-        };
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventAgentCursor,
-          payload,
-        );
-        return { ok: true, browser_tab_id: browserTabId };
-      }
-
-      case 'browser.handoff_required': {
-        const browserTabId = extractRequiredBrowserTabId(params);
-        const reason =
-          typeof params.reason === 'string' &&
-          VALID_HANDOFF_REASONS.has(params.reason)
-            ? params.reason
-            : 'other';
-        const origin =
-          typeof params.origin === 'string' && params.origin.trim()
-            ? params.origin.trim()
-            : 'unknown';
-        const readStr = (key: string): string | undefined => {
-          const val = params[key];
-          return typeof val === 'string' && val.trim() ? val.trim() : undefined;
-        };
-        const category = readStr('category');
-        const reasonLabel = readStr('reason_label');
-        const triggerAction = readStr('trigger_action');
-        const triggerSelector = readStr('trigger_selector');
-        const initiatedByBotId = readStr('initiated_by_bot_id');
-        const rawBotName = readStr('initiated_by_bot_name');
-        const initiatedByBotName = rawBotName
-          ? rawBotName.replace(/^@+/, '')
-          : undefined;
-        const domain = readStr('domain');
-        const filename = readStr('filename');
-        const sizeBytes =
-          typeof params.size_bytes === 'number' &&
-          Number.isFinite(params.size_bytes) &&
-          params.size_bytes >= 0
-            ? params.size_bytes
-            : undefined;
-        const payload = {
-          browser_tab_id: browserTabId,
-          reason,
-          origin,
-          inbox_item_id:
-            typeof params.inbox_item_id === 'string'
-              ? params.inbox_item_id
-              : null,
-          message: typeof params.message === 'string' ? params.message : null,
-          ...(category ? { category } : {}),
-          ...(reasonLabel ? { reason_label: reasonLabel } : {}),
-          ...(triggerAction ? { trigger_action: triggerAction } : {}),
-          ...(triggerSelector ? { trigger_selector: triggerSelector } : {}),
-          ...(initiatedByBotId
-            ? { initiated_by_bot_id: initiatedByBotId }
-            : {}),
-          ...(initiatedByBotName
-            ? { initiated_by_bot_name: initiatedByBotName }
-            : {}),
-          ...(domain ? { domain } : {}),
-          ...(filename ? { filename } : {}),
-          ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
-        };
-        this.windowManager.sendToRenderer(
-          DESKTOP_IPC_CHANNELS.eventHandoffRequired,
-          payload,
-        );
-        return { ok: true, browser_tab_id: browserTabId };
-      }
-
-      default:
-        throw new JsonRpcMethodError(
-          JSONRPC_METHOD_NOT_FOUND,
-          `Unknown RPC method: "${method}"`,
-        );
-    }
-  }
-
-  private sendSuccessResponse(id: string | number, result: unknown): void {
-    const socket = this.ws;
-    if (!socket || !this.connected) return;
-    try {
-      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
-    } catch {
-      // socket may close concurrently while async RPC completes
     }
   }
 
@@ -802,10 +503,14 @@ export class HostBridgeClient {
     if (!socket || !this.connected) return;
     try {
       socket.send(
-        JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          error: { code, message },
+        }),
       );
     } catch {
-      // socket may close concurrently while async RPC rejects
+      // socket may close concurrently while responding
     }
   }
 }

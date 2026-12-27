@@ -407,7 +407,6 @@ message WorkbenchLeaseView {
   optional string item_id = 5;
   string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
   repeated string terminal_ids = 7 [(api.go_tag) = 'json:"terminal_ids"'];
-  repeated string browser_tab_ids = 8 [(api.go_tag) = 'json:"browser_tab_ids"'];
 }
 
 // WorkbenchTerminalSummaryView summarizes one managed service terminal under a workbench lease.
@@ -568,11 +567,11 @@ message WorkbenchBrowserOpenRequest {
   string worktree_id = 11 [(api.body) = "worktree_id"];
 }
 
-// WorkbenchBrowserOpenResponse reports the opened preview tab and UI acknowledgement status.
+// WorkbenchBrowserOpenResponse reports the opened preview URL and UI acknowledgement status.
 message WorkbenchBrowserOpenResponse {
   bool ok = 1 [(api.go_tag) = 'json:"ok"'];
   string url = 2 [(api.go_tag) = 'json:"url"'];
-  optional string browser_tab_id = 3;
+  reserved 3;
   string ack_status = 4 [(api.go_tag) = 'json:"ack_status"'];
 }
 
@@ -628,7 +627,7 @@ message WorkbenchStageResponse {
   string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
   string lease_id = 3 [(api.go_tag) = 'json:"lease_id"'];
   string url = 4 [(api.go_tag) = 'json:"url"'];
-  optional string browser_tab_id = 5;
+  reserved 5;
   bool ready = 6 [(api.go_tag) = 'json:"ready"'];
   string ack_status = 7 [(api.go_tag) = 'json:"ack_status"'];
 }

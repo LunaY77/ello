@@ -1,11 +1,10 @@
-// Package inbox manages approval and intervention cards across all 9 canonical
-// kinds (cmd, choice, fail, memory_candidate, browser_handoff, browser_write,
-// computer_foreground, soul_edit, and bot_offer).
+// Package inbox manages approval and intervention cards across all 6 canonical
+// kinds (cmd, choice, fail, memory_candidate, soul_edit, and bot_offer).
 //
 // Security and concurrency invariants:
 //   - Every created card payload is strictly validated (rejecting unknown keys,
-//     case-variant key smuggling, explicit JSON null values, and forbidden
-//     browser_page_id) and canonicalized into a key-sorted JSON document whose
+//     case-variant key smuggling, and explicit JSON null values) and
+//     canonicalized into a key-sorted JSON document whose
 //     SHA-256 digest is persisted as args_hash.
 //   - Resolve verifies pending state, expiry, optimistic lock revision, stored
 //     args_hash integrity (detecting out-of-band DB payload tampering), and for

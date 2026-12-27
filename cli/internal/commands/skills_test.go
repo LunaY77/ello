@@ -41,7 +41,7 @@ func TestSkillsListAndGetOfflineRawMarkdownAndJSON(t *testing.T) {
 	if uErr := json.Unmarshal([]byte(listOut), &listResp); uErr != nil || !listResp.OK || len(listResp.Items) != 2 {
 		t.Fatalf("unexpected skills list payload: %+v err=%v raw=%s", listResp, uErr, listOut)
 	}
-	if listResp.Items[0].Name != "ello" || len(listResp.Items[0].References) != 7 || listResp.Items[1].Name != "ello-help" {
+	if listResp.Items[0].Name != "ello" || len(listResp.Items[0].References) != 6 || listResp.Items[1].Name != "ello-help" {
 		t.Fatalf("unexpected built-in topics/references: %+v", listResp.Items)
 	}
 
@@ -80,11 +80,11 @@ func TestSkillsListAndGetOfflineRawMarkdownAndJSON(t *testing.T) {
 	}
 
 	// 4. `--reference` accepts both bare name and canonical path.
-	ref1, err1, err := runCLI([]string{"skills", "get", "ello", "--reference", "browser"}, nil)
-	if err != nil || err1 != "" || !strings.Contains(ref1, "ello browser snapshot") {
-		t.Fatalf("skills get --reference browser failed: err=%v stderr=%q out=%s", err, err1, ref1)
+	ref1, err1, err := runCLI([]string{"skills", "get", "ello", "--reference", "mail-and-delegate"}, nil)
+	if err != nil || err1 != "" || !strings.Contains(ref1, "ello mail send") {
+		t.Fatalf("skills get --reference mail-and-delegate failed: err=%v stderr=%q out=%s", err, err1, ref1)
 	}
-	ref2, err2, err := runCLI([]string{"skills", "get", "ello", "--reference", "references/browser.md"}, nil)
+	ref2, err2, err := runCLI([]string{"skills", "get", "ello", "--reference", "references/mail-and-delegate.md"}, nil)
 	if err != nil || err2 != "" || ref1 != ref2 {
 		t.Fatalf("expected identical output for bare vs path reference: err=%v stderr=%q", err, err2)
 	}
@@ -95,13 +95,13 @@ func TestSkillsListAndGetOfflineRawMarkdownAndJSON(t *testing.T) {
 		t.Fatalf("skills get --references failed: err=%v stderr=%q out=%s", err, refsErr, refsOut)
 	}
 	fullOut, fullErr, err := runCLI([]string{"skills", "get", "ello", "--full"}, nil)
-	if err != nil || fullErr != "" || !strings.Contains(fullOut, "# Ello CLI Live Guide") || !strings.Contains(fullOut, "# Controlled Browser Automation Reference") {
+	if err != nil || fullErr != "" || !strings.Contains(fullOut, "# Ello CLI Live Guide") || !strings.Contains(fullOut, "# Cross-Bot Mail & Delegation Reference") {
 		t.Fatalf("skills get --full failed: err=%v stderr=%q", err, fullErr)
 	}
 
 	// 6. Mutual exclusion -> exit 2; unknown topic or reference -> exit 4.
 	for _, argv := range [][]string{
-		{"skills", "get", "ello", "--reference", "browser", "--full"},
+		{"skills", "get", "ello", "--reference", "mail-and-delegate", "--full"},
 		{"skills", "get", "ello", "--references", "--full"},
 		{"skills", "get", "ello", "--reference", "../escape"},
 		{"skills", "get", "ello", "--fields", "topic"},
@@ -159,10 +159,10 @@ func TestSkillsCapabilityGateProbeTimeoutAndEnvOverrides(t *testing.T) {
 		t.Fatalf("expected exactly 1 healthz probe, got %d", hits.Load())
 	}
 
-	// 2. Document without desktop-ui marker (browser) triggers ZERO HTTP probes.
+	// 2. Document without desktop-ui marker (mail-and-delegate) triggers ZERO HTTP probes.
 	hits.Store(0)
-	if _, errB, bErr := runCLI([]string{"skills", "get", "ello", "--reference", "browser"}, nil); bErr != nil || errB != "" {
-		t.Fatalf("skills get browser failed: err=%v stderr=%q", bErr, errB)
+	if _, errB, bErr := runCLI([]string{"skills", "get", "ello", "--reference", "mail-and-delegate"}, nil); bErr != nil || errB != "" {
+		t.Fatalf("skills get mail-and-delegate failed: err=%v stderr=%q", bErr, errB)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 probes for document without desktop-ui marker, got %d", hits.Load())
@@ -346,8 +346,8 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 		{"skills", "install", "--dir", targetDir, "--skill", "a/b"},
 		{"skills", "get", "ello\n"},
 		{"skills", "get", "ello\t"},
-		{"skills", "get", "ello", "--reference", "browser\n"},
-		{"skills", "get", "ello", "--reference", "browser\t"},
+		{"skills", "get", "ello", "--reference", "terminal-and-open\n"},
+		{"skills", "get", "ello", "--reference", "terminal-and-open\t"},
 	} {
 		_, badErrOut, runErr := runCLI(argv, nil)
 		var exitErr *ExitError
@@ -469,11 +469,11 @@ func TestSkillsCommandTreeAndReferenceCrossIntegrity(t *testing.T) {
 			t.Fatalf("skills-src/guides/ello.md references %q which is missing or empty in skillsdata", refName)
 		}
 	}
-	// Also verify every row in Section 6 Reference Manuals table exists in skillsdata.
+	// Also verify every row in Section 7 Reference Manuals table exists in skillsdata.
 	tableRefRe := regexp.MustCompile("(?m)^\\|\\s*`([a-z0-9-]+)`\\s*\\|")
 	tableMatches := tableRefRe.FindAllStringSubmatch(guideText, -1)
-	if len(tableMatches) != 7 {
-		t.Fatalf("expected 7 reference rows in guides/ello.md router table, found %d", len(tableMatches))
+	if len(tableMatches) != 6 {
+		t.Fatalf("expected 6 reference rows in guides/ello.md router table, found %d", len(tableMatches))
 	}
 	for _, m := range tableMatches {
 		ref, found := elloTopic.ReferenceByName(m[1])

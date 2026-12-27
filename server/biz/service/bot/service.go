@@ -39,9 +39,6 @@ var (
 	validBotPermModes = map[string]struct{}{
 		"inherit": {}, "ask": {}, "accept_edits": {}, "smart_auto": {}, "full_access": {},
 	}
-	validComputerTargets = map[string]struct{}{
-		"local": {}, "cloud": {},
-	}
 	validWhoCanAskModes = map[string]struct{}{
 		"owner_only": {}, "whitelist": {}, "any_connector_peer": {},
 	}
@@ -800,32 +797,27 @@ func reconcileBotProjectsInTx(ctx context.Context, tx *query.Query, botID string
 // ---- Hydration & Internal Persistence Helpers ----
 
 type normalizedBotDefaults struct {
-	role           string
-	icon           string
-	color          string
-	harnessID      string
-	effort         string
-	permMode       string
-	computerTarget string
-	whoCanAsk      string
+	role      string
+	icon      string
+	color     string
+	harnessID string
+	effort    string
+	permMode  string
+	whoCanAsk string
 }
 
 func normalizeCreateDefaults(in CreateBotInput) (normalizedBotDefaults, error) {
 	d := normalizedBotDefaults{
-		role:           in.Role,
-		icon:           defaultIfEmpty(in.Icon, "code"),
-		color:          defaultIfEmpty(in.Color, "indigo"),
-		harnessID:      defaultIfEmpty(in.DefaultHarnessID, "native"),
-		effort:         defaultIfEmpty(in.DefaultEffort, "medium"),
-		permMode:       defaultIfEmpty(in.DefaultPermissionMode, "inherit"),
-		computerTarget: defaultIfEmpty(in.ComputerTarget, "local"),
-		whoCanAsk:      defaultIfEmpty(in.WhoCanAsk, "owner_only"),
+		role:      in.Role,
+		icon:      defaultIfEmpty(in.Icon, "code"),
+		color:     defaultIfEmpty(in.Color, "indigo"),
+		harnessID: defaultIfEmpty(in.DefaultHarnessID, "native"),
+		effort:    defaultIfEmpty(in.DefaultEffort, "medium"),
+		permMode:  defaultIfEmpty(in.DefaultPermissionMode, "inherit"),
+		whoCanAsk: defaultIfEmpty(in.WhoCanAsk, "owner_only"),
 	}
 	if _, ok := validBotPermModes[d.permMode]; !ok {
 		return d, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_permission_mode %q.", d.permMode))
-	}
-	if _, ok := validComputerTargets[d.computerTarget]; !ok {
-		return d, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_target %q.", d.computerTarget))
 	}
 	if _, ok := validWhoCanAskModes[d.whoCanAsk]; !ok {
 		return d, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid who_can_ask %q.", d.whoCanAsk))
@@ -877,7 +869,7 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 		DefaultEffort:         d.effort,
 		DefaultFast:           dalfield.BoolToInt64(in.DefaultFast),
 		DefaultPermissionMode: d.permMode,
-		ComputerTarget:        d.computerTarget,
+		ComputerTarget:        "local",
 		WhoCanAsk:             d.whoCanAsk,
 		AllowedSkillsJSON:     marshalJSONOrDefault(skills, "[]"),
 		MemTidyConfigJSON:     marshalOptionalJSON(in.MemTidyConfig, "{}"),
@@ -1031,12 +1023,6 @@ func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
 		}
 		plan.defaultPermissionMode = in.DefaultPermissionMode
 	}
-	if in.ComputerTarget != nil {
-		if _, ok := validComputerTargets[*in.ComputerTarget]; !ok {
-			return botUpdatePlan{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_target %q.", *in.ComputerTarget))
-		}
-		plan.computerTarget = in.ComputerTarget
-	}
 	if in.WhoCanAsk != nil {
 		if _, ok := validWhoCanAskModes[*in.WhoCanAsk]; !ok {
 			return botUpdatePlan{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid who_can_ask %q.", *in.WhoCanAsk))
@@ -1085,7 +1071,6 @@ func buildBotUpdateAssigns(tx *query.Query, p botUpdatePlan, nextRev int64, now 
 	appendStr(b.DefaultHarnessID, p.defaultHarnessID)
 	appendStr(b.DefaultEffort, p.defaultEffort)
 	appendStr(b.DefaultPermissionMode, p.defaultPermissionMode)
-	appendStr(b.ComputerTarget, p.computerTarget)
 	appendStr(b.WhoCanAsk, p.whoCanAsk)
 	if p.setAvatarRef {
 		assigns = append(assigns, dalfield.NullableString(b.AvatarRef, p.avatarRef))
@@ -1330,7 +1315,6 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 		DefaultEffort:         row.DefaultEffort,
 		DefaultFast:           row.DefaultFast != 0,
 		DefaultPermissionMode: row.DefaultPermissionMode,
-		ComputerTarget:        row.ComputerTarget,
 		WhoCanAsk:             row.WhoCanAsk,
 		AllowedSkills:         parseJSONStringSlice(row.AllowedSkillsJSON),
 		MemTidyConfig:         parseJSONStructWithDefaults(row.MemTidyConfigJSON, DefaultMemoryTidyConfig()),

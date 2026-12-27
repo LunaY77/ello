@@ -24,7 +24,7 @@ import (
 // against real compiled ello-server and ello binaries in an isolated temporary
 // ELLO_HOME bound to 127.0.0.1:0:
 //  1. 100% offline: `ello skills list`, `ello skills get ello` (raw Markdown,
-//     desktop-ui hidden), `--references`, `--reference browser`, `ello-help`,
+//     desktop-ui hidden), `--references`, `--reference mail-and-delegate`, `ello-help`,
 //     and unknown reference (exit 4).
 //  2. Live online probe: `/healthz`, `/v1/health`, and `/v1/auth/whoami` expose
 //     `desktop_online`; simulating a `?client=gui` SSE subscriber toggles
@@ -176,13 +176,13 @@ func TestL1CLISkillsBundledAndCapabilityGate(t *testing.T) {
 	}
 
 	refsOut, refsErr, code := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--references")
-	if code != 0 || refsErr != "" || !strings.Contains(refsOut, "browser") || !strings.Contains(refsOut, "automations-and-events") {
+	if code != 0 || refsErr != "" || !strings.Contains(refsOut, "mail-and-delegate") || !strings.Contains(refsOut, "automations-and-events") {
 		t.Fatalf("offline ello skills get ello --references = (exit=%d out=%s err=%s)", code, refsOut, refsErr)
 	}
 
-	browserRef, browserRefErr, code := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--reference", "browser")
-	if code != 0 || browserRefErr != "" || !strings.Contains(browserRef, "ello browser snapshot") {
-		t.Fatalf("offline ello skills get --reference browser = (exit=%d out=%s err=%s)", code, browserRef, browserRefErr)
+	mailRef, mailRefErr, code := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--reference", "mail-and-delegate")
+	if code != 0 || mailRefErr != "" || !strings.Contains(mailRef, "ello mail send") {
+		t.Fatalf("offline ello skills get --reference mail-and-delegate = (exit=%d out=%s err=%s)", code, mailRef, mailRefErr)
 	}
 
 	helpGuide, helpGuideErr, code := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello-help")

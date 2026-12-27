@@ -130,7 +130,7 @@ func TestRegistry_HostHijackAndBindingAndHostIDSwitch(t *testing.T) {
 	localAdmin := newFakePeerConn("conn-local", "", "local_admin", "")
 	info, _, err := reg.Register(protocol.RegisterParams{
 		HostID:       "host-main",
-		Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser, protocol.CapabilityLinuxShell},
+		Capabilities: []protocol.Capability{protocol.CapabilityDesignMode, protocol.CapabilityLinuxShell},
 	}, localAdmin)
 	if err != nil {
 		t.Fatalf("local_admin register: %v", err)
@@ -178,7 +178,7 @@ func TestRegistry_HostHijackAndBindingAndHostIDSwitch(t *testing.T) {
 	// 5. Same connection switching host_id emits deleted event for prev_host_id.
 	if _, _, err := reg.Register(protocol.RegisterParams{
 		HostID:       "host-renamed",
-		Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser},
+		Capabilities: []protocol.Capability{protocol.CapabilityDesignMode},
 	}, localAdmin); err != nil {
 		t.Fatalf("same-conn host_id switch: %v", err)
 	}
@@ -492,15 +492,15 @@ func TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically(t *testing.T)
 	}
 }
 
-func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
+func TestRouter_StrictOnHostAndCapabilityMatching(t *testing.T) {
 	t.Parallel()
 
 	bridge := NewBridge(protocol.DefaultConfig())
 	router := NewRouter(bridge)
 
-	// Computer use offline -> honest 503 DESKTOP_HOST_UNAVAILABLE.
-	if _, err := router.ResolveComputerRoute(""); !errors.Is(err, errno.HostUnavailable) {
-		t.Fatalf("expected DesktopHostUnavailable for offline computer_use, got %v", err)
+	// Missing capability offline -> honest 503 HOST_UNAVAILABLE.
+	if _, err := router.ResolveExecRoute(protocol.CapabilityDesignMode, ""); !errors.Is(err, errno.HostUnavailable) {
+		t.Fatalf("expected HostUnavailable for offline capability, got %v", err)
 	}
 
 	// Register node-a with linux_shell only.
@@ -517,21 +517,9 @@ func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
 		t.Fatalf("expected strict --on node-b miss to return 503, got %v", err)
 	}
 
-	// Browser route degrades to headless when no webview_browser host is online.
-	decision, res, err := router.DispatchBrowser(
-		context.Background(),
-		"browser.open",
-		nil,
-		func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
-			return json.RawMessage(`{"mode":"headless"}`), nil
-		},
-		"local",
-		false,
-		"",
-		time.Second,
-	)
-	if err != nil || decision.Target != protocol.BrowserTargetHeadless || string(res) != `{"mode":"headless"}` {
-		t.Fatalf("expected headless degrade, got decision=%+v res=%s err=%v", decision, string(res), err)
+	got, err := router.ResolveExecRoute(protocol.CapabilityLinuxShell, "node-a")
+	if err != nil || got.HostID != "node-a" {
+		t.Fatalf("expected explicit --on node-a match, got %+v err=%v", got, err)
 	}
 }
 
@@ -560,53 +548,6 @@ func TestBridge_RejectsCaseVariantTopLevelRPCFrame(t *testing.T) {
 	errReply := peer.readSentFrame(t)
 	if errReply.Error == nil || errReply.Error.Code != protocol.JSONRPCInvalidRequest {
 		t.Fatalf("expected JSONRPCInvalidRequest reply for malformed frame with id, got %+v", errReply)
-	}
-}
-
-func TestRouter_ResolveComputerRouteSupportsWindowsAndExplicitCapabilities(t *testing.T) {
-	t.Parallel()
-
-	bridge := NewBridge(protocol.DefaultConfig())
-	router := NewRouter(bridge)
-
-	// Windows desktop host registers windows_computer_use only.
-	winPeer := newFakePeerConn("conn-win", "dev_win", "ui_client", "")
-	if _, _, err := bridge.Registry().Register(protocol.RegisterParams{
-		HostID:       "desktop-win",
-		Capabilities: []protocol.Capability{protocol.CapabilityWindowsComputerUse},
-		OS:           "windows",
-	}, winPeer); err != nil {
-		t.Fatalf("register windows desktop: %v", err)
-	}
-
-	// Default ResolveComputerRoute("") must route to the online Windows desktop.
-	gotWin, err := router.ResolveComputerRoute("")
-	if err != nil || gotWin.HostID != "desktop-win" {
-		t.Fatalf("expected ResolveComputerRoute to select desktop-win, got %+v err=%v", gotWin, err)
-	}
-
-	// Explicit macOS capability request must not match a Windows-only host.
-	if _, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse); !errors.Is(err, errno.HostUnavailable) {
-		t.Fatalf("expected DesktopHostUnavailable when requesting macOS on Windows-only hub, got %v", err)
-	}
-
-	// Register a macOS desktop host and verify explicit targeting for both platforms.
-	macPeer := newFakePeerConn("conn-mac", "dev_mac", "ui_client", "")
-	if _, _, err := bridge.Registry().Register(protocol.RegisterParams{
-		HostID:       "desktop-mac",
-		Capabilities: []protocol.Capability{protocol.CapabilityMacOSComputerUse},
-		OS:           "darwin",
-	}, macPeer); err != nil {
-		t.Fatalf("register macOS desktop: %v", err)
-	}
-
-	gotMac, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse)
-	if err != nil || gotMac.HostID != "desktop-mac" {
-		t.Fatalf("expected macOS explicit route -> desktop-mac, got %+v err=%v", gotMac, err)
-	}
-	gotExplicitWin, err := router.ResolveComputerRoute("desktop-win", protocol.CapabilityWindowsComputerUse)
-	if err != nil || gotExplicitWin.HostID != "desktop-win" {
-		t.Fatalf("expected preferred Windows route -> desktop-win, got %+v err=%v", gotExplicitWin, err)
 	}
 }
 

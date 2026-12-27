@@ -230,7 +230,7 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 			sawItemPlanned, sawItemDone, sawMail, sawSwarm, sawWatchArmed, sawWatchCancelled, sawWatchOver, activities)
 	}
 
-	// 6. Workbench ManagedBrowserOpener wiring: BrowserOpen returns real btab_* and reuses same origin; Stage --no-open skips browser tab.
+	// 6. Workbench BrowserOpen wiring: lightweight preview open reuses same origin; Stage --no-open skips preview open.
 	wbCaller := workbench.CallerScope{RunID: "run_wb_wire", SessionID: leadSID, BotID: leadBot.ID}
 	open1, err := rt.Workbench.BrowserOpen(ctx, wbCaller, workbench.SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:18234/home",
@@ -240,7 +240,7 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 	if err != nil {
 		t.Fatalf("Workbench.BrowserOpen #1: %v", err)
 	}
-	if open1.BrowserTabID == nil || !strings.HasPrefix(*open1.BrowserTabID, "btab_") || open1.Reused {
+	if !open1.OK || open1.Reused {
 		t.Fatalf("unexpected BrowserOpen #1 result: %+v", open1)
 	}
 	open2, err := rt.Workbench.BrowserOpen(ctx, wbCaller, workbench.SpaceBrowserOpenRequest{
@@ -251,8 +251,8 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 	if err != nil {
 		t.Fatalf("Workbench.BrowserOpen #2: %v", err)
 	}
-	if open2.BrowserTabID == nil || *open2.BrowserTabID != *open1.BrowserTabID || !open2.Reused {
-		t.Fatalf("expected BrowserOpen #2 to reuse %q, got %+v", *open1.BrowserTabID, open2)
+	if !open2.OK || !open2.Reused {
+		t.Fatalf("expected BrowserOpen #2 to reuse origin, got %+v", open2)
 	}
 
 	stageCmd := "echo staged-ok"
@@ -268,8 +268,8 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 	if err != nil {
 		t.Fatalf("Workbench.Stage NoOpen: %v", err)
 	}
-	if !stageNoOpen.NoOpen || stageNoOpen.BrowserTabID != nil {
-		t.Fatalf("expected Stage NoOpen to omit browser_tab_id, got %+v", stageNoOpen)
+	if !stageNoOpen.NoOpen {
+		t.Fatalf("expected Stage NoOpen=true, got %+v", stageNoOpen)
 	}
 
 	// 7. Session archive releases SQLite worktree_leases rows held by that session.

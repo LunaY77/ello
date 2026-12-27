@@ -49,7 +49,6 @@ const (
 	DomainWorkspace Domain = "workspace"
 	DomainSession   Domain = "session"
 	DomainCollab    Domain = "collab"
-	DomainBrowser   Domain = "browser"
 	DomainConnector Domain = "connector"
 	DomainHarness   Domain = "harness"
 	DomainHost      Domain = "host"

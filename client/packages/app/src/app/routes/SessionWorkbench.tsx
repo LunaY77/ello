@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type { NewSpaceTabAction } from './SessionTopBarActions';
@@ -67,7 +67,6 @@ import {
   buildLocalFileUrl,
   closeDesktopBrowserTab,
   isElectronDesktop,
-  type AttributedBrowserHandoffEvent,
 } from '@/lib/desktop';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
@@ -512,15 +511,6 @@ function SessionWorkbenchPaneContent({
 }: PaneContentProps) {
   const shell = useShell();
   const wbActions = getWorkbenchActions();
-  const btabQueryId =
-    tab.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
-  const { data: liveBrowserHandoff } =
-    useQuery<AttributedBrowserHandoffEvent | null>({
-      queryKey: ['browser-handoff-by-tab', btabQueryId],
-      queryFn: () => null,
-      enabled: false,
-      initialData: null,
-    });
 
   const tabWorktreeValid =
     Boolean(tab.worktreeId) &&
@@ -755,7 +745,6 @@ function SessionWorkbenchPaneContent({
           draftKeyOverride={companionDraftKey}
           url={effectiveUrl}
           allowedLocalRoot={effectiveRoot}
-          handoff={liveBrowserHandoff ?? null}
           onUrlChange={(nextUrl) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, { url: nextUrl });
           }}

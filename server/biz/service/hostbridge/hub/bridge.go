@@ -31,9 +31,6 @@ type FrameReader interface {
 	ReadFrame() ([]byte, error)
 }
 
-// HostEventHook receives validated browser.event notifications from connected hosts.
-type HostEventHook func(ctx context.Context, eventName string, payload json.RawMessage) error
-
 // ExecChunkHook receives each redacted streaming chunk for an in-flight execution.
 type ExecChunkHook func(ctx context.Context, chunk protocol.ExecChunkParams)
 
@@ -53,13 +50,6 @@ func WithSecretRedactor(redactor *eventbus.SecretRedactor) BridgeOption {
 		if redactor != nil {
 			b.redactor = redactor
 		}
-	}
-}
-
-// WithHostEventHook registers a callback for inbound browser.event notifications.
-func WithHostEventHook(hook HostEventHook) BridgeOption {
-	return func(b *Bridge) {
-		b.onHostEvent = hook
 	}
 }
 
@@ -191,7 +181,6 @@ type Bridge struct {
 	registry           *Registry
 	publisher          EventPublisher
 	redactor           *eventbus.SecretRedactor
-	onHostEvent        HostEventHook
 	artifactsRoot      string
 	clock              func() time.Time
 	maxExecStreamBytes int
@@ -468,8 +457,6 @@ func (b *Bridge) dispatchInboundRequest(ctx context.Context, bc *bridgeConn, fra
 		res, err = b.handleExecChunk(ctx, bc, frame.Params)
 	case "host.exec.finish":
 		res, err = b.handleExecFinish(bc, frame.Params)
-	case "browser.event":
-		res, err = b.handleBrowserEvent(ctx, frame.Params)
 	default:
 		err = &protocol.RPCError{Code: protocol.JSONRPCMethodNotFound, Message: fmt.Sprintf("unknown method %q", frame.Method)}
 	}
@@ -596,27 +583,6 @@ func (b *Bridge) handleUnregister(bc *bridgeConn, raw json.RawMessage) (protocol
 		HostID:     params.HostID,
 		LeaseEpoch: removed.LeaseEpoch,
 	}, nil
-}
-
-func (b *Bridge) handleBrowserEvent(ctx context.Context, raw json.RawMessage) (ackResult, error) {
-	var params protocol.BrowserEventParams
-	if err := protocol.DecodeStrictObject(raw, &params); err != nil {
-		return ackResult{}, &protocol.RPCError{Code: protocol.JSONRPCInvalidParams, Message: err.Error()}
-	}
-	if strings.TrimSpace(params.Event) == "" {
-		return ackResult{}, &protocol.RPCError{Code: protocol.JSONRPCInvalidParams, Message: "browser.event requires non-empty event"}
-	}
-	if len(params.Payload) > 0 {
-		if err := protocol.ValidateOptionalMetadataObject(params.Payload); err != nil {
-			return ackResult{}, &protocol.RPCError{Code: protocol.JSONRPCInvalidParams, Message: err.Error()}
-		}
-	}
-	if b.onHostEvent != nil {
-		if err := b.onHostEvent(ctx, params.Event, params.Payload); err != nil {
-			return ackResult{}, err
-		}
-	}
-	return ackResult{OK: true}, nil
 }
 
 func (b *Bridge) registerBridgeConn(peer PeerConn) (*bridgeConn, bool) {

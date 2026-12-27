@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -18,17 +17,10 @@ import {
   type BrowserBoundsTuple,
 } from './browser-bounds-sync';
 import {
-  createBrowserHandoffApi,
-  type BrowserControlOwner,
-  type BrowserHandoffApi,
-  type BrowserHandoffTabState,
-} from './browser-handoff-api';
-import {
   buildBrowserScreenshotAttachment,
   createBrowserSubTabId,
   deriveLocalDevServers,
   formatCompactHost,
-  isDownloadHandoffEvent,
   parseBrowserAddress,
   type BrowserLoadError,
   type BrowserRenderMode,
@@ -36,20 +28,17 @@ import {
   type HeadlessBrowserSnapshot,
   type HeadlessSnapshotElement,
 } from './browser-types';
-import { BrowserHandoffBanner } from './BrowserHandoffBanner';
 import { BrowserToolbar } from './BrowserToolbar';
 import { BrowserViewportStage } from './BrowserViewportStage';
 
 import { usePaneActive } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
-import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   captureBrowserFreezeFrame,
   captureDesktopBrowserScreenshot,
   closeDesktopBrowserTab,
   createDesktopBrowserTab,
-  createProxyFetch,
   desktopOpenExternalUrl,
   desktopOpenIn,
   focusDesktopBrowserComment,
@@ -58,15 +47,12 @@ import {
   localPathFromFileUrl,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
-  resolveDesktopBrowserDownload,
   setDesktopBrowserInspectMode,
   stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
   syncDesktopBrowserComments,
   toggleDesktopBrowserDevTools,
-  type AttributedBrowserHandoffEvent,
-  type BrowserAgentCursorEvent,
   type BrowserDevServer,
   type BrowserInspectLabels,
   type BrowserTabSnapshot,
@@ -196,16 +182,6 @@ export interface BrowserTabProps {
   devServers?: readonly BrowserDevServer[];
   /** 显式覆盖渲染模式（Storybook / 单测使用）；缺省按 `window.elloDesktop` 自动探测。 */
   modeOverride?: BrowserRenderMode;
-  /** 初始控制权归属（`control_owner`）。 */
-  initialControlOwner?: BrowserControlOwner;
-  /** 初始控制权乐观锁纪元（`control_epoch`）。 */
-  initialControlEpoch?: number;
-  /** Agent 是否正在操作当前页面（为 true 且 `control_owner === 'agent'` 时展示「接管控制」条）。 */
-  agentActive?: boolean;
-  /** 受控或初始 `browser.handoff_required` 人工接管状态（含来源归属与下载元数据）。 */
-  handoff?: AttributedBrowserHandoffEvent | null;
-  /** 受控或初始 `browser.agent_cursor` 代理虚拟光标状态。 */
-  agentCursor?: BrowserAgentCursorEvent | null;
   /** Web / Headless 降级模式下的交互快照数据。 */
   headlessSnapshot?: HeadlessBrowserSnapshot | null;
   initialLoading?: boolean;
@@ -213,21 +189,6 @@ export interface BrowserTabProps {
   initialError?: BrowserLoadError | null;
   initialInspectMode?: boolean;
   initialDevToolsOpen?: boolean;
-  /** 可选注入的局部人工接管 API 客户端（缺省基于当前 Connection 自动构建）。 */
-  handoffApi?: BrowserHandoffApi;
-  onTakeover?: (params: {
-    browser_tab_id: string;
-    expected_control_epoch: number;
-  }) =>
-    | Promise<BrowserHandoffTabState | undefined>
-    | BrowserHandoffTabState
-    | undefined;
-  onHandoffContinue?: (
-    handoff: AttributedBrowserHandoffEvent,
-  ) => Promise<void> | void;
-  onHandoffCancel?: (
-    handoff: AttributedBrowserHandoffEvent,
-  ) => Promise<void> | void;
   onOpenTerminal?: () => void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
@@ -243,28 +204,17 @@ export function BrowserTab({
   initialTabs,
   devServers: devServersProp,
   modeOverride,
-  initialControlOwner = 'agent',
-  initialControlEpoch = 0,
-  agentActive = false,
-  handoff: handoffProp = null,
-  agentCursor: agentCursorProp = null,
   headlessSnapshot = null,
   initialLoading = false,
   initialSlowLoading = false,
   initialError = null,
   initialInspectMode = false,
   initialDevToolsOpen = false,
-  handoffApi: handoffApiProp,
-  onTakeover,
-  onHandoffContinue,
-  onHandoffCancel,
   onOpenTerminal,
   onHeadlessElementSelect,
 }: BrowserTabProps) {
-  const { t, pick } = useI18n();
-  const queryClient = useQueryClient();
+  const { t } = useI18n();
   const paneActive = usePaneActive();
-  const { boot, credentials } = useConnection();
 
   const defaultBrowserTabId =
     browserTabIdProp ?? (sessionId ? `btab_${sessionId}` : 'btab_default');
@@ -333,43 +283,11 @@ export function BrowserTab({
   const [inspectMode, setInspectMode] = useState(initialInspectMode);
   const [devtoolsOpen, setDevtoolsOpen] = useState(initialDevToolsOpen);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
-  const [controlOwner, setControlOwner] = useState<BrowserControlOwner>(
-    handoffProp
-      ? 'human'
-      : (restoredSnapshot?.controlOwner ?? initialControlOwner),
-  );
-  const [controlEpoch, setControlEpoch] = useState<number>(
-    restoredSnapshot?.controlEpoch ?? initialControlEpoch,
-  );
-  const [liveHandoff, setLiveHandoff] =
-    useState<AttributedBrowserHandoffEvent | null>(handoffProp);
-  const [handoffBusy, setHandoffBusy] = useState(false);
-  const [liveCursor, setLiveCursor] = useState<BrowserAgentCursorEvent | null>(
-    agentCursorProp,
-  );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [tabReadySeq, setTabReadySeq] = useState(0);
   const [freezeFrameDataUrl, setFreezeFrameDataUrl] = useState<string | null>(
     null,
   );
-
-  const effectiveHandoffApi = useMemo<BrowserHandoffApi | null>(() => {
-    if (handoffApiProp) return handoffApiProp;
-    if (boot.kind !== 'ready') return null;
-    const { connection, session } = boot;
-    const useDesktopProxy = isElectronDesktop();
-    return createBrowserHandoffApi({
-      baseUrl: session.api.baseUrl,
-      getToken: () =>
-        useDesktopProxy ? Promise.resolve(null) : credentials.load(connection),
-      fetchImpl: useDesktopProxy
-        ? createProxyFetch({
-            source: connection.source,
-            baseUrl: connection.baseUrl,
-          })
-        : undefined,
-    });
-  }, [boot, credentials, handoffApiProp]);
 
   const sessionDraftKey = draftKeyOverride ?? draftKey(sessionId);
   const nativeBrowserOccludedCount = useNativeBrowserOccludedCount();
@@ -393,13 +311,9 @@ export function BrowserTab({
       activeSubTabId,
       history,
       historyIndex,
-      controlOwner,
-      controlEpoch,
     });
   }, [
     activeSubTabId,
-    controlEpoch,
-    controlOwner,
     defaultBrowserTabId,
     history,
     historyIndex,
@@ -431,7 +345,6 @@ export function BrowserTab({
   const tabCreatedRef = useRef(false);
   const occludedRef = useRef(nativeBrowserOccludedCount > 0);
   const paneActiveRef = useRef(paneActive);
-  const handoffBusyRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -537,17 +450,6 @@ export function BrowserTab({
     setUrlInput(effectiveUrl);
     setUrlError(null);
   }, [effectiveUrl]);
-
-  useEffect(() => {
-    setLiveHandoff(handoffProp);
-    if (handoffProp) {
-      setControlOwner('human');
-    }
-  }, [handoffProp]);
-
-  useEffect(() => {
-    setLiveCursor(agentCursorProp);
-  }, [agentCursorProp]);
 
   const nativeViewVisible =
     mode === 'desktop' &&
@@ -1047,9 +949,6 @@ export function BrowserTab({
     }
   }, [mode, tabReadySeq]);
 
-  const showControlBanner =
-    liveHandoff !== null || controlOwner === 'human' || agentActive;
-
   const lastSyncedFontSizeRef = useRef(fontSize);
 
   // 桌面字号缩放变更时强制清空去重缓存并立即重发边界，确保即使某轴 CSS 数值巧合不变也能触发主进程 DIP 重算
@@ -1064,7 +963,7 @@ export function BrowserTab({
     scheduler.scheduleSettle({ minFrames: 6, stableFrames: 4 });
   }, [fontSize, mode]);
 
-  // 布局 store 状态变化（左侧栏折叠/宽、当前会话分屏树、子标签条或接管横幅显隐）时主动启动帧同步
+  // 布局 store 状态变化（左侧栏折叠/宽、当前会话分屏树、子标签条显隐）时主动启动帧同步
   useEffect(() => {
     if (mode !== 'desktop' || !nativeViewVisibleRef.current) return;
     boundsSchedulerRef.current?.scheduleSettle({
@@ -1078,24 +977,12 @@ export function BrowserTab({
     activeSpaceKey,
     activeSessionLayout,
     subTabs.length,
-    showControlBanner,
   ]);
 
-  // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle, element comments)
+  // Subscribe to Electron main process preview events (tab lifecycle, element comments)
   useEffect(() => {
     if (!isElectronDesktop()) return;
     return subscribeDesktopBrowserEvents({
-      onAgentCursor: (payload) => {
-        if (payload.browser_tab_id === browserTabId) {
-          setLiveCursor(payload);
-        }
-      },
-      onHandoffRequired: (payload) => {
-        if (payload.browser_tab_id === browserTabId) {
-          setLiveHandoff(payload);
-          setControlOwner('human');
-        }
-      },
       onTabUpdated: (snapshot) => {
         if (snapshot.browser_tab_id !== browserTabId) return;
         applyDesktopSnapshot(snapshot);
@@ -1597,231 +1484,6 @@ export function BrowserTab({
     urlInputRef.current?.select();
   };
 
-  const applyTabControlState = (tabState: BrowserHandoffTabState) => {
-    setControlOwner(tabState.control_owner);
-    setControlEpoch(tabState.control_epoch);
-    if (tabState.control_owner === 'agent' && !tabState.handoff_active) {
-      setLiveHandoff(null);
-    }
-  };
-
-  const handleTakeover = async () => {
-    if (handoffBusyRef.current) return;
-    handoffBusyRef.current = true;
-    setHandoffBusy(true);
-    try {
-      if (onTakeover) {
-        const result = await onTakeover({
-          browser_tab_id: browserTabId,
-          expected_control_epoch: controlEpoch,
-        });
-        if (!mountedRef.current) return;
-        if (result) {
-          applyTabControlState(result);
-        } else {
-          setControlOwner('human');
-          setControlEpoch((prev) => prev + 1);
-        }
-        toast.success(t('browser.takeoverSuccess'));
-        return;
-      }
-
-      if (effectiveHandoffApi) {
-        const result = await effectiveHandoffApi.takeover({
-          browserTabId,
-          expectedControlEpoch: controlEpoch,
-        });
-        if (!mountedRef.current) return;
-        applyTabControlState(result.tab);
-        if (result.conflicted) {
-          toast.info(t('browser.handoffConflictSynced'));
-        } else {
-          toast.success(t('browser.takeoverSuccess'));
-        }
-        return;
-      }
-
-      if (mountedRef.current) {
-        setControlOwner('human');
-        setControlEpoch((prev) => prev + 1);
-        toast.success(t('browser.takeoverSuccess'));
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      handoffBusyRef.current = false;
-      if (mountedRef.current) setHandoffBusy(false);
-    }
-  };
-
-  const clearLocalHandoffCache = useCallback(() => {
-    queryClient.setQueryData<AttributedBrowserHandoffEvent | null>(
-      ['browser-handoff-by-tab', browserTabId],
-      null,
-    );
-  }, [browserTabId, queryClient]);
-
-  const handleHandoffContinue = async () => {
-    if (handoffBusyRef.current) return;
-    if (!liveHandoff && controlOwner !== 'human') return;
-    handoffBusyRef.current = true;
-    setHandoffBusy(true);
-    try {
-      if (liveHandoff && onHandoffContinue) {
-        await onHandoffContinue(liveHandoff);
-        if (mountedRef.current) {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          setControlOwner('agent');
-          setControlEpoch((prev) => prev + 1);
-          toast.success(t('browser.handoffResumed'));
-        }
-        return;
-      }
-
-      // 本地 Electron `will-download` 拦截无服务端接管记录，必须走受控桌面 IPC 续传，严禁误调服务端 /resume
-      if (
-        liveHandoff &&
-        isDownloadHandoffEvent(liveHandoff) &&
-        !liveHandoff.inbox_item_id
-      ) {
-        const result = liveHandoff.download_id
-          ? await resolveDesktopBrowserDownload(
-              browserTabId,
-              liveHandoff.download_id,
-              'allow',
-            )
-          : null;
-        if (mountedRef.current) {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          setControlOwner('agent');
-          if (result && !result.ok) {
-            toast.info(
-              pick({
-                zh: '该下载确认已过期，请重新触发下载',
-                en: 'Download confirmation expired; trigger download again',
-              }),
-            );
-          } else {
-            toast.success(
-              pick({ zh: '已允许继续下载', en: 'Download allowed' }),
-            );
-          }
-        }
-        return;
-      }
-
-      if (effectiveHandoffApi) {
-        const result = await effectiveHandoffApi.resume({
-          browserTabId,
-          action: 'completed',
-          expectedControlEpoch: controlEpoch,
-        });
-        if (!mountedRef.current) return;
-        applyTabControlState(result.tab);
-        if (result.conflicted) {
-          toast.info(t('browser.handoffConflictSynced'));
-        } else {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          toast.success(t('browser.handoffResumed'));
-        }
-        return;
-      }
-
-      if (mountedRef.current) {
-        setLiveHandoff(null);
-        clearLocalHandoffCache();
-        setControlOwner('agent');
-        setControlEpoch((prev) => prev + 1);
-        toast.success(t('browser.handoffResumed'));
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      handoffBusyRef.current = false;
-      if (mountedRef.current) setHandoffBusy(false);
-    }
-  };
-
-  const handleHandoffCancel = async () => {
-    if (handoffBusyRef.current) return;
-    if (!liveHandoff && controlOwner !== 'human') return;
-    handoffBusyRef.current = true;
-    setHandoffBusy(true);
-    try {
-      if (liveHandoff && onHandoffCancel) {
-        await onHandoffCancel(liveHandoff);
-        if (mountedRef.current) {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          setControlOwner('agent');
-          toast(t('browser.handoffCancelled'));
-        }
-        return;
-      }
-
-      // 本地 Electron `will-download` 拦截取消必须走受控桌面 IPC 清理，严禁误调服务端 /resume
-      if (
-        liveHandoff &&
-        isDownloadHandoffEvent(liveHandoff) &&
-        !liveHandoff.inbox_item_id
-      ) {
-        if (liveHandoff.download_id) {
-          await resolveDesktopBrowserDownload(
-            browserTabId,
-            liveHandoff.download_id,
-            'cancel',
-          );
-        }
-        if (mountedRef.current) {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          setControlOwner('agent');
-          toast(pick({ zh: '已拦截该文件下载', en: 'Download blocked' }));
-        }
-        return;
-      }
-
-      if (effectiveHandoffApi) {
-        const result = await effectiveHandoffApi.resume({
-          browserTabId,
-          action: 'cancel',
-          expectedControlEpoch: controlEpoch,
-        });
-        if (!mountedRef.current) return;
-        applyTabControlState(result.tab);
-        if (result.conflicted) {
-          toast.info(t('browser.handoffConflictSynced'));
-        } else {
-          setLiveHandoff(null);
-          clearLocalHandoffCache();
-          toast(t('browser.handoffCancelled'));
-        }
-        return;
-      }
-
-      if (mountedRef.current) {
-        setLiveHandoff(null);
-        clearLocalHandoffCache();
-        setControlOwner('agent');
-        toast(t('browser.handoffCancelled'));
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      handoffBusyRef.current = false;
-      if (mountedRef.current) setHandoffBusy(false);
-    }
-  };
-
   return (
     <div
       data-testid="browser-tab"
@@ -1937,27 +1599,6 @@ export function BrowserTab({
         onNewSubTab={handleNewSubTab}
       />
 
-      {/* Agent control bar / Atomic human takeover & Needs You handoff banner */}
-      {showControlBanner ? (
-        <BrowserHandoffBanner
-          browserTabId={browserTabId}
-          controlOwner={controlOwner}
-          controlEpoch={controlEpoch}
-          agentActive={agentActive}
-          handoff={liveHandoff}
-          submitting={handoffBusy}
-          onTakeover={() => {
-            void handleTakeover();
-          }}
-          onContinue={() => {
-            void handleHandoffContinue();
-          }}
-          onCancel={() => {
-            void handleHandoffCancel();
-          }}
-        />
-      ) : null}
-
       {/* Main Viewport Stage (100% remaining vertical height) */}
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
         <BrowserViewportStage
@@ -1969,7 +1610,6 @@ export function BrowserTab({
           slowLoading={slowLoading}
           error={loadError}
           devServers={devServers}
-          agentCursor={liveCursor}
           headlessSnapshot={headlessSnapshot}
           freezeFrameDataUrl={freezeFrameDataUrl}
           onJumpToUrl={(targetUrl) => {

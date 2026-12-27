@@ -29,12 +29,7 @@ function createSeedBackend(): FakeBackend {
       token_prefix: '01MACNOD',
       host_id: 'macbook-pro',
       online: true,
-      capabilities: [
-        'macos_computer_use',
-        'webview_browser',
-        'local_shell',
-        'docker_ops',
-      ],
+      capabilities: ['design_mode', 'local_git', 'local_fs', 'docker_ops'],
       created_at: nowIso,
       last_seen_at: nowIso,
       revoked_at: null,
@@ -72,7 +67,7 @@ function createSeedBackend(): FakeBackend {
     {
       host_id: 'macbook-pro',
       connection_id: 'conn_mac_1',
-      capabilities: ['webview_browser', 'macos_computer_use'],
+      capabilities: ['design_mode', 'local_git'],
       lease: {},
       connected_at: nowIso,
       last_heartbeat_at: nowIso,

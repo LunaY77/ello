@@ -940,7 +940,6 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		EffortOverride:         strPtr("high"),
 		FastOverride:           boolPtr(true),
 		PermissionModeOverride: strPtr("accept_edits"),
-		ComputerTargetOverride: strPtr("local"),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -974,7 +973,6 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		EffortOverride:         session.OptionalField[string]{Set: true, Value: nil},
 		FastOverride:           session.OptionalField[bool]{Set: true, Value: nil},
 		PermissionModeOverride: session.OptionalField[string]{Set: true, Value: nil},
-		ComputerTargetOverride: session.OptionalField[string]{Set: true, Value: nil},
 	})
 	if err != nil {
 		t.Fatalf("PatchSession clear nullable and zero values: %v", err)
@@ -982,7 +980,7 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 	if cleared.Title != "" || cleared.Pinned || cleared.Muted || cleared.ArchivedAt != nil ||
 		cleared.ProjectID != nil || cleared.WorktreeID != nil ||
 		cleared.Overrides.Model != nil || cleared.Overrides.Effort != nil || cleared.Overrides.Fast != nil ||
-		cleared.Overrides.PermissionMode != nil || cleared.Overrides.ComputerTarget != nil {
+		cleared.Overrides.PermissionMode != nil {
 		t.Fatalf("expected cleared fields in response, got %+v", cleared)
 	}
 
@@ -994,7 +992,6 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		EffortNull     int
 		FastNull       int
 		PermNull       int
-		ComputerNull   int
 		ArchivedAtNull int
 		Pinned         int
 		Muted          int
@@ -1007,7 +1004,6 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		effort_override IS NULL AS effort_null,
 		fast_override IS NULL AS fast_null,
 		permission_mode_override IS NULL AS perm_null,
-		computer_target_override IS NULL AS computer_null,
 		archived_at IS NULL AS archived_at_null,
 		pinned,
 		muted,
@@ -1018,7 +1014,7 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 	}
 	if row.ProjectNull != 1 || row.WorktreeNull != 1 ||
 		row.ModelNull != 1 || row.EffortNull != 1 || row.FastNull != 1 ||
-		row.PermNull != 1 || row.ComputerNull != 1 || row.ArchivedAtNull != 1 {
+		row.PermNull != 1 || row.ArchivedAtNull != 1 {
 		t.Fatalf("expected real SQL NULL for all cleared nullable columns, got %+v", row)
 	}
 	if row.Pinned != 0 || row.Muted != 0 || row.Title != "" {

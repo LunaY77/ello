@@ -484,10 +484,7 @@ export function CommandPaletteDialog({
         onSelect: () => {
           close();
           const isCmdApproval =
-            entry.inboxItem !== null &&
-            (entry.inboxItem.kind === 'cmd' ||
-              entry.inboxItem.kind === 'browser_write' ||
-              entry.inboxItem.kind === 'computer_foreground');
+            entry.inboxItem !== null && entry.inboxItem.kind === 'cmd';
           if (entry.workItemId && !isCmdApproval) {
             openDeckItem(entry.workItemId);
           } else if (entry.sessionId) {

@@ -14,7 +14,7 @@ import {
 } from './desktop/bridge';
 import type { Locale } from './i18n';
 
-/** 错误码 -> 中文友好文案（100% 覆盖服务端 35 个 `domain.reason` 注册码与本地桌面端错误码）。 */
+/** 错误码 -> 中文友好文案（100% 覆盖服务端 34 个 `domain.reason` 注册码与本地桌面端错误码）。 */
 const MESSAGES: Record<string, string> = {
   'common.invalid_request': '请求格式无效，请检查参数后重试',
   'common.validation_error': '请求参数校验失败，请检查输入字段',
@@ -45,7 +45,6 @@ const MESSAGES: Record<string, string> = {
   'session.stop_unknown':
     '已发送停止信号，但尚未确认子进程完全退出，请重试停止',
   'collab.already_resolved': '该审批或决策项已完成处理',
-  'browser.driver_error': '内置浏览器驱动或页面操作失败，请刷新页面状态后重试',
   'connector.auth_error': '外部连接器或 Git 远端凭据被拒绝，请在设置中重新授权',
   'harness.auth_required': '上游执行引擎需要登录账号或配置有效密钥后才能继续',
   'harness.model_unavailable':
@@ -59,7 +58,7 @@ const MESSAGES: Record<string, string> = {
   [DESKTOP_NOT_ELECTRON_CODE]: desktopNotElectronMessage('zh-CN'),
 };
 
-/** 错误码 -> 英文友好文案（100% 覆盖服务端 35 个 `domain.reason` 注册码与本地桌面端错误码）。 */
+/** 错误码 -> 英文友好文案（100% 覆盖服务端 34 个 `domain.reason` 注册码与本地桌面端错误码）。 */
 const MESSAGES_EN: Record<string, string> = {
   'common.invalid_request':
     'Invalid request format; check parameters and try again',
@@ -104,8 +103,6 @@ const MESSAGES_EN: Record<string, string> = {
     'Stop signal sent, but subprocess termination is not yet confirmed',
   'collab.already_resolved':
     'This approval or decision item has already been resolved',
-  'browser.driver_error':
-    'Built-in browser driver or page action failed; refresh snapshot and retry',
   'connector.auth_error':
     'External connector or Git remote credentials were rejected; re-authorize in Settings',
   'harness.auth_required':

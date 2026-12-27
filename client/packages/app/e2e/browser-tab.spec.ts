@@ -117,7 +117,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   expect(failures).toEqual([]);
 });
 
-test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment bar in composer, overlay hide/restore, cursor and handoff', async ({
+test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment bar in composer, and overlay hide/restore', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer(() => ({
@@ -134,19 +134,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   const seeded = await seedStandardWorkspace(server, {
     createAclSession: true,
   });
-
-  // Create a real server-backed browser tab so /v1/browser/tabs/:id/handoff/resume succeeds natively.
-  const btabResp = await server.apiJson('POST', '/v1/browser/tabs', {
-    profile_id: 'default',
-    url: 'http://localhost:5173',
-    title: 'Local Dev',
-    session_id: seeded.aclSessionId,
-    project_id: seeded.projectId,
-  });
-  expect(btabResp.status).toBe(201);
-  const btabData = btabResp.data as { id?: string; browser_tab_id?: string };
-  const serverBrowserTabId =
-    btabData.browser_tab_id ?? btabData.id ?? 'btab_e2e_desktop';
+  const defaultBrowserTabId = 'btab_e2e_desktop';
 
   const failures = trackBrowserErrors(page, server.url);
 
@@ -160,8 +148,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       bearerToken: string;
       defaultBrowserTabId: string;
     }) => {
-      const cursorListeners: ((payload: unknown) => void)[] = [];
-      const handoffListeners: ((payload: unknown) => void)[] = [];
       const tabUpdatedListeners: ((payload: unknown) => void)[] = [];
       const commentListeners: ((payload: unknown) => void)[] = [];
       const commentUpdatedListeners: ((payload: unknown) => void)[] = [];
@@ -200,12 +186,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       w.__elloBoundsCalls = boundsCalls;
       w.__elloFocusCalls = focusCalls;
       w.__elloFreezeFrameCalls = freezeFrameCalls;
-      w.__emitCursor = (payload: unknown) => {
-        for (const cb of cursorListeners) cb(payload);
-      };
-      w.__emitHandoff = (payload: unknown) => {
-        for (const cb of handoffListeners) cb(payload);
-      };
       w.__emitTabUpdated = (payload: unknown) => {
         for (const cb of tabUpdatedListeners) cb(payload);
       };
@@ -257,15 +237,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
           const headers = new Headers(req.headers);
           headers.set('Authorization', `Bearer ${token}`);
           const base = req.baseUrl.replace(/\/+$/, '');
-          const routedPath =
-            activeLocalTabId &&
-            req.path.includes(`/v1/browser/tabs/${activeLocalTabId}/`)
-              ? req.path.replace(
-                  `/v1/browser/tabs/${activeLocalTabId}/`,
-                  `/v1/browser/tabs/${defaultBrowserTabId}/`,
-                )
-              : req.path;
-          const res = await fetch(`${base}${routedPath}`, {
+          const res = await fetch(`${base}${req.path}`, {
             method: req.method,
             headers,
             body: req.body,
@@ -381,20 +353,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
           Promise.resolve(
             snap({ browser_tab_id: id, devtools_open: Boolean(open) }),
           ),
-        switchProfile: (id: string, profileId: string) =>
-          Promise.resolve(
-            snap({
-              browser_tab_id: id,
-              profile_id: profileId,
-              partition_key: `persist:ello-profile-${profileId}`,
-            }),
-          ),
         closeBrowserTab: () => Promise.resolve({ closed: true }),
-        getBrowserCdpEndpoint: (id: string) =>
-          Promise.resolve({
-            browser_tab_id: id,
-            cdp_ws_url: `ws://127.0.0.1:9222/cdp/${id}?token=test`,
-          }),
         captureBrowserScreenshot: () =>
           Promise.resolve({
             dataUrl: pngDataUrl,
@@ -418,20 +377,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         focusBrowserComment: (id: string, commentId: string) => {
           focusCalls.push({ id, commentId });
           return Promise.resolve({ focused: true });
-        },
-        onAgentCursor: (cb: (payload: unknown) => void) => {
-          cursorListeners.push(cb);
-          return () => {
-            const idx = cursorListeners.indexOf(cb);
-            if (idx >= 0) cursorListeners.splice(idx, 1);
-          };
-        },
-        onHandoffRequired: (cb: (payload: unknown) => void) => {
-          handoffListeners.push(cb);
-          return () => {
-            const idx = handoffListeners.indexOf(cb);
-            if (idx >= 0) handoffListeners.splice(idx, 1);
-          };
         },
         onTabUpdated: (cb: (payload: unknown) => void) => {
           tabUpdatedListeners.push(cb);
@@ -475,7 +420,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     {
       pngDataUrl: SAMPLE_PNG_DATA_URL,
       bearerToken: server.token,
-      defaultBrowserTabId: serverBrowserTabId,
+      defaultBrowserTabId,
     },
   );
 
@@ -714,48 +659,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       }),
     )
     .toBe(true);
-
-  // 4. Trigger real server handoff takeover + browser.agent_cursor & browser.handoff_required via bridge
-  const takeoverResp = await server.apiJson(
-    'POST',
-    `/v1/browser/tabs/${serverBrowserTabId}/handoff/takeover`,
-    { reason: 'passkey' },
-  );
-  expect(takeoverResp.status).toBe(200);
-
-  const currentTabId = await desktopHost.evaluate((el) =>
-    el.getAttribute('data-browser-tab-id'),
-  );
-  await page.evaluate((activeTabId) => {
-    const w = window as unknown as {
-      __emitCursor: (p: unknown) => void;
-      __emitHandoff: (p: unknown) => void;
-    };
-    w.__emitCursor({
-      browser_tab_id: activeTabId,
-      x: 45,
-      y: 35,
-      action: 'click',
-      label: 'Sign in button',
-    });
-    w.__emitHandoff({
-      browser_tab_id: activeTabId,
-      reason: 'passkey',
-      origin: 'https://github.com',
-    });
-  }, currentTabId);
-
-  await expect(page.getByTestId('browser-agent-cursor')).toContainText(
-    'Sign in button',
-  );
-  const banner = page.getByTestId('browser-handoff-banner');
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText('需要你接管');
-  await expect(banner).toContainText('github.com');
-  await expect(banner).not.toContainText('https://github.com');
-
-  await page.getByRole('button', { name: '继续执行' }).click();
-  await expect(banner).toBeHidden();
 
   await server.waitForSessionIdle(seeded.aclSessionId ?? '');
   expect(failures).toEqual([]);
