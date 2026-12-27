@@ -81,16 +81,6 @@ class ActiveHostCoordinator @Inject constructor(
     private val syncCursorDao: SyncCursorDao,
     private val cacheCleaner: HostCacheCleaner,
 ) {
-    companion object {
-        /** Transient disconnects shorter than 3000ms never flash an offline banner. */
-        const val OFFLINE_DEBOUNCE_MS = 3_000L
-
-        /** Minimum interval between coalesced incremental `/v1/bootstrap` refreshes. */
-        private const val BOOTSTRAP_COALESCE_MS = 1_500L
-
-        private val HH_MM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-    }
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSyncJob: Job? = null
     private var calmDebounceJob: Job? = null
@@ -713,6 +703,14 @@ class ActiveHostCoordinator @Inject constructor(
     }
 
     companion object EntityMappers {
+        /** Transient disconnects shorter than 3000ms never flash an offline banner. */
+        const val OFFLINE_DEBOUNCE_MS = 3_000L
+
+        /** Minimum interval between coalesced incremental `/v1/bootstrap` refreshes. */
+        private const val BOOTSTRAP_COALESCE_MS = 1_500L
+
+        private val HH_MM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
         fun InboxItemView.toEntity(hostProfileId: String) = InboxItemEntity(
             hostProfileId = hostProfileId,
             id = id,
