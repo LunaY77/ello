@@ -1,106 +1,168 @@
 # Ello
 
-Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **Go 1.25 + CloudWeGo Hertz** 有状态控制面内核、领域无关的自研 **`server/pkg/agent/`** 运行时工具箱、零服务端依赖的独立 **`ello` CLI** 以及 **Electron 40 + React 19** 桌面与 Web 薄投影构建。系统支持三层变焦多 Bot 协作工作台（所有 Bot 画布 ↔ 单 Bot 三页签概览 ↔ 单会话 1–4 格二叉树分屏）、全局唯一「一叠（Deck）」与会话内决策卡、实时委派胶囊与单流分屏围观、四引擎统一调度（Native / Claude / Codex / Antigravity）、三层权限与内联审批、真 PTY 终端、内置浏览器同屏自动化与冻结帧平滑遮挡、设置 `12+1` 内嵌用量与多供应商额度监控、跨主机无状态执行节点以及飞书 / QQ / GitHub 外部连接器。
+Ello 是**面向单人指挥官与多专家 Bot 协作的桌面工作台与无头控制面**。系统以单一有状态 Go 守护进程 **`ello-server`** 为核心，向上同时驱动零服务端依赖的命令行客户端 **`ello` CLI** 与 **Electron 40 + React 19** 薄投影桌面工作台，支持人类工程师在统一界面内编排多个具备独立人设（`SOUL.md`）、分层记忆（`MEMORY.md`）与专属工作树的命名 Bot，跨 Native、Claude Code、Codex 与 Antigravity 四类引擎并行推进软件研发、代码审阅、真 PTY 终端操作、自动化巡检与外部连接器协同。
 
-## 核心运行形态
+---
 
-- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（269 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
-- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 7 档语义退出码），内置 **24 个命令组 / 108 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 面向人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
-- **无状态跨主机执行节点（`ello-node`）**：零 SQLite / Hertz / `biz/dal` 依赖的独立二进制，通过 `ello://pair` 安全配对后建立反向 `WS /v1/hosts/bridge` 长连接，在远端主机受控执行终端、文件监听与子进程任务。
-- **Electron 40 桌面端与 Web 控制台（`client/`）**：由 `@ello/desktop-contract`、`@ello/desktop-electron`（`extraResources` 仅内置 `ello-server` 与 `ello`，自动发现 `run/server.json` 或拉起内置 `ello-server`，支持 macOS `44px` 无框红绿灯校准与 `WebContentsView` 冻结帧捕获）与 `@ello/app`（React 19 + React Compiler 1.0）三包组成（详见 [`client/README.md`](client/README.md)）。
+## 系统架构概览
 
-## 桌面工作台核心体验与快捷键总览
+```mermaid
+flowchart LR
+  subgraph Surfaces["双面客户端投影"]
+    GUI["Electron 40 + React 19 工作台 (@ello/desktop-electron + @ello/app)"]
+    CLI["AX-First 命令行 (ello CLI · 25 一级入口 / 108 子命令)"]
+  end
 
-Ello 桌面壳层采用 `--floor` 环境底板（支持按当前 Bot 头像主色相呈现极克制 OKLCH 微光）+ 圆角 `--paper` 主工作纸面，搭配推开式侧栏（`72px` 收起 ↔ `272px` 展开）、`44px` 无框 `>` 面包屑顶栏、左下角多供应商额度入口、全局唯一「一叠（Deck）」以及全页 `12+1` 设置与用量分析中心。
+  subgraph Kernel["单一有状态控制面 (ello-server · 默认 127.0.0.1:18421)"]
+    API["统一 /v1/* 控制面 (214 路径 / 267 操作 + Global/Session SSE + WS)"]
+    Collab["多 Bot 协作运行时 (扁平 WorkItem · Mail · Delegate · EventWaits)"]
+    Perm["三层权限引擎 + 9 类 Inbox 审批 + 5 级 Skills"]
+    Storage["SQLite WAL 双池 (41 张表) + <sid>.v4.jsonl 会话日志"]
+    API --> Collab
+    API --> Perm
+    Collab --> Storage
+    Perm --> Storage
+  end
 
-| 分类 | macOS | Windows / Linux | 作用 |
+  subgraph Execution["四类执行引擎与跨主机节点"]
+    Native["进程内 Native (server/pkg/agent · 17 基础 + 5 域工具)"]
+    External["外部引擎子进程 (claude · codex app-server · agy acp)"]
+    Node["无状态远程节点 (ello-node · WS /v1/hosts/bridge)"]
+    Connectors["外部连接器 (GitHub · 飞书 · QQ + 可靠 Outbox)"]
+  end
+
+  GUI <-->|"主进程 Uint8Array 代理 HTTP/SSE + 30s 票据 WS"| API
+  CLI <-->|"单行紧凑 JSON + 35 码 RFC 9457"| API
+  Collab --> Native
+  Collab --> External
+  API <--> Node
+  Collab <--> Connectors
+```
+
+---
+
+## 五大核心工程设计
+
+1. **单一无头 Go 控制面与双存储内核（`ello-server`）**
+   - 默认以 `~/.ello` 为数据根目录、监听 `127.0.0.1:18421` 并原子发布 `~/.ello/run/server.json` 服务发现文件；所有公开能力均由 `idl/public/` 下 **12 个 `.proto`** 生成统一的 **`/v1/*` 控制面**（`docs/openapi.json` 精确 **214 条路径 / 267 个操作 / 534 个 Schema**，0 条 `/internal/` 路径，另挂 `/healthz`、`/v1/events/cancel` 与 3 条 WebSocket 运行时路由）。
+   - 控制元数据存于纯 Go SQLite（`ncruces/go-sqlite3/gormlite`，`CGO_ENABLED=0`），由单份规范迁移 `00001_init.sql` 定义 **11 个业务域共 41 张表**（32 种前缀 ULID），显式分离单写连接池 `WriterDB(1, _txlock=immediate)` 与并发只读池 `ReaderDB(4, query_only=1)`，并在不可重入 `WriteTx` 内原子写入 `change_events` 按严格单调序号驱动 Global Delta SSE；高频对话与工具输出顺序追加至 `$ELLO_HOME/sessions/<sid>.v4.jsonl`，通过 `session_nodes (byte_offset, byte_length)` 实现 `ReadAt` O(k) 随机分页读取。
+   - 内置 `server/pkg/logger`（Zap + `lumberjack.v2` 双文件轮转 + 可选 OTLP 异步批推 + `[16]uintptr` 零分配 5xx 边界落栈 + `SecretRedactor` 全链路脱敏），所有 HTTP 响应统一回写 `X-Trace-ID`。
+
+2. **进程内 Native 与三大外部 CLI 四引擎统一接入**
+   - 同一套会话队列、三层权限引擎（`会话 > Bot > 全局`，4 档执行模式 + 嵌套 POSIX Shell 词法分析 + Go 1.25 `os.OpenRoot` 目录沙箱）与 5 级 `SKILL.md` 加载器（`builtin < plugin < personal < bot < project`）统一接管四类引擎：
+     - **`native`**：进程内直跑领域无关的 `server/pkg/agent/` ReAct 循环（官方 OpenAI Chat/Responses、Anthropic、Gemini Go SDK，内置 17 个基础工具 + 5 个域控制工具 + 9 段式结构化压缩）；
+     - **`claude`**：官方 `claude` CLI 双向 `stream-json` NDJSON 管道；
+     - **`codex`**：官方 `codex app-server` 双向 JSON-RPC 2.0 长会话协议；
+     - **`agy`**：`agy acp` 池化持久 ACP 子进程连接池与合规熔断器；
+   - 外部子进程统一受跨平台 `proc.TreeGuard`（POSIX 进程组 / Windows Job Object）管控，取消或超时无孤儿进程残留。
+
+3. **一切皆命名 Bot 的扁平协作与持久化事件运行时**
+   - 平台不设匿名临时 Worker，所有任务均归属或委派给具名专家 Bot：
+     - **严格扁平 `work_items`**：6 态生命周期（`planned` / `in_progress` / `needs_you` / `waiting` / `done` / `cancelled`），配结构化问答决策（`POST /v1/ask --wait` 等待期间自动让出并发槽）与共享产物仓 `$ELLO_HOME/items/<id>/artifacts/`；
+     - **点对点 `Mail`**：6 类消息，幂等投递表去重，`status` 邮件永不唤醒收件方，`NO_REPLY` 自动静默抑制；
+     - **受管 `Delegate`**：`active_dispatch_id` 原子单写围栏拦截过期派发写回（`409`），支持会话级模型覆盖、4 种续跑/`--fresh` 交接、可选 `worktree_leases` 读写锁，以及进程终止未证实前绝不提前放锁的 `503 session.stop_unknown` 强取消保护；
+     - **持久化 `event_waits`**：覆盖委派结算、邮件回复、定时与 GitHub `watch-pr` 外部事件，通过 `ResolveMatchingInTx` 在业务变更同一 SQLite 事务内提前结算并作废超时闹钟，彻底杜绝双唤醒。
+
+4. **零重依赖 AX-First `ello` CLI**
+   - `cli/` 拥有物理隔离的 `cli/go.mod`（零 `server/` 依赖，仅依赖 `cobra` 与 `gojq`），提供 **4 域 / 25 个一级入口（17 命令组 + 8 直接命令） / 108 条可执行子命令**。
+   - 严格履行 7 项面向自动化与 Agent 的硬契约：默认单行紧凑 JSON 输出、**7 档语义退出码（`0..6`）**、**35 个 `domain.reason` 错误码**的 14 字段扁平 RFC 9457 `stderr` 诊断、16 KiB 边界安全截断分页、`--fields` 投影、`--dry-run` 零网络演练、`--idempotency-key` 安全重试，以及内嵌离线 `openapi.json.gz`（`ello schema` / `ello api --jq`）、离线日志检索 `ello logs` 与 300ms 能力门控的 `ello skills get`。
+   - 运行中 Agent 子进程仅获发内存态 6h 有效、物理限制仅限回环/UDS 访问的 `ert_*`（`agent_run` 角色，25 项最小 Scope，可调 100 个 RPC），越权调用宿主机管理命令立即 Fail-Closed 返回 `403 auth.host_token_required`。
+
+5. **Electron 40 + React 19 薄投影桌面工作台**
+   - `client/` 采用 `@ello/desktop-contract`（34 Invoke + 10 Event）、`@ello/desktop-electron`（Electron `40.10.6`，`--stage-electron` 仅内置 `ello-server` 与 `ello`，支持 `run/server.json` 自动发现与登录 Shell 自启、零外链 `preload-entry.cjs` 沙箱、全通道 `senderFrame === mainFrame` 校验、`DesktopApiProxy` 零 Base64 `Uint8Array` 直传）与 `@ello/app`（React `19.3.0` + React Compiler `1.0.0` + 14 个 Feature 包）三包结构。
+   - 界面构建在纸墨无框双层空间（OKLCH `[data-bot-floor]` 底板 + `--paper` 圆角纸面，macOS `44px` 顶栏与 `54px` 红绿灯留白 `6px`）之上：支持**三层变焦工作区**（所有 Bot 画布 `/` ↔ 单 Bot **4 页签**概览 `/b/:botId` ↔ 单会话 1–4 格纯函数二叉树分屏 `/s/:sessionId` 且跨路由 `inert` 保活）、全局唯一「一叠（`LiveDeckOverlay`）」与 `around_seq` 原话定位、**全页 8 活跃分区设置**与 44 周用量热力图、左下角多供应商额度浮层、WebGL/`ghostty-web` 真 PTY 终端，以及 6-LRU 原生 `WebContentsView` 网页预览板（含四边取整 DIP 缩放、`250ms` JPEG 85 冻结帧避让与双层 `allowedLocalRoot` 本地 `.html` 围栏）。
+
+---
+
+## 桌面工作台核心快捷键
+
+| 分类 | macOS | Windows / Linux | 功能说明 |
 | :--- | :--- | :--- | :--- |
-| **三层变焦与导航** | `⌘↑` / `⌘↓` | `Alt+↑` / `Alt+↓` | 在单会话 ↔ 单 Bot 概览 ↔ 所有 Bot 画布之间逐级上下变焦 |
+| **三层变焦与导航** | `⌘↑` / `⌘↓` | `Alt+↑` / `Alt+↓` | 在单会话 ↔ 单 Bot 四页签概览 ↔ 所有 Bot 画布之间逐级变焦 |
 | | `⌘⇧H` / `⌘⇧L` | `Ctrl+Shift+H` / `Ctrl+Shift+L` | 直达所有 Bot 画布（`/`）或当前 Bot 概览（`/b/:botId`） |
-| | `⌘[` / `⌘]` | `Alt+←` / `Alt+→` | 应用内后退 / 前进（全局一叠开启时返回键优先关闭一叠） |
-| | `⌘B` / `⌘K` | `Ctrl+B` / `Ctrl+K` | 收起或展开推开式侧栏 / 打开全局命令面板与搜索 |
-| | `⌘1–9` | `Ctrl+1–9` | 切换侧栏第 1–9 个 Bot 工作区 |
-| **会话与分屏工作台** | `⌘N`（桌面）/ `⌘⇧O` | `Ctrl+N` / `Ctrl+Shift+O` | 新建会话 |
-| | `⌘\` / `⌘J` | `Ctrl+\` / `Ctrl+J` | 开启或收起分屏 / 打开或收起工作区终端 |
-| | `⌘T` / `⌘W` | `Ctrl+T` / `Ctrl+W` | 新建子会话标签 / 关闭当前焦点分屏标签 |
-| | `⌃1–9` | `Alt+1–9` | 切换当前分屏第 1–9 个标签页 |
-| | `Alt+Shift+D` | `Alt+Shift+D` | 展开或收起底部实时委派胶囊清单 |
-| **待办、用量与控制** | `⌘⇧U` / `⌘U` | `Ctrl+Shift+U` / `Ctrl+U` | 急跳 Mission Control 待拍板事项 / 打开设置内嵌用量分析（`/settings/usage`） |
-| | `⌘,` / `⌘/` | `Ctrl+,` / `Ctrl+/` | 打开全页设置（桌面） / 快捷键一览 |
-| | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 桌面界面字号放大 / 缩小 / 复位 |
-| | `F6` / `⇧F6` | `F6` / `Shift+F6` | 跨页面区域循环切换键盘焦点 |
+| | `⌘[` / `⌘]` | `Alt+←` / `Alt+→` | 应用内历史后退 / 前进（一叠打开时后退键优先关闭一叠） |
+| | `⌘B` / `⌘K` | `Ctrl+B` / `Ctrl+K` | 展收推开式侧栏 / `0ms` 瞬开全局命令面板与搜索 |
+| | `⌘1–9` | `Ctrl+1–9` | 切换侧栏第 1–9 个 Bot |
+| **会话与二叉树分屏** | `⌘N`（桌面）/ `⌘⇧O` | `Ctrl+N` / `Ctrl+Shift+O` | 新建会话 |
+| | `⌘\` / `⌘J` | `Ctrl+\` / `Ctrl+J` | 开启或收起右侧分屏 / 打开或收起工作区真 PTY 终端 |
+| | `⌘T` / `⌘W` | `Ctrl+T` / `Ctrl+W` | 新建子标签 / 关闭当前焦点工具分屏标签（主对话受保护不误关） |
+| | `⌃1–9` | `Alt+1–9` | 切换当前分屏组第 1–9 个标签 |
+| | `Alt+Shift+D` | `Alt+Shift+D` | 展开或收起底部实时委派胶囊列表 |
+| **拍板、用量与全局控制** | `⌘⇧U` / `⌘U` | `Ctrl+Shift+U` / `Ctrl+U` | 跳往总控台待拍板工作项 / 打开设置内嵌用量统计（`/settings/usage`） |
+| | `⌘,` / `⌘/` | `Ctrl+,` / `Ctrl+/` | 打开全页 8 分区设置（桌面）/ 弹出快捷键一览表 |
+| | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 界面字号等比放大 / 缩小 / 复位默认 `14px` |
+| | `F6` / `⇧F6` | `F6` / `Shift+F6` | 跨工作台地标区域循环切换键盘焦点 |
 
-## 仓库目录
+---
+
+## 仓库多模块目录地图
 
 ```text
 ello/
-├── go.work         # Go 1.25 顶层工作区，统一编排 ./server 与 ./cli
-├── idl/            # 顶层 Protobuf 契约：public/（11 份统一 /v1/* 控制面契约）
-├── server/         # 控制面与执行节点：cmd/{ello-server,ello-node,idlgen,gen,archcheck}、biz/、pkg/agent/、script/、tests/
-├── cli/            # 独立 CLI 模块（零 server/ 依赖）：cmd/ello、tools/skillgen、internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}
-├── client/         # 前端 pnpm workspace：@ello/desktop-contract、@ello/desktop-electron、@ello/app
-├── skills-src/     # 唯一手写技能真源（存根共享块、主指南、排障指南与 7 篇按需主题参考册）
-├── skills/         # 由 skillgen 生成的极简官方技能存根（ello 与 ello-help，与 server/.../bundled/ 字节同步）
-├── resources/      # 只增不减官方技能发布指纹清单（resources/skills/released-digests.json）
-├── integrations/   # 外围集成（如 Magpie 本地模型网关插件）
-├── deploy/         # Docker（含本地 Langfuse v4 Compose）、macOS launchd 与 Linux systemd 部署模板
-├── scripts/        # 编译版 Go 全栈冒烟、Electron 40 冒烟、真模型实测与 worktree 辅助脚本
-├── docs/           # 33 篇横纵双轨文档（纵向 docs/product/01..13 + 横向 19 篇基础设施）与 openapi.json
-├── DESIGN.md       # 桌面端底板纸面视觉规范、Light/Dark 语义 Token、动效曲线与静态门禁
-├── AGENTS.md       # 全仓架构边界、编码纪律与三层真机验证门禁
-└── Makefile        # 顶层统一编排 Go、Client 与 Magpie 构建及检查任务
+├── go.work             # Go 1.25 顶层工作区，编排 ./server 与 ./cli 双独立模块
+├── Makefile            # 全仓构建、契约生成、静态门禁与 E2E 统一入口（根目录无 package.json）
+├── idl/                # Protobuf 契约真源：public/（12 个 .proto：10 个业务 Service + 鉴权与基类）+ third_party/
+├── server/             # Go 控制面与远程节点：
+│   ├── cmd/            #   ello-server、ello-node（无状态）、idlgen、gen（GORM DAL）、archcheck（22 条门禁）
+│   ├── biz/            #   app（DI 组合根）、dal（00001_init.sql 41 张表 + 双池 + .v4.jsonl）、service（12 域）、handler、middleware、pack、router
+│   ├── pkg/            #   16 个领域无关基础包：agent/（loop/provider/tool/builtin/compaction/mcp/skill）、errno（35 码）、logger（Zap+OTLP）、safefs、proc、pty 等
+│   └── tests/          #   integration/（11 份集成测试）与 live/（22 份编译双二进制 L1 真机回归）
+├── cli/                # 独立 Go CLI（零 server/ 依赖）：cmd/ello、tools/skillgen、internal/{api,commands,output,schemadata,skillsdata,transport}
+├── client/             # 前端 pnpm 工作区：packages/{desktop-contract, desktop-electron, app}（179 份单测、81 份 Story、10 份 Web E2E）
+├── skills-src/         # 唯一手写技能源文件（由 skillgen 派生 skills/、server/.../bundled/、bundle.json.gz 与 released-digests.json）
+├── skills/             # 生成的 ello 与 ello-help 官方技能存根
+├── resources/skills/   # 单调只增的官方技能发布哈希表 released-digests.json
+├── integrations/       # 外围插件（含 integrations/magpie 模型网关选择插件）
+├── deploy/             # Docker（含本地 Langfuse v4 Compose）、macOS launchd 与 Linux systemd 部署模板
+├── scripts/            # 编译版 Go 全栈 Web E2E（run-smoke.sh）、打包态 Electron 40 冒烟（run-electron-smoke.sh）与辅助脚本
+├── docs/               # 33 篇技术文档（README 总导航 + features/ 13 篇特性方案 + 19 篇横向架构/SOP）与 openapi.json
+├── DESIGN.md           # 前端纯视觉设计系统：纸墨无框几何、Light/Dark Token、视觉硬禁令、动效曲线与 6 项 UI 静态守卫
+└── AGENTS.md           # 全仓顶层工程契约（配套 server/AGENTS.md、cli/AGENTS.md、client/AGENTS.md）
 ```
 
-## 环境要求
+---
 
-- **Go 1.25+**（`go.work` 声明 `go 1.25.7`）、`golangci-lint` 2.x、`protoc`、`hz`（修改 `idl/` 时使用）
-- **Node.js >= 22.18**（推荐 Node 24 LTS）与 **pnpm 10**（`client/`）
-- 运行真实大模型或外部引擎时：配置对应 Provider API Key（OpenAI / Anthropic / Gemini）或本机安装登录 `claude`、`codex`、`agy` CLI（详见 [本地快速上手与排障](docs/guides/getting-started-and-troubleshooting.md)）
+## 3 分钟本地编译与启动
 
-## 快速开始
+### 1. 环境依赖
+- **Go 1.25+**（`CGO_ENABLED=0`）、`golangci-lint 2.x`、`protoc`、`hz`
+- **Node.js >= 22.18**（推荐 Node 24 LTS）与 **pnpm 10**
+
+### 2. 编译与启动
 
 ```bash
-# 1. 编译三二进制（ello-server、ello、ello-node；CGO_ENABLED=0，禁用 UPX）并安装前端依赖
+# 1. 编译 ello-server / ello / ello-node 三二进制，并将 ello-server 与 ello 暂存进 Electron 资源目录
 make build
-pnpm --dir client install
+bash server/script/build.sh --stage-electron
 
-# 2. 运行全仓离线质量门禁
-make check
+# 2. 安装前端依赖并一键拉起 Electron 40 桌面工作台（自动探测 ~/.ello/run/server.json 或托管自启 :18421）
+pnpm --dir client install
+pnpm --dir client desktop:dev
 ```
 
-启动本地开发环境：
+若只需纯浏览器联调，可在两个终端分别启动：
 
 ```bash
-# 方式 A：一键启动 Electron 40 桌面端（自动探测 ~/.ello/run/server.json 或拉起内置 ello-server :18421）
-bash server/script/build.sh --stage-electron
-pnpm --dir client desktop:dev
-
-# 方式 B：双终端分别启动 Go 控制面与 Web 开发服务器（http://127.0.0.1:5173）
 (cd server && go run ./cmd/ello-server serve --config conf/dev.yaml)
-pnpm --dir client --filter @ello/app dev
+pnpm --dir client --filter @ello/app dev   # 浏览器打开 http://127.0.0.1:5173，连接 http://127.0.0.1:18421
 ```
 
-## 常用命令
+### 3. 常用校验与回归命令
 
-| 命令 | 作用 |
+| 命令 | 说明 |
 | :--- | :--- |
-| `make check` | 全仓离线静态与单测门禁（`go-check` + `client-check` + `magpie-check`） |
-| `make build` | 执行 `bash server/script/build.sh` 编译 `ello-server`、`ello`、`ello-node` 三二进制 |
-| `make openapi` | 执行 `bash server/script/gen_idl.sh` 生成 Go DI 路由/DTO、`docs/openapi.json` 与 `cli/internal/api` |
-| `make storybook-check` | 构建 Storybook 10 并自动巡检全部 85 份 Story 在 Light/Dark 双主题下的渲染与 `axe-core` 无障碍合规 |
-| `./scripts/run-smoke.sh` | 动态端口 + 临时 `ELLO_HOME` 运行对接编译版 Go `ello-server` + 本地 `MockOpenAIServer` 的全量 Playwright E2E（10 份套件，零模型费用） |
-| `make app-go-e2e` | 等价于 `./scripts/run-smoke.sh`（编译版 Go `ello-server` 全栈 Playwright E2E） |
-| `./scripts/run-electron-smoke.sh` | 打包态 Electron 40 + 编译版 `ello-server` 真实桌面冒烟测试 |
+| `make check` | 全仓离线静态与单测总门禁（`go-check` 含 22 条 `archcheck` + `client-check` 含 179 份单测与 6 项 UI 守卫 + `magpie-check`） |
+| `make openapi` | 从 `idl/public/*.proto` 生成 Go 路由/DTO、`docs/openapi.json`（214 路径 / 267 操作）与 CLI 内嵌契约 |
+| `make storybook-check` | 6 路并发无头 Chromium 自动巡检全部 **81 份 `*.stories.tsx`** 在 Light/Dark 双主题下的渲染与 `axe-core` 无障碍合规 |
+| `make app-go-e2e` | 动态端口 + 隔离 `ELLO_HOME` 运行对接真实编译版 `ello-server` + `MockOpenAIServer` 的 **10 份** Playwright Web E2E |
+| `./scripts/run-electron-smoke.sh` | 打包态 Electron 40（`file://` 零 Vite）+ 编译版 `ello-server` 真实桌面窗口冒烟测试 |
 
-完整命令清单（含 `bash server/script/check_arch.sh` 与本地 Langfuse v4）见 [工程基础](docs/architecture/engineering.md) 与 [研发流程与三层验证 SOP](docs/sop/development-and-qa.md)。
+---
 
 ## 文档导航
 
-- [**全仓文档总导航（`docs/README.md`）**](docs/README.md)：**纵向 `docs/product/01..13` 全栈业务模块规范 + 横向 20 篇技术基础设施**双轨地图与速查表。
-- [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约、`ello schema` / `ello api --jq`、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 能力门控与 6 条防漂移门禁。
-- [本地快速上手、服务发现与排障指南](docs/guides/getting-started-and-troubleshooting.md)：环境准备、`run/server.json` 服务发现、四引擎配置与高频故障排查。
-- [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。
-- [前端与桌面端架构总览](docs/frontend/client-architecture.md) · [Electron 40 桌面端实现](docs/frontend/desktop-electron.md) · [前端数据流与实时同步](docs/frontend/data-flow-and-realtime-sync.md)：三层变焦路由、7 个扁平 Store、14 个 Feature 出口、冻结帧 IPC 与双通道实时同步。
-- [Go 后端与 CLI 工程规范](server/AGENTS.md) · [Client 开发规范](client/AGENTS.md)：跨端分层红线、4 项静态 UI 守卫与状态边界。
-- [桌面端设计规范（`DESIGN.md`）](DESIGN.md)：底板纸面层次、Light/Dark 语义 Token、6 条视觉硬禁令、四档响应宽度与动效曲线。
-- [全仓开发约束（`AGENTS.md`）](AGENTS.md)：架构北极星、提交规范与 L1/L2/L3 三层真机验证标准。
+- [**全仓技术文档总导航（`docs/README.md`）**](docs/README.md)：**13 篇 `docs/features/` 全栈特性技术设计方案 + 19 篇横向底层架构与 SOP** 完整索引与按模块速查地图。
+- **快速上手与开发实战**：[本地快速上手与排障指南](docs/guides/getting-started-and-troubleshooting.md) · [全栈开发实战（一条请求走读 + 8 步交付链路）](docs/guides/fullstack-feature-walkthrough.md)
+- **架构、内核与控制面**：[系统总览](docs/architecture/overview.md) · [工程基础](docs/architecture/engineering.md) · [控制面与鉴权](docs/backend/control-plane.md) · [41 表数据库 Schema](docs/backend/database-schema-and-migrations.md) · [四大实时流协议](docs/backend/realtime-streaming-protocols.md) · [四引擎协议](docs/backend/harness-protocols.md) · [AX-First CLI 与技能架构](docs/backend/cli-ax-and-skills-architecture.md) · [35 码错误与日志可观测](docs/operations/config-errors-and-observability.md)
+- **前端、桌面端与视觉设计系统**：[前端架构总览](docs/frontend/client-architecture.md) · [前端数据流与实时同步](docs/frontend/data-flow-and-realtime-sync.md) · [Electron 40 桌面端实现](docs/frontend/desktop-electron.md) · [**前端视觉设计系统（`DESIGN.md`）**](DESIGN.md)
+- **研发门禁与分模块工程契约**：[研发流程与 L1/L2/L3 验证 SOP](docs/sop/development-and-qa.md) · [前端测试与排障手册](docs/sop/frontend-testing-and-debugging.md) · [`AGENTS.md`](AGENTS.md) · [`server/AGENTS.md`](server/AGENTS.md) · [`cli/AGENTS.md`](cli/AGENTS.md) · [`client/AGENTS.md`](client/AGENTS.md)
