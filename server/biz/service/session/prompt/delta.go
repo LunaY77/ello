@@ -229,7 +229,7 @@ func (a *Assembler) scanTopicFingerprintsDir(
 	names := make([]string, 0, len(entries))
 	for _, ent := range entries {
 		name := ent.Name()
-		if strings.HasPrefix(name, ".") || strings.EqualFold(name, "MEMORY.md") {
+		if strings.HasPrefix(name, ".") || strings.EqualFold(name, "MEMORY.md") || strings.EqualFold(name, "archive.md") {
 			continue
 		}
 		if !strings.HasSuffix(strings.ToLower(name), ".md") {

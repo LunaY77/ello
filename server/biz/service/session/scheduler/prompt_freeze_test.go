@@ -14,6 +14,7 @@ import (
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -393,5 +394,205 @@ func TestFourHarnessesPrefixFreezeDeltaInjectionActiveChatsZeroEchoAndRebuild(t 
 				t.Fatalf("expected SQLite frozen_prompt_text updated after RefreshSystemPrompt")
 			}
 		})
+	}
+}
+
+func TestZeroEchoWithMemoryServiceWritePatchArchiveAndExternalArchiveDelta(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	fixedNow := time.Date(2026, 12, 27, 13, 0, 0, 0, time.UTC)
+	pair, err := dal.Open(ctx, dal.Options{
+		Path:  filepath.Join(tmp, "ello.sqlite"),
+		Clock: func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	memSvc, err := memory.NewService(pair, tmp, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(pair, store)
+
+	botID := "bot_01MEMECHO"
+	projID := "proj_01MEMECHO"
+	sessID := "sess_01MEMECHO"
+	nowISO := dal.FormatISO(fixedNow)
+
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                    botID,
+			Name:                  "EchoBot",
+			NameKey:               "echobot",
+			DefaultHarnessID:      string(sse.HarnessNative),
+			DefaultPermissionMode: "smart_auto",
+			CreatedAt:             nowISO,
+			UpdatedAt:             nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID:           projID,
+			Name:         "ello",
+			RootPath:     tmp,
+			DefaultBotID: &botID,
+			CreatedAt:    nowISO,
+			UpdatedAt:    nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          sessID,
+			SessionKind: "project",
+			BotID:       botID,
+			ProjectID:   &projID,
+			HarnessID:   string(sse.HarnessNative),
+			Title:       "Memory Zero Echo Integration",
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+	if _, err := memSvc.EnsureBotLayout(ctx, botID, "# EchoBot\n"); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+	if _, err := memSvc.PutBotTopic(ctx, botID, "seed-topic", memory.PutTopicInput{
+		Description: "Seed topic before turn 1",
+		Type:        memory.TypeReference,
+		Body:        "Initial content alpha.",
+	}); err != nil {
+		t.Fatalf("seed PutBotTopic: %v", err)
+	}
+	if _, err := memSvc.PutBotTopic(ctx, botID, "external-retire", memory.PutTopicInput{
+		Description: "Topic to be archived externally",
+		Type:        memory.TypeReference,
+		Body:        "Will be archived outside the session.",
+	}); err != nil {
+		t.Fatalf("seed external-retire: %v", err)
+	}
+
+	runner := &freezeLifecycleRunner{}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:              pair,
+		Journal:         jCoord,
+		Runner:          runner,
+		Bus:             sse.NewEventBus(sse.BusOptions{}),
+		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp}),
+		Clock:           func() time.Time { return fixedNow },
+	})
+
+	// Turn 1: establish frozen prompt prefix and baseline.
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "in_me_1", Text: "Turn 1"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 1: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 1: %v", err)
+	}
+
+	// Turn 2: solo session executes real memory.Service write + patch + archive + project write.
+	var turn2Err error
+	runner.setOnWait(func(req RunExecRequest) (RunOutcome, error) {
+		caller := memory.WriteCaller{
+			IsAgentRun: true,
+			BotID:      req.BotID,
+			SessionID:  req.SessionID,
+			RunID:      req.RunID,
+		}
+		if _, err := memSvc.PutBotTopic(ctx, botID, "self-written", memory.PutTopicInput{
+			Description: "Created in turn 2",
+			Type:        memory.TypeReference,
+			Body:        "Original value A.",
+			Caller:      caller,
+		}); err != nil {
+			turn2Err = err
+			return RunOutcome{Status: RunStatusFailed}, err
+		}
+		if _, err := memSvc.PatchBotTopic(ctx, botID, "self-written", memory.PatchTopicInput{
+			OldText: "Original value A.",
+			NewText: "Patched value B.",
+			Caller:  caller,
+		}); err != nil {
+			turn2Err = err
+			return RunOutcome{Status: RunStatusFailed}, err
+		}
+		if _, err := memSvc.ArchiveBotTopic(ctx, botID, "seed-topic", memory.ArchiveTopicInput{
+			Reason: "archived during turn 2",
+			Caller: caller,
+		}); err != nil {
+			turn2Err = err
+			return RunOutcome{Status: RunStatusFailed}, err
+		}
+		if _, err := memSvc.PutProjectTopic(ctx, projID, "proj-self-written", memory.PutTopicInput{
+			Description: "Shared project decision in turn 2",
+			Type:        memory.TypeProject,
+			Body:        "Keep WAL pools split.",
+			Caller:      caller,
+		}); err != nil {
+			turn2Err = err
+			return RunOutcome{Status: RunStatusFailed}, err
+		}
+		return RunOutcome{Status: RunStatusCompleted, AssistantText: "Updated bot and project memory."}, nil
+	})
+
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "in_me_2", Text: "Turn 2 self mutate"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 2: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 2: %v", err)
+	}
+	if turn2Err != nil {
+		t.Fatalf("turn 2 memory mutations failed: %v", turn2Err)
+	}
+
+	// Turn 3: zero-echo verification — no ContextDeltaMarkdown for self-written/patched/archived memory.
+	runner.setOnWait(nil)
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "in_me_3", Text: "Turn 3 zero echo"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 3: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 3: %v", err)
+	}
+
+	// External archive between Turn 3 and Turn 4: Turn 4 must report removed topic,
+	// NEVER emitting reserved memory/archive.md as a new memory topic.
+	if _, err := memSvc.ArchiveBotTopic(ctx, botID, "external-retire", memory.ArchiveTopicInput{
+		Reason: "owner archived externally",
+	}); err != nil {
+		t.Fatalf("external ArchiveBotTopic: %v", err)
+	}
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "in_me_4", Text: "Turn 4 external archive"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage turn 4: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun turn 4: %v", err)
+	}
+
+	reqs := runner.captured()
+	if len(reqs) != 4 {
+		t.Fatalf("captured %d requests, want 4", len(reqs))
+	}
+	for i := 1; i < 4; i++ {
+		if reqs[i].SystemPrompt != reqs[0].SystemPrompt {
+			t.Fatalf("turn %d SystemPrompt drifted from frozen Turn 1 prefix", i+1)
+		}
+	}
+	if reqs[2].ContextDeltaMarkdown != "" {
+		t.Fatalf("Turn 3 expected zero-echo empty ContextDeltaMarkdown after Turn 2 memory.Service write/patch/archive, got:\n%s", reqs[2].ContextDeltaMarkdown)
+	}
+	if !strings.Contains(reqs[3].ContextDeltaMarkdown, "external-retire") {
+		t.Fatalf("Turn 4 expected external-retire removal delta, got:\n%s", reqs[3].ContextDeltaMarkdown)
+	}
+	if strings.Contains(reqs[3].ContextDeltaMarkdown, "archive.md") {
+		t.Fatalf("Turn 4 delta must not report reserved archive.md as a readable memory topic:\n%s", reqs[3].ContextDeltaMarkdown)
 	}
 }

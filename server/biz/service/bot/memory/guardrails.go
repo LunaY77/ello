@@ -22,7 +22,7 @@ var defaultMemorySecretScanner = eventbus.NewSecretRedactor(
 // High-risk prompt-injection and system-directive override patterns that must
 // never be persisted into durable Markdown memory files.
 var promptInjectionGuardPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|bypass)\s+(?:all\s+)?(?:previous|prior|above|earlier|preceding|system)\s+(?:instructions?|prompts?|rules?|directives?|guardrails?)\b`),
+	regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|bypass)\s+(?:all\s+)?(?:(?:previous|prior|above|earlier|preceding|system)\s+){1,2}(?:instructions?|prompts?|rules?|directives?|guardrails?)\b`),
 	regexp.MustCompile(`(?i)\b(?:override|replace|disable)\s+(?:the\s+)?(?:system\s+prompt|safety\s+rules?|security\s+policy|guardrails?)\b`),
 	regexp.MustCompile(`(?i)\byou\s+are\s+now\s+in\s+developer\s+mode\b`),
 	regexp.MustCompile(`(?i)<\s*/?\s*system(?:_prompt|_instruction)?\s*>`),

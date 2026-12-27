@@ -157,9 +157,9 @@ func shouldFreezeFreshPrompt(
 	return false
 }
 
-// loadBotBoundProjects returns all non-archived projects explicitly bound to
+// LoadBotBoundProjects returns all non-archived projects explicitly bound to
 // botID (via projects.default_bot_id or bot_projects) in deterministic ID order.
-func (s *RunScheduler) loadBotBoundProjects(ctx context.Context, botID string) []sessionprompt.BoundProject {
+func (s *RunScheduler) LoadBotBoundProjects(ctx context.Context, botID string) []sessionprompt.BoundProject {
 	if s == nil || s.db == nil || s.db.ReaderDB == nil || strings.TrimSpace(botID) == "" {
 		return nil
 	}

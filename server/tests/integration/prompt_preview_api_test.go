@@ -285,7 +285,50 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 		t.Fatalf("expected first_run layer to disappear after assistant message exists")
 	}
 
-	// 7. Unknown session / bot returns 404.
+	// 7. Bind a project and write a project memory topic; verify Home session prompt-preview
+	// injects BOTH Bot MEMORY.md and bound Project MEMORY.md with Editable=false.
+	projID := "proj_01PREVIEW_BOUND"
+	nowISO := rt.DB.NowISO()
+	if err := rt.DB.WriterQuery.Project.WithContext(t.Context()).Create(&model.Project{
+		ID:           projID,
+		Name:         "PreviewBoundRepo",
+		RootPath:     t.TempDir(),
+		DefaultBotID: &createdBot.ID,
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}); err != nil {
+		t.Fatalf("seed bound project: %v", err)
+	}
+	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/projects/"+projID+"/memory/shared-contract", rt.APIToken, map[string]any{
+		"description": "Shared project OpenAPI contract",
+		"type":        "project",
+		"body":        "Always keep /v1/ control plane single-sourced.",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /v1/projects/:id/memory/shared-contract = %d (%s)", code, string(raw))
+	}
+	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/sessions/"+homeSID+"/prompt-preview", rt.APIToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/:sid/prompt-preview (with bound project) = %d (%s)", code, string(raw))
+	}
+	var boundPreview sessionmodel.PromptPreviewView
+	if err := json.Unmarshal(raw, &boundPreview); err != nil {
+		t.Fatalf("decode bound PromptPreviewView: %v", err)
+	}
+	var boundMemLayer *sessionmodel.PromptPreviewLayer
+	for _, l := range boundPreview.GetLayers() {
+		if l.GetCategory() == "memory" {
+			boundMemLayer = l
+			break
+		}
+	}
+	if boundMemLayer == nil || boundMemLayer.GetEditable() ||
+		!strings.Contains(boundMemLayer.GetContent(), "open-root-rule") ||
+		!strings.Contains(boundMemLayer.GetContent(), "shared-contract") {
+		t.Fatalf("expected Home session prompt-preview memory layer (editable=false) to include both bot & bound project MEMORY.md, got: %+v", boundMemLayer)
+	}
+
+	// 8. Unknown session / bot returns 404.
 	if code, _ := doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/sessions/sess_missing/prompt-preview", rt.APIToken, nil); code != http.StatusNotFound {
 		t.Fatalf("GET missing session prompt-preview = %d, want 404", code)
 	}

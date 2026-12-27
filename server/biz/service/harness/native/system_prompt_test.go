@@ -313,8 +313,20 @@ func TestNativeCacheControl20xDeterminismAndBuiltinMemorySearch(t *testing.T) {
 		}); cErr != nil {
 			return nil, cErr
 		}
-		return nil, tx.Project.WithContext(ctx).Create(&model.Project{
+		if cErr := tx.Project.WithContext(ctx).Create(&model.Project{
 			ID: projID, Name: "ello", RootPath: tmp, DefaultBotID: &botID, CreatedAt: now, UpdatedAt: now,
+		}); cErr != nil {
+			return nil, cErr
+		}
+		if cErr := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: "sess_det_1", SessionKind: "project", BotID: botID, ProjectID: &projID,
+			HarnessID: string(sse.HarnessNative), CreatedAt: now, UpdatedAt: now,
+		}); cErr != nil {
+			return nil, cErr
+		}
+		return nil, tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_det_1", SessionID: "sess_det_1", BotID: botID,
+			HarnessID: string(sse.HarnessNative), Status: "running", TriggerKind: "user", CreatedAt: now,
 		})
 	}); err != nil {
 		t.Fatalf("seed bot and project: %v", err)

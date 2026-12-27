@@ -236,7 +236,13 @@ func (a *Adapter) buildToolRegistry(
 	}
 	var memStore builtin.MemoryStore
 	if a.domain.Memory != nil && req.BotID != "" {
-		memStore = &botMemoryBridge{svc: a.domain.Memory, botID: req.BotID, projectID: req.ProjectID}
+		memStore = &botMemoryBridge{
+			svc:       a.domain.Memory,
+			botID:     req.BotID,
+			projectID: req.ProjectID,
+			sessionID: req.SessionID,
+			runID:     req.RunID,
+		}
 	}
 	skillSources := a.buildSkillSources(req, workDir)
 	var allowedSkills []string

@@ -922,7 +922,7 @@ func (s *RunScheduler) buildRunExecRequest(
 			ProjectID:           projID,
 			ProjectName:         projName,
 			ProjectRootPath:     projRootPath,
-			BoundProjects:       s.loadBotBoundProjects(ctx, sessRow.BotID),
+			BoundProjects:       s.LoadBotBoundProjects(ctx, sessRow.BotID),
 			WorktreeBranch:      wtBranch,
 			WorktreePath:        wtPath,
 			PermissionMode:      eff.PermissionMode,
