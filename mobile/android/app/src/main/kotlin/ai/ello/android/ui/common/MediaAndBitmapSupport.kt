@@ -6,8 +6,11 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -173,14 +176,17 @@ fun rememberDownsampledImageBitmap(
     maxDimensionPx: Int,
     bytesProvider: () -> ByteArray?,
 ): ImageBitmap? {
-    val imageBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        key1 = cacheKey,
-        key2 = maxDimensionPx,
-    ) {
-        value = withContext(Dispatchers.Default) {
-            val raw = bytesProvider() ?: return@withContext null
-            ElloMediaSupport.decodeDownsampledBitmap(raw, maxDimensionPx)?.asImageBitmap()
+    var imageBitmap by remember(cacheKey, maxDimensionPx) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(cacheKey, maxDimensionPx) {
+        imageBitmap = withContext(Dispatchers.Default) {
+            val raw = bytesProvider()
+            if (raw == null || raw.isEmpty()) {
+                null
+            } else {
+                ElloMediaSupport.decodeDownsampledBitmap(raw, maxDimensionPx)?.asImageBitmap()
+            }
         }
     }
     return imageBitmap
