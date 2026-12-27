@@ -413,7 +413,7 @@ class MobileDeckViewModelTest {
             fakeInbox.nextResolveResult = InboxActionResult.Resolved(
                 InboxResolveResponse(
                     item = offerItem.copy(state = InboxState.REJECTED),
-                    outcome = InboxResolutionOutcome.REJECTED,
+                    outcome = InboxResolutionOutcome.DENIED,
                 ),
             )
             vm2.resolveBotOffer(offerItem, approve = false)
