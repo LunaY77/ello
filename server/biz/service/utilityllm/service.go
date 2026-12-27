@@ -150,21 +150,14 @@ func NewService(opts Options) *Service {
 	// Always enforce no-redirect + netguard SSRF dial protection (permitting
 	// public IPs and local loopback gateways such as Ollama/vLLM while blocking
 	// cloud metadata, link-local, and RFC1918 DNS rebinding).
-	var baseTransport http.RoundTripper
-	timeout := defaultTimeout
-	if opts.HTTPClient != nil {
-		baseTransport = opts.HTTPClient.Transport
-		if opts.HTTPClient.Timeout > 0 {
-			timeout = opts.HTTPClient.Timeout
-		}
-	}
-	safeHTTP := &http.Client{
-		Transport: netguard.WrapRoundTripperWithPolicy(baseTransport, nil, netguard.DialPolicy{AllowLoopback: true}),
-		Timeout:   timeout,
+	safeHTTP := netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:    opts.HTTPClient,
+		Policy:  netguard.DialPolicy{AllowLoopback: true},
+		Timeout: defaultTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errRedirectDisallowed
 		},
-	}
+	})
 
 	svc := &Service{
 		customResolver:  opts.Resolver,

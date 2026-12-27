@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -470,8 +471,10 @@ func loadGitBaselineReleasedDigests(repoRoot, rel string) (releasedDigestsDoc, b
 	mergedSets := make(map[string]map[string]struct{})
 	foundAny := false
 	for _, ref := range refs {
-		cmd := exec.Command("git", "-C", repoRoot, "show", ref+":"+rel)
+		gitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(gitCtx, "git", "-C", repoRoot, "show", ref+":"+rel)
 		out, err := cmd.Output()
+		cancel()
 		if err != nil || len(bytes.TrimSpace(out)) == 0 {
 			continue
 		}

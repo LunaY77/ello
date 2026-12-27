@@ -39,6 +39,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/LunaY77/ello/server/tests/live"
 )
 
 const (
@@ -397,48 +399,7 @@ func waitForReadyFile(readyPath string, waitDone <-chan struct{}, timeout time.D
 // LLM provider endpoints, proxies, connectors, or developer credentials can
 // ever leak into spawned ello-server, ello, ello-node, or git child processes.
 func minimalSystemEnv(base []string) []string {
-	allowedExact := map[string]struct{}{
-		"PATH":                 {},
-		"SYSTEMROOT":           {},
-		"SYSTEMDRIVE":          {},
-		"WINDIR":               {},
-		"COMSPEC":              {},
-		"PATHEXT":              {},
-		"TEMP":                 {},
-		"TMP":                  {},
-		"TMPDIR":               {},
-		"LANG":                 {},
-		"TZ":                   {},
-		"TERM":                 {},
-		"USER":                 {},
-		"USERNAME":             {},
-		"LOGNAME":              {},
-		"OS":                   {},
-		"NUMBER_OF_PROCESSORS": {},
-	}
-	allowedPrefixes := []string{
-		"LC_",
-		"PROCESSOR_",
-	}
-	out := make([]string, 0, len(allowedExact)+4)
-	for _, kv := range base {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok || key == "" {
-			continue
-		}
-		upper := strings.ToUpper(key)
-		if _, keep := allowedExact[upper]; keep {
-			out = append(out, kv)
-			continue
-		}
-		for _, prefix := range allowedPrefixes {
-			if strings.HasPrefix(upper, prefix) {
-				out = append(out, kv)
-				break
-			}
-		}
-	}
-	return out
+	return live.CleanChildEnvFrom(base)
 }
 
 func emptyGitConfigPath(homeDir string) string {

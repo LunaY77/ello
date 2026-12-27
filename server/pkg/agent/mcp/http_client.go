@@ -33,10 +33,14 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func buildHTTPClient(cfg ServerConfig) *http.Client {
-	baseClient := newBaseHTTPClient(cfg)
 	initialURL, _ := url.Parse(cfg.URL)
 	initialOrigin := netguard.OriginOf(initialURL)
-	baseClient.CheckRedirect = buildRedirectPolicy(cfg, initialURL, initialOrigin, baseClient.CheckRedirect)
+	var callerPrev func(*http.Request, []*http.Request) error
+	if cfg.HTTPClient != nil {
+		callerPrev = cfg.HTTPClient.CheckRedirect
+	}
+	redirectPolicy := buildRedirectPolicy(cfg, initialURL, initialOrigin, callerPrev)
+	baseClient := newBaseHTTPClient(cfg, initialURL, redirectPolicy)
 
 	if len(cfg.Headers) == 0 {
 		return baseClient
@@ -64,25 +68,35 @@ func mcpDialPolicy(initialURL *url.URL) netguard.DialPolicy {
 	}
 }
 
-func newBaseHTTPClient(cfg ServerConfig) *http.Client {
-	initialURL, _ := url.Parse(cfg.URL)
+func newBaseHTTPClient(
+	cfg ServerConfig,
+	initialURL *url.URL,
+	checkRedirect func(*http.Request, []*http.Request) error,
+) *http.Client {
 	policy := mcpDialPolicy(initialURL)
 
 	if cfg.HTTPClient != nil {
 		// External HTTPClients must never bypass Proxy: nil or SSRF dial policy.
-		cp := *cfg.HTTPClient
-		cp.Transport = netguard.WrapRoundTripperWithPolicy(cp.Transport, net.DefaultResolver, policy)
-		return &cp
+		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+			Base:          cfg.HTTPClient,
+			Policy:        policy,
+			CheckRedirect: checkRedirect,
+		})
 	}
-	dialTimeout := min(cfg.EffectiveTimeout(), 15*time.Second)
-	tr := netguard.NewSafeHTTPTransport(dialTimeout, policy)
 	if cfg.Transport == TransportSSE {
 		// SSE streams are long-lived; enforce dial/handshake/header timeouts
 		// without setting http.Client.Timeout so active streams are never killed.
-		tr.ResponseHeaderTimeout = cfg.EffectiveTimeout()
-		return &http.Client{Transport: tr, Timeout: 0}
+		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+			Policy:                policy,
+			ResponseHeaderTimeout: cfg.EffectiveTimeout(),
+			CheckRedirect:         checkRedirect,
+		})
 	}
-	return &http.Client{Transport: tr, Timeout: cfg.EffectiveTimeout()}
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Policy:        policy,
+		Timeout:       cfg.EffectiveTimeout(),
+		CheckRedirect: checkRedirect,
+	})
 }
 
 // newMCPDialContext builds a unified netguard SSRF-hardened DialContext that

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,9 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 		}
 		args = append(args, filepath.ToSlash(rel))
 	}
-	cmd := exec.Command("protoc", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "protoc", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("protoc --openapi_out failed: %w\n%s", err, string(out))

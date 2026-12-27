@@ -73,6 +73,19 @@ func ScanIsolation(repoRoot, serverRoot string) ([]Finding, error) {
 		return nil, err
 	}
 	findings = append(findings, stubFindings...)
+
+	termFindings, err := scanRepoForbiddenTerms(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	findings = append(findings, termFindings...)
+
+	cliParallelFindings, err := scanParallelWithSetenv(filepath.Join(repoRoot, "cli"), "cli")
+	if err != nil {
+		return nil, err
+	}
+	findings = append(findings, cliParallelFindings...)
+
 	findings = append(findings, scanSkillDriftGates(repoRoot)...)
 	findings = append(findings, checkErrnoClientSync(repoRoot, serverRoot)...)
 	return findings, nil

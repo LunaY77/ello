@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync/atomic"
@@ -447,5 +448,179 @@ func TestWrapRoundTripperWithPolicyBlocksInjectedDialTLSContext(t *testing.T) {
 	}
 	if customTLSCalled.Load() {
 		t.Fatal("injected DialTLSContext was unexpectedly called")
+	}
+}
+
+func TestNewHTTPClientAndLoopbackClient(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// 1. NewLoopbackHTTPClient reaches 127.0.0.1, blocks 3xx redirects, and blocks non-loopback targets.
+	loopClient := NewLoopbackHTTPClient(2 * time.Second)
+	reqOK, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/ok", nil)
+	respOK, err := loopClient.Do(reqOK)
+	if err != nil {
+		t.Fatalf("NewLoopbackHTTPClient loopback GET failed: %v", err)
+	}
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK {
+		t.Fatalf("loopback status = %d, want 200", respOK.StatusCode)
+	}
+
+	reqRedir, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/redirect", nil)
+	respRedir, err := loopClient.Do(reqRedir)
+	if err != nil {
+		t.Fatalf("NewLoopbackHTTPClient redirect response error: %v", err)
+	}
+	_ = respRedir.Body.Close()
+	if respRedir.StatusCode != http.StatusFound {
+		t.Fatalf("expected redirect to stop with 302, got %d", respRedir.StatusCode)
+	}
+
+	reqLAN, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://10.0.0.1:80/probe", nil)
+	respLAN, err := loopClient.Do(reqLAN)
+	if respLAN != nil && respLAN.Body != nil {
+		_ = respLAN.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for non-loopback target on NewLoopbackHTTPClient, got %v", err)
+	}
+
+	// 2. NewHTTPClient with default policy blocks loopback and redirects by default.
+	pubClient := NewHTTPClient(HTTPClientOptions{Timeout: 2 * time.Second})
+	reqBlocked, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/ok", nil)
+	respBlocked, err := pubClient.Do(reqBlocked)
+	if respBlocked != nil && respBlocked.Body != nil {
+		_ = respBlocked.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected default NewHTTPClient to block loopback, got %v", err)
+	}
+}
+
+type stubIPResolver struct {
+	calls atomic.Int32
+	fn    func(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+func (s *stubIPResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	s.calls.Add(1)
+	return s.fn(ctx, network, host)
+}
+
+func TestNewHTTPClientResolverAndResponseHeaderTimeoutAllPaths(t *testing.T) {
+	t.Parallel()
+
+	// 1. Base == nil must invoke custom opts.Resolver rather than net.DefaultResolver.
+	blockedResolver := &stubIPResolver{
+		fn: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.42")}, nil
+		},
+	}
+	clientNilBase := NewHTTPClient(HTTPClientOptions{
+		Resolver:              blockedResolver,
+		Timeout:               2 * time.Second,
+		ResponseHeaderTimeout: 321 * time.Millisecond,
+	})
+	trNil, ok := clientNilBase.Transport.(*http.Transport)
+	if !ok || trNil.ResponseHeaderTimeout != 321*time.Millisecond {
+		t.Fatalf("Base==nil ResponseHeaderTimeout = %v, want 321ms", trNil.ResponseHeaderTimeout)
+	}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://custom.resolver.example/ping", nil)
+	resp, err := clientNilBase.Do(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked from custom Resolver, got %v", err)
+	}
+	if blockedResolver.calls.Load() == 0 {
+		t.Fatal("expected custom opts.Resolver to be called when Base == nil")
+	}
+
+	// 2. Base != nil (both nil Transport and *http.Transport) must honor
+	//    opts.ResponseHeaderTimeout and custom opts.Resolver without mutating caller Transport.
+	origTr := &http.Transport{ResponseHeaderTimeout: 5 * time.Second}
+	for _, tc := range []struct {
+		name string
+		base *http.Client
+	}{
+		{"base_with_nil_transport", &http.Client{}},
+		{"base_with_std_transport", &http.Client{Transport: origTr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res := &stubIPResolver{
+				fn: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr("10.0.0.99")}, nil
+				},
+			}
+			c := NewHTTPClient(HTTPClientOptions{
+				Base:                  tc.base,
+				Resolver:              res,
+				ResponseHeaderTimeout: 456 * time.Millisecond,
+			})
+			tr, ok := c.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("expected *http.Transport, got %T", c.Transport)
+			}
+			if tr.ResponseHeaderTimeout != 456*time.Millisecond {
+				t.Fatalf("Base!=nil ResponseHeaderTimeout = %v, want 456ms", tr.ResponseHeaderTimeout)
+			}
+			if origTr.ResponseHeaderTimeout != 5*time.Second {
+				t.Fatalf("caller original Transport was mutated: %v", origTr.ResponseHeaderTimeout)
+			}
+			r, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://base.resolver.example/ping", nil)
+			outResp, rErr := c.Do(r)
+			if outResp != nil && outResp.Body != nil {
+				_ = outResp.Body.Close()
+			}
+			if !errors.Is(rErr, ErrSSRFBlocked) || res.calls.Load() == 0 {
+				t.Fatalf("expected custom Resolver SSRF block on %s, got err=%v calls=%d", tc.name, rErr, res.calls.Load())
+			}
+		})
+	}
+}
+
+func TestLoopbackHTTPClientRejectsMixedNonLoopbackBeforeDial(t *testing.T) {
+	t.Parallel()
+
+	for _, badIP := range []string{"10.0.0.1", "93.184.216.34"} {
+		t.Run("mixed_with_"+badIP, func(t *testing.T) {
+			t.Parallel()
+			var dialCount atomic.Int32
+			resolver := &stubIPResolver{
+				fn: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("127.0.0.1"),
+						netip.MustParseAddr(badIP),
+					}, nil
+				},
+			}
+			client := newLoopbackHTTPClientWith(2*time.Second, resolver, func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCount.Add(1)
+				return nil, errors.New("dial must never be attempted when any resolved IP is non-loopback")
+			})
+
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://localhost:8080/health", nil)
+			resp, err := client.Do(req)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if !errors.Is(err, ErrSSRFBlocked) {
+				t.Fatalf("expected ErrSSRFBlocked for [127.0.0.1, %s], got %v", badIP, err)
+			}
+			if dialCount.Load() != 0 {
+				t.Fatalf("expected zero dial attempts on mixed DNS response, got dialCount=%d", dialCount.Load())
+			}
+		})
 	}
 }

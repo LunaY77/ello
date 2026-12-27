@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -263,24 +262,11 @@ func dialPolicyForEndpoint(target *url.URL) netguard.DialPolicy {
 }
 
 func newHardenedNoRedirectHTTPClient(base *http.Client, target *url.URL, timeout time.Duration) *http.Client {
-	policy := dialPolicyForEndpoint(target)
-	noRedirect := func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	if base == nil {
-		return &http.Client{
-			Transport:     netguard.NewSafeHTTPTransport(min(timeout, 10*time.Second), policy),
-			Timeout:       timeout,
-			CheckRedirect: noRedirect,
-		}
-	}
-	cloned := *base
-	if cloned.Timeout <= 0 {
-		cloned.Timeout = timeout
-	}
-	cloned.Transport = netguard.WrapRoundTripperWithPolicy(cloned.Transport, net.DefaultResolver, policy)
-	cloned.CheckRedirect = noRedirect
-	return &cloned
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:    base,
+		Policy:  dialPolicyForEndpoint(target),
+		Timeout: timeout,
+	})
 }
 
 func spanToJSONLRecord(sp sdktrace.ReadOnlySpan) jsonlSpanRecord {

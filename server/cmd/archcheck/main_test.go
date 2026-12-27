@@ -729,3 +729,99 @@ func TestCheckErrnoOwnerCompletenessFailClosed(t *testing.T) {
 		t.Fatalf("expected fail-closed finding for host.unmapped_runtime, got: %+v", findings)
 	}
 }
+
+func TestArchcheckForbiddenTermsAndTestStoryExemptions(t *testing.T) {
+	t.Run("exempts_all_test_and_story_files_with_legacy_or_older_prose", func(t *testing.T) {
+		repoRoot, serverRoot := makeCleanRepoFixture(t)
+		writeFixture(t, serverRoot, "biz/service/demo/retention.go", "package demo\n// Prune entries older than 30 days.\nfunc Prune() {}\n")
+		writeFixture(t, repoRoot, "docs/product/retention.md", "# Retention\nEntries older than 30 days are archived.\n")
+		sample := "// Verify legacy format and older payload compatibility during redesign (ported from fixture)\n"
+		writeFixture(t, serverRoot, "biz/service/demo/retention_test.go", "package demo\n"+sample+"func TestLegacy() {}\n")
+		writeFixture(t, repoRoot, "cli/internal/commands/demo_test.go", "package commands\n"+sample+"func TestCLILegacy() {}\n")
+		writeFixture(t, repoRoot, "client/packages/app/src/features/demo/model.test.ts", sample+"export const ok = true;\n")
+		writeFixture(t, repoRoot, "client/packages/app/src/features/demo/View.test.tsx", sample+"export const View = () => null;\n")
+		writeFixture(t, repoRoot, "client/packages/app/src/features/demo/View.stories.tsx", sample+"export default { title: 'Demo/Legacy' };\n")
+		writeFixture(t, repoRoot, "client/packages/app/src/features/demo/flow.spec.ts", sample+"export const spec = 1;\n")
+		writeFixture(t, repoRoot, "client/packages/app/src/features/demo/Flow.spec.tsx", sample+"export const FlowSpec = () => null;\n")
+		var out bytes.Buffer
+		if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {
+			t.Fatalf("expected test/story files and 'older' prose to pass, got:\n%v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, relRoot, relPath, content string
+	}{
+		{"server_go_legacy", "server", "biz/service/demo/bad.go", "package demo\n// Handles legacy fallback.\nfunc Run() {}\n"},
+		{"cli_go_ported_from", "repo", "cli/cmd/ello/bad.go", "package main\n// Ported from old tool.\nfunc helper() {}\n"},
+		{"idl_proto_redesign", "repo", "idl/public/demo.proto", "syntax = \"proto3\";\n// Layout redesign message.\nmessage Demo {}\n"},
+		{"docs_md_legacy", "repo", "docs/guides/overview.md", "# Overview\nAvoid the legacy connector bridge.\n"},
+		{"client_ts_redesign", "repo", "client/packages/app/src/features/demo/panel.ts", "// Sidebar redesign controller\nexport const panel = 1;\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoRoot, serverRoot := makeCleanRepoFixture(t)
+			root := repoRoot
+			if tc.relRoot == "server" {
+				root = serverRoot
+			}
+			writeFixture(t, root, tc.relPath, tc.content)
+			var out bytes.Buffer
+			if err := run([]string{"--root", serverRoot}, &out, &out); err == nil || !strings.Contains(err.Error(), "["+ruleNoMigrationTraces+"]") {
+				t.Fatalf("expected [%s] violation for %s, got: %v", ruleNoMigrationTraces, tc.relPath, err)
+			}
+		})
+	}
+}
+
+func TestArchcheckNewASTStaticGuards(t *testing.T) {
+	t.Run("legitimate_http_pointer_gopool_and_disjoint_test_funcs_pass", func(t *testing.T) {
+		_, serverRoot := makeCleanRepoFixture(t)
+		writeFixture(t, serverRoot, "pkg/netguard/client.go", "package netguard\nimport \"net/http\"\nfunc NewSafe() *http.Client { return &http.Client{} }\n")
+		writeFixture(t, serverRoot, "biz/service/demo/caller.go", "package demo\nimport \"net/http\"\ntype Caller struct { c *http.Client; pool []*http.Client; byKey map[string]*http.Client }\nfunc NewCaller(c *http.Client) *Caller { return &Caller{c: c, pool: []*http.Client{c}, byKey: map[string]*http.Client{\"a\": c}} }\n")
+		writeFixture(t, serverRoot, "biz/handler/demo/async.go", "package demo\nfunc Dispatch(run func(func())) { run(func() {}) }\n")
+		writeFixture(t, serverRoot, "biz/handler/demo/async_test.go", `package demo
+import ("net/http"; "testing")
+func TestHandlerAsync(t *testing.T) { t.Parallel(); _ = &http.Client{}; ch := make(chan struct{}); go func() { close(ch) }(); <-ch }
+func TestHandlerEnvSerial(t *testing.T) { t.Setenv("DEMO_ENV", "1") }
+func TestSubtestSiblingsDisjoint(t *testing.T) {
+	t.Run("parallel_branch", func(t *testing.T) { t.Parallel() })
+	t.Run("serial_env_branch", func(t *testing.T) { t.Setenv("DEMO_ENV", "2") })
+}
+`)
+		var out bytes.Buffer
+		if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {
+			t.Fatalf("expected legitimate patterns to pass new AST guards, got:\n%v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, relPath, content, wantRule string
+	}{
+		{"raw_http_client_lit", "biz/service/demo/raw.go", "package demo\nimport \"net/http\"\nfunc Bad() *http.Client { return &http.Client{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_aliased", "pkg/demo/raw.go", "package demo\nimport h \"net/http\"\nfunc Bad() h.Client { return h.Client{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_type_alias", "biz/service/demo/type_alias.go", "package demo\nimport \"net/http\"\ntype myClient = http.Client\nfunc Bad() *http.Client { return &myClient{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_defined_type", "biz/service/demo/defined_type.go", "package demo\nimport \"net/http\"\ntype myClient http.Client\nfunc Bad() myClient { return myClient{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_slice_elided", "biz/service/demo/slice_elided.go", "package demo\nimport \"net/http\"\nfunc Bad() []http.Client { return []http.Client{{}} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_map_elided", "pkg/demo/map_elided.go", "package demo\nimport \"net/http\"\nfunc Bad() map[string]http.Client { return map[string]http.Client{\"x\": {}} }\n", ruleNoRawHTTPClient},
+		{"raw_http_new_client", "biz/service/demo/new.go", "package demo\nimport \"net/http\"\nfunc Bad() *http.Client { return new(http.Client) }\n", ruleNoRawHTTPClient},
+		{"raw_http_default_client", "biz/service/demo/def.go", "package demo\nimport \"net/http\"\nvar Bad = http.DefaultClient\n", ruleNoRawHTTPClient},
+		{"raw_http_default_transport", "biz/service/demo/def_tr.go", "package demo\nimport \"net/http\"\nvar Bad = http.DefaultTransport\n", ruleNoRawHTTPClient},
+		{"raw_http_func_param_value", "biz/service/demo/fn_param.go", "package demo\nimport \"net/http\"\nfunc Bad(c http.Client) { _ = c }\n", ruleNoRawHTTPClient},
+		{"raw_http_func_named_return", "pkg/demo/fn_ret.go", "package demo\nimport \"net/http\"\nfunc Bad() (c http.Client) { return }\n", ruleNoRawHTTPClient},
+		{"raw_http_direct_funcs", "pkg/demo/calls.go", "package demo\nimport \"net/http\"\nfunc Bad() { _, _ = http.Get(\"https://x\"); _, _ = http.Post(\"https://x\", \"\", nil); _, _ = http.PostForm(\"https://x\", nil); _, _ = http.Head(\"https://x\") }\n", ruleNoRawHTTPClient},
+		{"raw_go_in_handler", "biz/handler/demo/bad_go.go", "package demo\nfunc BadHandler() { go func() {}() }\n", ruleNoRawGoInHandler},
+		{"parallel_setenv_same", "biz/service/demo/c1_test.go", "package demo\nimport \"testing\"\nfunc TestC1(t *testing.T) { t.Parallel(); t.Setenv(\"K\", \"V\") }\n", ruleNoParallelWithSetenv},
+		{"parallel_parent_setenv_child", "biz/service/demo/c2_test.go", "package demo\nimport \"testing\"\nfunc TestC2(t *testing.T) { t.Parallel(); t.Run(\"sub\", func(t *testing.T) { t.Setenv(\"K\", \"V\") }) }\n", ruleNoParallelWithSetenv},
+		{"setenv_parent_parallel_child", "biz/service/demo/c3_test.go", "package demo\nimport \"testing\"\nfunc TestC3(t *testing.T) { t.Setenv(\"K\", \"V\"); t.Run(\"sub\", func(t *testing.T) { t.Parallel() }) }\n", ruleNoParallelWithSetenv},
+		{"subtest_parallel_and_setenv", "pkg/demo/c4_test.go", "package demo\nimport \"testing\"\nfunc TestC4(t *testing.T) { t.Run(\"sub\", func(t *testing.T) { t.Parallel(); t.Setenv(\"K\", \"V\") }) }\n", ruleNoParallelWithSetenv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, serverRoot := makeCleanRepoFixture(t)
+			writeFixture(t, serverRoot, tc.relPath, tc.content)
+			var out bytes.Buffer
+			if err := run([]string{"--root", serverRoot}, &out, &out); err == nil || !strings.Contains(err.Error(), "["+tc.wantRule+"]") {
+				t.Fatalf("expected [%s] violation for %s, got: %v", tc.wantRule, tc.relPath, err)
+			}
+		})
+	}
+}
