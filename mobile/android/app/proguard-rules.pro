@@ -1,8 +1,9 @@
 # ---------------------------------------------------------------------------
 # Kotlinx Serialization & Ello Contract DTOs
 # ---------------------------------------------------------------------------
--keepattributes *Annotation*, InnerClasses, Signature, RuntimeVisibleAnnotations
+-keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature, RuntimeVisibleAnnotations
 -dontnote kotlinx.serialization.AnnotationsKt
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;

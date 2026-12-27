@@ -277,8 +277,8 @@ object BotAvatarResolver {
 /**
  * 100% circular borderless Bot avatar (`22/34/36/38/48.dp`).
  *
- * - Automatically resolves `preset:*` drawables from `drawable-nodpi`, safe raster `data:image/*`
- *   bitmaps, or deterministic circular monograms;
+ * - Automatically resolves `preset:*` drawables from `drawable-nodpi`, safe raster `data:image`
+ *   data URLs (`png`, `jpeg`, `webp`, `gif`), or deterministic circular monograms;
  * - Applies `0.92f` luminance/saturation calming matrix in Dark theme;
  * - Applies `0.62f` opacity when [paused] is true;
  * - Overlays optional [statusDot] at bottom-right with [statusRingColor] cutout.

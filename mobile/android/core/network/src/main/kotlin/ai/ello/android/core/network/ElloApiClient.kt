@@ -114,7 +114,7 @@ class ApiHttpException(
 typealias ElloHttpException = ApiHttpException
 
 /**
- * Shared OkHttp REST client for all `ello-server` `/v1/*` endpoints consumed by the Android companion app.
+ * Shared OkHttp REST client for all `ello-server` `/v1` REST endpoints consumed by the Android companion app.
  *
  * Uses per-host credentials from [EncryptedHostStore] for authenticated calls, never attaches
  * existing Bearer tokens to `POST /v1/pairing/exchange`, and isolates HTTP 401 revocation to the
