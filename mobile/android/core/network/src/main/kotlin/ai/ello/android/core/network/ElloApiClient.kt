@@ -517,8 +517,9 @@ class ElloApiClient @Inject constructor(
                     )
                 }
                 val fileResp = textResult.getOrNull()
-                if (fileResp != null && !fileResp.isBinary && fileResp.content != null) {
-                    return fileResp.content.toByteArray(Charsets.UTF_8)
+                val textContent = fileResp?.content
+                if (fileResp != null && !fileResp.isBinary && textContent != null) {
+                    return textContent.toByteArray(Charsets.UTF_8)
                 }
                 val textErr = textResult.exceptionOrNull()
                 if (textErr is ApiHttpException && textErr.isUnauthorized) throw textErr

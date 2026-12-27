@@ -208,6 +208,7 @@ class ProcessDeathAndNotificationsTest {
             ): InboxResolveResponse {
                 throw ApiHttpException(
                     statusCode = 409,
+                    responseBody = """{"detail":"changed"}""",
                     classified = ClassifiedApiError.InboxParameterChanged("提案内容已更新，请核对最新内容后再确认"),
                 )
             }
@@ -253,6 +254,7 @@ class ProcessDeathAndNotificationsTest {
                 sessionKind = SessionKind.BTW,
                 title = "旧边聊",
                 lastMessagePreview = "旧消息",
+                createdAt = "2026-12-27T07:00:00Z",
                 updatedAt = "2026-12-27T08:00:00Z",
             ),
             SessionView(
@@ -267,6 +269,7 @@ class ProcessDeathAndNotificationsTest {
                     status = RunStatus.WAITING_FOR_USER,
                     currentActivity = "等待你确认发布说明",
                 ),
+                createdAt = "2026-12-27T09:00:00Z",
                 updatedAt = "2026-12-27T10:15:00Z",
             ),
         )

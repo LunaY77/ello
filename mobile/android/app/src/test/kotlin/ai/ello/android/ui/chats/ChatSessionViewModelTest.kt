@@ -517,6 +517,7 @@ class ChatSessionViewModelTest {
             fakeInbox.nextRefreshResult = Result.failure(
                 ApiHttpException(
                     statusCode = 401,
+                    responseBody = """{"detail":"revoked"}""",
                     classified = ClassifiedApiError.UnauthorizedHostRevoked("凭据已失效"),
                 ),
             )

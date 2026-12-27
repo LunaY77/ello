@@ -56,6 +56,7 @@ class WorkItemRepository @Inject constructor(
         ownerBotId = ownerBotId,
         query = query,
         cursor = null,
+        limit = ActiveHostCoordinator.WORK_ITEMS_PAGE_SIZE,
     ).map { it.items }
 
     override suspend fun fetchWorkItemsPage(

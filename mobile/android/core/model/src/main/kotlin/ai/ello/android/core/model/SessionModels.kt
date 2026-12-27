@@ -223,8 +223,8 @@ data class SessionView(
     @SerialName("work_item_count") val workItemCount: Int = 0,
     @SerialName("active_run") val activeRun: ActiveRunSummary? = null,
     val revision: Long = 1L,
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("updated_at") val updatedAt: String,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 typealias SessionResponse = SessionView

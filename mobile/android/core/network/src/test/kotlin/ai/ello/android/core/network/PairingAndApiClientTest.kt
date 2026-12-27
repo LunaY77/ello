@@ -567,7 +567,7 @@ class PairingAndApiClientTest {
             produceFile = { File(tempFolder.newFolder(), "sse_art_${UUID.randomUUID()}.preferences_pb") },
         )
         val hostStore = EncryptedHostStore(dataStore, InMemoryTinkAeadProvider())
-        val sseClient = SseStreamClient(httpClient, hostStore)
+        val sseClient = SseStreamClient(httpClient)
         assertEquals(45_000L, sseClient.readTimeoutMillis)
 
         val apiClient = ElloApiClient(httpClient, hostStore)
@@ -616,7 +616,7 @@ class PairingAndApiClientTest {
         // 3) listSessions with botId = null omits bot_id query parameter for whole-host activity hydration
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"items":[{"id":"ses_1","bot_id":"bot_dev","bot_name":"developer-mac","session_kind":"home","harness_id":"native","title":"主会话","last_message_preview":"已完成修复","latest_seq":12,"updated_at":"2026-12-27T10:00:00Z"}],"has_more":false}""",
+                """{"items":[{"id":"ses_1","bot_id":"bot_dev","bot_name":"developer-mac","session_kind":"home","harness_id":"native","title":"主会话","last_message_preview":"已完成修复","latest_seq":12,"created_at":"2026-12-27T09:00:00Z","updated_at":"2026-12-27T10:00:00Z"}],"has_more":false}""",
             ),
         )
         val sessionsResp = apiClient.listSessions(host, botId = null, includeHome = true, limit = 200)
