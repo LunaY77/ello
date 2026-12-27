@@ -63,18 +63,18 @@ class InboxRepository @Inject constructor(
     private val apiClient: ElloApiClient,
     private val inboxDao: InboxDao,
     private val hostCoordinator: ActiveHostCoordinator,
-) {
+) : InboxActionSource {
     /** Per-host ordered list of skipped card IDs moved to the tail of the Mobile Deck. */
     private val _skippedToTailIds = MutableStateFlow<List<String>>(emptyList())
     val skippedToTailIds: StateFlow<List<String>> = _skippedToTailIds.asStateFlow()
 
     /** Card IDs folded via `稍后` inside `ChatSessionScreen` while preserving unsent drafts. */
     private val _deferredChatCardIds = MutableStateFlow<Set<String>>(emptySet())
-    val deferredChatCardIds: StateFlow<Set<String>> = _deferredChatCardIds.asStateFlow()
+    override val deferredChatCardIds: StateFlow<Set<String>> = _deferredChatCardIds.asStateFlow()
 
     /** Card IDs currently flagged as `needsRefresh = true` after a `409` parameter change. */
     private val _needsRefreshCardIds = MutableStateFlow<Set<String>>(emptySet())
-    val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefreshCardIds.asStateFlow()
+    override val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefreshCardIds.asStateFlow()
 
     /** Moves [itemId] to the tail of the Mobile Deck queue (`跳过`). */
     fun skipCardToTail(itemId: String) {
@@ -84,12 +84,12 @@ class InboxRepository @Inject constructor(
     }
 
     /** Collapses [itemId] in the chat stream (`稍后`) so the floating pill composer reappears. */
-    fun deferChatApproval(itemId: String) {
+    override fun deferChatApproval(itemId: String) {
         _deferredChatCardIds.update { it + itemId }
     }
 
     /** Re-expands a previously folded chat approval card (`● 需要你`). */
-    fun reopenDeferredChatApproval(itemId: String) {
+    override fun reopenDeferredChatApproval(itemId: String) {
         _deferredChatCardIds.update { it - itemId }
     }
 
@@ -109,7 +109,7 @@ class InboxRepository @Inject constructor(
     }
 
     /** Explicitly refreshes a single Inbox card from `GET /v1/inbox/{id}` after a `409` parameter change. */
-    suspend fun refreshSingleItem(
+    override suspend fun refreshSingleItem(
         host: HostProfile,
         itemId: String,
     ): Result<InboxItemView?> = runCatching {
@@ -130,7 +130,7 @@ class InboxRepository @Inject constructor(
         }
     }
 
-    suspend fun resolve(
+    override suspend fun resolve(
         host: HostProfile,
         itemId: String,
         request: InboxResolveRequest,

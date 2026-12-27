@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,17 +111,22 @@ fun ChatFloatingApprovalCard(
     onDeferLater: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isSubmitting: Boolean = false,
     needsRefresh: Boolean = false,
     onRefreshLatest: (() -> Unit)? = null,
 ) {
     val elloColors = ElloTheme.colors
     val details = remember(item) { InboxPayloadExtractor.extractReviewDetails(item) }
-    val primaryLabel = when (item.kind) {
-        InboxKind.CMD -> "允许一次"
-        InboxKind.BROWSER_WRITE -> "允许本次操作"
-        InboxKind.COMPUTER_FOREGROUND -> "允许执行"
-        InboxKind.BROWSER_HANDOFF -> "已在桌面端完成"
-        else -> "允许执行"
+    val primaryLabel = if (isSubmitting) {
+        "正在提交…"
+    } else {
+        when (item.kind) {
+            InboxKind.CMD -> "允许一次"
+            InboxKind.BROWSER_WRITE -> "允许本次操作"
+            InboxKind.COMPUTER_FOREGROUND -> "允许执行"
+            InboxKind.BROWSER_HANDOFF -> "已在桌面端完成"
+            else -> "允许执行"
+        }
     }
 
     Surface(
@@ -208,21 +212,21 @@ fun ChatFloatingApprovalCard(
                     ElloPrimaryButton(
                         text = primaryLabel,
                         onClick = onAllowOnce,
-                        enabled = enabled && item.isActionable,
+                        enabled = enabled && !isSubmitting && item.isActionable,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (item.kind == InboxKind.CMD && onAllowSession != null) {
                         ElloSecondaryButton(
                             text = "本会话允许同类命令",
                             onClick = onAllowSession,
-                            enabled = enabled && item.isActionable,
+                            enabled = enabled && !isSubmitting && item.isActionable,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     ElloTextActionButton(
                         text = if (item.kind == InboxKind.BROWSER_HANDOFF) "取消本次接力" else "拒绝",
                         onClick = onDeny,
-                        enabled = enabled && item.isActionable,
+                        enabled = enabled && !isSubmitting && item.isActionable,
                         color = elloColors.dotError,
                         modifier = Modifier.fillMaxWidth(),
                     )

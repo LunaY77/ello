@@ -70,6 +70,7 @@ data class SessionSwitcherEntry(
     val isCurrent: Boolean = false,
     val isRunning: Boolean = false,
     val needsYouCount: Int = 0,
+    val trailingStatusText: String? = null,
 )
 
 /**
@@ -227,15 +228,27 @@ private fun SessionSwitcherWellGroup(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                when {
-                    entry.needsYouCount > 0 -> NeedsYouNumericBadge(count = entry.needsYouCount)
-                    entry.isRunning -> StatusDot(kind = StatusDotKind.RUNNING)
-                    entry.isCurrent -> Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "当前会话",
-                        tint = elloColors.link,
-                        modifier = Modifier.size(18.dp),
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        entry.needsYouCount > 0 -> NeedsYouNumericBadge(count = entry.needsYouCount)
+                        entry.isRunning -> StatusDot(kind = StatusDotKind.RUNNING)
+                        !entry.trailingStatusText.isNullOrBlank() -> Text(
+                            text = entry.trailingStatusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = elloColors.textMuted,
+                        )
+                    }
+                    if (entry.isCurrent) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "当前会话",
+                            tint = elloColors.link,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

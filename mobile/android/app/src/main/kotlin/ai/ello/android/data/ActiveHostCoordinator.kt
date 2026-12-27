@@ -80,7 +80,7 @@ class ActiveHostCoordinator @Inject constructor(
     private val workItemDao: WorkItemDao,
     private val syncCursorDao: SyncCursorDao,
     private val cacheCleaner: HostCacheCleaner,
-) {
+) : HostStateSource {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSyncJob: Job? = null
     private var calmDebounceJob: Job? = null
@@ -89,13 +89,13 @@ class ActiveHostCoordinator @Inject constructor(
     @Volatile
     private var lastSyncedEpochMs: Long = 0L
 
-    val hosts: StateFlow<List<HostProfile>> = hostStore.hostProfiles.stateIn(
+    override val hosts: StateFlow<List<HostProfile>> = hostStore.hostProfiles.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = emptyList(),
     )
 
-    val activeHost: StateFlow<HostProfile?> = combine(
+    override val activeHost: StateFlow<HostProfile?> = combine(
         hostStore.hostProfiles,
         hostStore.activeHostId,
     ) { profiles, activeId ->
@@ -124,10 +124,10 @@ class ActiveHostCoordinator @Inject constructor(
     val connectionState: StateFlow<SyncConnectionState> = _connectionState.asStateFlow()
 
     private val _calmConnectionState = MutableStateFlow<CalmConnectionState>(CalmConnectionState.Connecting)
-    val calmConnectionState: StateFlow<CalmConnectionState> = _calmConnectionState.asStateFlow()
+    override val calmConnectionState: StateFlow<CalmConnectionState> = _calmConnectionState.asStateFlow()
 
     private val _liveRunActivities = MutableStateFlow<Map<String, GlobalRunActivityPayload>>(emptyMap())
-    val liveRunActivities: StateFlow<Map<String, GlobalRunActivityPayload>> = _liveRunActivities.asStateFlow()
+    override val liveRunActivities: StateFlow<Map<String, GlobalRunActivityPayload>> = _liveRunActivities.asStateFlow()
 
     private val _onlineNodes = MutableStateFlow<List<HostInfo>>(emptyList())
     val onlineNodes: StateFlow<List<HostInfo>> = _onlineNodes.asStateFlow()
@@ -141,23 +141,23 @@ class ActiveHostCoordinator @Inject constructor(
     private val _usageReport = MutableStateFlow<UsageReportResponse?>(null)
     val usageReport: StateFlow<UsageReportResponse?> = _usageReport.asStateFlow()
 
-    val folders: Flow<List<BotFolderEntity>> = activeHost.flatMapLatest { host ->
+    override val folders: Flow<List<BotFolderEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else botDao.observeFolders(host.id)
     }
 
-    val bots: Flow<List<BotEntity>> = activeHost.flatMapLatest { host ->
+    override val bots: Flow<List<BotEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else botDao.observeBots(host.id)
     }
 
-    val pendingInbox: Flow<List<InboxItemEntity>> = activeHost.flatMapLatest { host ->
+    override val pendingInbox: Flow<List<InboxItemEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else inboxDao.observePending(host.id)
     }
 
-    val pendingInboxCount: Flow<Int> = activeHost.flatMapLatest { host ->
+    override val pendingInboxCount: Flow<Int> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(0) else inboxDao.observePendingCount(host.id)
     }
 
-    val workItems: Flow<List<WorkItemEntity>> = activeHost.flatMapLatest { host ->
+    override val workItems: Flow<List<WorkItemEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else workItemDao.observeWorkItems(host.id)
     }
 
@@ -195,13 +195,13 @@ class ActiveHostCoordinator @Inject constructor(
         scope.launch { hostStore.setBackgroundApprovalAlerts(enabled) }
     }
 
-    fun switchHost(hostProfileId: String) {
+    override fun switchHost(hostProfileId: String) {
         scope.launch {
             hostStore.setActiveHost(hostProfileId)
         }
     }
 
-    fun retrySync() {
+    override fun retrySync() {
         val current = activeHost.value ?: return
         restartHostScope(current)
     }
@@ -220,7 +220,7 @@ class ActiveHostCoordinator @Inject constructor(
         }
     }
 
-    fun refreshAll() {
+    override fun refreshAll() {
         val current = activeHost.value ?: return
         scope.launch {
             runCatching {
@@ -578,7 +578,7 @@ class ActiveHostCoordinator @Inject constructor(
      * Handles HTTP 401 from ANY channel: clears ONLY [hostProfileId]'s credentials, transitions to
      * [SyncConnectionState.Unauthorized401], and stops ONLY that host's Global SSE sync job.
      */
-    suspend fun handleUnauthorized401(hostProfileId: String) {
+    override suspend fun handleUnauthorized401(hostProfileId: String) {
         hostStore.clearCredentialsForHost(hostProfileId)
         if (activeHost.value?.id == hostProfileId) {
             coalescedBootstrapJob?.cancel()
@@ -680,7 +680,7 @@ class ActiveHostCoordinator @Inject constructor(
         }
     }
 
-    suspend fun refreshInbox(host: HostProfile) {
+    override suspend fun refreshInbox(host: HostProfile) {
         val resp = apiClient.listPendingInbox(host)
         val actionableOnly = resp.items.filter { it.state.isActionablePending }
         inboxDao.replacePendingForHost(host.id, actionableOnly.map { it.toEntity(host.id) })

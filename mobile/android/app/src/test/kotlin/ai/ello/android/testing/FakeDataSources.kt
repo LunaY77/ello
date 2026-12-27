@@ -1,0 +1,422 @@
+package ai.ello.android.testing
+
+import ai.ello.android.core.database.BotEntity
+import ai.ello.android.core.database.BotFolderEntity
+import ai.ello.android.core.database.InboxItemEntity
+import ai.ello.android.core.database.SessionDelegationEntity
+import ai.ello.android.core.database.SessionEntity
+import ai.ello.android.core.database.SessionRecordEntity
+import ai.ello.android.core.database.WorkItemArtifactEntity
+import ai.ello.android.core.database.WorkItemEntity
+import ai.ello.android.core.model.CalmConnectionState
+import ai.ello.android.core.model.GlobalRunActivityPayload
+import ai.ello.android.core.model.HostProfile
+import ai.ello.android.core.model.InboxItemView
+import ai.ello.android.core.model.InboxResolveRequest
+import ai.ello.android.core.model.SessionDelegationView
+import ai.ello.android.core.model.WorkItemAttachmentView
+import ai.ello.android.core.model.WorkItemCommentView
+import ai.ello.android.core.model.WorkItemDetailView
+import ai.ello.android.data.ChatDataSource
+import ai.ello.android.data.HostStateSource
+import ai.ello.android.data.InboxActionResult
+import ai.ello.android.data.InboxActionSource
+import ai.ello.android.data.OutgoingChatImage
+import ai.ello.android.data.RecordSyncResult
+import ai.ello.android.data.SessionStreamUpdate
+import ai.ello.android.data.WorkItemDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+
+/** JUnit rule binding `Dispatchers.Main` to a deterministic [TestDispatcher] for ViewModel tests. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainDispatcherRule(
+    val dispatcher: TestDispatcher = StandardTestDispatcher(),
+) : TestWatcher() {
+    override fun starting(description: Description) {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    override fun finished(description: Description) {
+        Dispatchers.resetMain()
+    }
+}
+
+/** Deterministic in-memory [HostStateSource] for `:app` ViewModel unit tests. */
+class FakeHostStateSource(
+    initialHosts: List<HostProfile> = listOf(sampleHostProfile()),
+    initialActiveHost: HostProfile? = initialHosts.firstOrNull(),
+    initialCalmState: CalmConnectionState = CalmConnectionState.Connected,
+) : HostStateSource {
+    val hostsFlow = MutableStateFlow(initialHosts)
+    val activeHostFlow = MutableStateFlow(initialActiveHost)
+    val calmFlow = MutableStateFlow(initialCalmState)
+    val liveRunsFlow = MutableStateFlow<Map<String, GlobalRunActivityPayload>>(emptyMap())
+    val foldersFlow = MutableStateFlow<List<BotFolderEntity>>(emptyList())
+    val botsFlow = MutableStateFlow<List<BotEntity>>(emptyList())
+    val pendingInboxFlow = MutableStateFlow<List<InboxItemEntity>>(emptyList())
+    val workItemsFlow = MutableStateFlow<List<WorkItemEntity>>(emptyList())
+
+    var refreshAllCalls: Int = 0
+    var refreshInboxCalls: Int = 0
+    var onRefreshInbox: (suspend () -> Unit)? = null
+
+    override val hosts: StateFlow<List<HostProfile>> = hostsFlow.asStateFlow()
+    override val activeHost: StateFlow<HostProfile?> = activeHostFlow.asStateFlow()
+    override val calmConnectionState: StateFlow<CalmConnectionState> = calmFlow.asStateFlow()
+    override val liveRunActivities: StateFlow<Map<String, GlobalRunActivityPayload>> = liveRunsFlow.asStateFlow()
+    override val folders: Flow<List<BotFolderEntity>> = foldersFlow
+    override val bots: Flow<List<BotEntity>> = botsFlow
+    override val pendingInbox: Flow<List<InboxItemEntity>> = pendingInboxFlow
+    override val pendingInboxCount: Flow<Int> = pendingInboxFlow.map { it.size }
+    override val workItems: Flow<List<WorkItemEntity>> = workItemsFlow
+
+    override fun switchHost(hostProfileId: String) {
+        activeHostFlow.value = hostsFlow.value.firstOrNull { it.id == hostProfileId }
+    }
+
+    override fun retrySync() {
+        calmFlow.value = CalmConnectionState.Connected
+    }
+
+    override fun refreshAll() {
+        refreshAllCalls += 1
+    }
+
+    override suspend fun refreshInbox(host: HostProfile) {
+        refreshInboxCalls += 1
+        onRefreshInbox?.invoke()
+    }
+
+    override suspend fun handleUnauthorized401(hostProfileId: String) {
+        calmFlow.value = CalmConnectionState.Unauthorized401(hostProfileId)
+    }
+}
+
+/** Deterministic in-memory [ChatDataSource] for `ChatSessionViewModel` unit tests. */
+class FakeChatDataSource(
+    private val defaultSession: SessionEntity = sampleSession(),
+) : ChatDataSource {
+    val sessionsFlow = MutableStateFlow(listOf(defaultSession))
+    val delegationsFlow = MutableStateFlow<List<SessionDelegationEntity>>(emptyList())
+    val recordsFlow = MutableStateFlow<List<SessionRecordEntity>>(emptyList())
+    val streamEvents = MutableSharedFlow<SessionStreamUpdate>(extraBufferCapacity = 32)
+
+    val sentMessages = mutableListOf<String>()
+    var lastSyncAroundSeq: Long? = null
+    var stopCalls: Int = 0
+    var shouldFailSend: Boolean = false
+
+    override suspend fun resolveOrCreateBotSession(host: HostProfile, botId: String): SessionEntity =
+        sessionsFlow.value.firstOrNull { it.botId == botId && it.sessionKind == "home" }
+            ?: defaultSession.copy(botId = botId)
+
+    override suspend fun refreshBotSessions(host: HostProfile, botId: String): List<SessionEntity> =
+        sessionsFlow.value.filter { it.botId == botId }
+
+    override suspend fun createNewChatSession(
+        host: HostProfile,
+        botId: String,
+        title: String,
+    ): SessionEntity {
+        val created = defaultSession.copy(
+            id = "ses_new_${sessionsFlow.value.size + 1}",
+            botId = botId,
+            sessionKind = "btw",
+            title = title.ifBlank { "新对话" },
+        )
+        sessionsFlow.update { listOf(created) + it }
+        return created
+    }
+
+    override fun observeSessionsForBot(hostProfileId: String, botId: String): Flow<List<SessionEntity>> =
+        sessionsFlow.map { list -> list.filter { it.botId == botId } }
+
+    override fun observeDelegations(
+        hostProfileId: String,
+        parentSessionId: String,
+    ): Flow<List<SessionDelegationEntity>> =
+        delegationsFlow.map { list -> list.filter { it.parentSessionId == parentSessionId } }
+
+    override suspend fun refreshDelegations(
+        host: HostProfile,
+        parentSessionId: String,
+    ): List<SessionDelegationView> = emptyList()
+
+    override fun observeCachedRecords(hostProfileId: String, sessionId: String): Flow<List<SessionRecordEntity>> =
+        recordsFlow.map { list -> list.filter { it.sessionId == sessionId }.sortedBy { it.seq } }
+
+    override suspend fun syncRecords(
+        host: HostProfile,
+        sessionId: String,
+        afterSeq: Long?,
+        aroundSeq: Long?,
+        limit: Int,
+    ): RecordSyncResult {
+        lastSyncAroundSeq = aroundSeq
+        val latest = recordsFlow.value.filter { it.sessionId == sessionId }.maxOfOrNull { it.seq } ?: 0L
+        return RecordSyncResult(latestRecordSeq = latest, fetchedCount = 0)
+    }
+
+    override suspend fun sendMessage(
+        host: HostProfile,
+        sessionId: String,
+        rawText: String,
+        knownBotsByName: Map<String, String>,
+        images: List<OutgoingChatImage>,
+    ) {
+        if (shouldFailSend) throw IllegalStateException("network failure")
+        sentMessages += rawText
+    }
+
+    override suspend fun stopGeneration(host: HostProfile, sessionId: String) {
+        stopCalls += 1
+    }
+
+    override fun streamSession(
+        host: HostProfile,
+        sessionId: String,
+        lastEventId: Long,
+    ): Flow<SessionStreamUpdate> = streamEvents
+}
+
+/** Deterministic in-memory [InboxActionSource] for floating approval card tests. */
+class FakeInboxActionSource : InboxActionSource {
+    private val _deferred = MutableStateFlow<Set<String>>(emptySet())
+    private val _needsRefresh = MutableStateFlow<Set<String>>(emptySet())
+
+    override val deferredChatCardIds: StateFlow<Set<String>> = _deferred.asStateFlow()
+    override val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefresh.asStateFlow()
+
+    var nextResolveResult: InboxActionResult = InboxActionResult.AlreadyResolvedElsewhere
+    val resolvedRequests = mutableListOf<Pair<String, InboxResolveRequest>>()
+    var refreshedItemIds = mutableListOf<String>()
+
+    override fun deferChatApproval(itemId: String) {
+        _deferred.update { it + itemId }
+    }
+
+    override fun reopenDeferredChatApproval(itemId: String) {
+        _deferred.update { it - itemId }
+    }
+
+    override suspend fun refreshSingleItem(host: HostProfile, itemId: String): Result<InboxItemView?> {
+        refreshedItemIds += itemId
+        _needsRefresh.update { it - itemId }
+        return Result.success(null)
+    }
+
+    override suspend fun resolve(
+        host: HostProfile,
+        itemId: String,
+        request: InboxResolveRequest,
+    ): InboxActionResult {
+        resolvedRequests += itemId to request
+        val result = nextResolveResult
+        if (result is InboxActionResult.ParameterChangedNeedsRefresh) {
+            _needsRefresh.update { it + itemId }
+        } else if (result is InboxActionResult.Resolved || result is InboxActionResult.AlreadyResolvedElsewhere) {
+            _deferred.update { it - itemId }
+            _needsRefresh.update { it - itemId }
+        }
+        return result
+    }
+}
+
+/** Deterministic in-memory [WorkItemDataSource] for `TaskDetailViewModel` tests. */
+class FakeWorkItemDataSource(
+    private val detailsById: MutableMap<String, WorkItemDetailView> = mutableMapOf(),
+) : WorkItemDataSource {
+    val addedComments = mutableListOf<Triple<String, String, Boolean>>()
+
+    override fun observeWorkItems(hostProfileId: String): Flow<List<WorkItemEntity>> =
+        MutableStateFlow(emptyList())
+
+    override fun observeArtifacts(hostProfileId: String, itemId: String): Flow<List<WorkItemArtifactEntity>> =
+        MutableStateFlow(emptyList())
+
+    override suspend fun loadWorkItemDetail(host: HostProfile, itemId: String): Result<WorkItemDetailView> {
+        val found = detailsById[itemId]
+        return if (found != null) Result.success(found) else Result.failure(IllegalStateException("not found"))
+    }
+
+    override suspend fun readArtifactText(host: HostProfile, itemId: String, relPath: String): Result<String> =
+        Result.success("# Report\nAll checks passed")
+
+    override suspend fun addComment(
+        host: HostProfile,
+        itemId: String,
+        body: String,
+        plain: Boolean,
+        attachments: List<String>?,
+    ): Result<WorkItemCommentView> {
+        addedComments += Triple(itemId, body, plain)
+        return Result.success(
+            WorkItemCommentView(
+                id = "cmt_${addedComments.size}",
+                itemId = itemId,
+                authorKind = "user",
+                body = body,
+                createdAt = "2026-12-27T05:00:00Z",
+            ),
+        )
+    }
+
+    override suspend fun uploadAttachment(
+        host: HostProfile,
+        itemId: String,
+        filename: String,
+        contentType: String,
+        rawBytes: ByteArray,
+    ): Result<WorkItemAttachmentView> = Result.success(
+        WorkItemAttachmentView(
+            itemId = itemId,
+            filename = filename,
+            contentType = contentType,
+            sizeBytes = rawBytes.size.toLong(),
+            uri = "ello://items/$itemId/attachments/$filename",
+        ),
+    )
+
+    override suspend fun downloadAttachmentBytes(
+        host: HostProfile,
+        itemId: String,
+        filename: String,
+    ): Result<ByteArray> = Result.success(byteArrayOf(1, 2, 3))
+}
+
+fun sampleHostProfile(
+    id: String = "host_1",
+    name: String = "MacBook Pro",
+) = HostProfile(
+    id = id,
+    serverId = "srv_$id",
+    serverName = name,
+    endpoint = "http://100.80.10.1:8765",
+    serverFingerprint = "K7mP9xQ2R4v",
+    deviceId = "dev_1",
+    tokenPrefix = "01JABC12",
+    addedAtEpochMs = 1_700_000_000_000L,
+)
+
+fun sampleBot(
+    id: String,
+    name: String,
+    hostId: String = "host_1",
+    paused: Boolean = false,
+    activeRunCount: Int = 0,
+    pendingInboxCount: Int = 0,
+    unreadSessionCount: Int = 0,
+    currentActivity: String = "",
+    lastPreview: String = "",
+    lastActivityAt: String = "2026-12-27T05:00:00Z",
+) = BotEntity(
+    hostProfileId = hostId,
+    id = id,
+    name = name,
+    role = "研发角色",
+    icon = "bot",
+    color = "#52525B",
+    avatarRef = "preset:06",
+    enabled = true,
+    paused = paused,
+    muted = false,
+    folderId = null,
+    folderPosition = 0,
+    defaultHarnessId = "native",
+    defaultModel = "auto",
+    activeRunCount = activeRunCount,
+    pendingInboxCount = pendingInboxCount,
+    unreadSessionCount = unreadSessionCount,
+    currentActivity = currentActivity,
+    lastPreview = lastPreview,
+    lastActivityAt = lastActivityAt,
+    revision = 1L,
+)
+
+fun sampleSession(
+    id: String = "ses_home_1",
+    botId: String = "bot_backend",
+    botName: String = "后端研发",
+    kind: String = "home",
+    title: String = "",
+    activeRunStatus: String? = null,
+) = SessionEntity(
+    hostProfileId = "host_1",
+    id = id,
+    botId = botId,
+    botName = botName,
+    sessionKind = kind,
+    harnessId = "native",
+    title = title,
+    lastMessagePreview = "已完成检查",
+    latestSeq = 5L,
+    unreadCount = 0,
+    activeRunId = if (activeRunStatus != null) "run_1" else null,
+    activeRunStatus = activeRunStatus,
+    revision = 1L,
+    updatedAt = "2026-12-27T05:00:00Z",
+)
+
+fun sampleCmdInboxEntity(
+    id: String = "inb_cmd_1",
+    botId: String = "bot_backend",
+    sessionId: String = "ses_home_1",
+    command: String = "go test ./internal/pairing/... -race",
+) = InboxItemEntity(
+    hostProfileId = "host_1",
+    id = id,
+    kind = "cmd",
+    state = "pending",
+    botId = botId,
+    title = "运行竞态测试",
+    summary = command,
+    payloadJson = """{"command_or_args":"$command","cwd":"server/biz/service/pairing","tool":"bash"}""",
+    revision = 3L,
+    argsHash = "sha256:abc123",
+    sessionId = sessionId,
+    expiresAt = null,
+    createdAt = "2026-12-27T05:01:00Z",
+)
+
+fun sampleWorkItemEntity(
+    id: String,
+    title: String,
+    status: String,
+    ownerBotId: String = "bot_backend",
+    ownerBotName: String = "后端研发",
+    pendingInboxCount: Int = 0,
+    artifactCount: Int = 0,
+    progressPercent: Int? = null,
+    prNumber: Int? = null,
+) = WorkItemEntity(
+    hostProfileId = "host_1",
+    id = id,
+    ownerBotId = ownerBotId,
+    ownerBotName = ownerBotName,
+    title = title,
+    status = status,
+    priority = "p1",
+    doneMeans = "所有单测通过",
+    waitingNote = null,
+    pendingInboxCount = pendingInboxCount,
+    artifactCount = artifactCount,
+    progressPercent = progressPercent,
+    prNumber = prNumber,
+    prCiStatus = "passed",
+    revision = 1L,
+    updatedAt = "2026-12-27T05:00:00Z",
+)

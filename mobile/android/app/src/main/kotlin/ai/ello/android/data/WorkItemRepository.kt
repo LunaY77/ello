@@ -35,14 +35,14 @@ class WorkItemRepository @Inject constructor(
     private val apiClient: ElloApiClient,
     private val workItemDao: WorkItemDao,
     private val hostCoordinator: ActiveHostCoordinator,
-) {
-    fun observeWorkItems(hostProfileId: String): Flow<List<WorkItemEntity>> =
+) : WorkItemDataSource {
+    override fun observeWorkItems(hostProfileId: String): Flow<List<WorkItemEntity>> =
         workItemDao.observeWorkItems(hostProfileId)
 
     fun observeWorkItem(hostProfileId: String, itemId: String): Flow<WorkItemEntity?> =
         workItemDao.observeWorkItem(hostProfileId, itemId)
 
-    fun observeArtifacts(hostProfileId: String, itemId: String): Flow<List<WorkItemArtifactEntity>> =
+    override fun observeArtifacts(hostProfileId: String, itemId: String): Flow<List<WorkItemArtifactEntity>> =
         workItemDao.observeArtifacts(hostProfileId, itemId)
 
     suspend fun refreshWorkItems(
@@ -70,7 +70,7 @@ class WorkItemRepository @Inject constructor(
      * Loads full [WorkItemDetailView] from `ello-server` and caches both the detail snapshot and
      * shared artifact rows in Room; gracefully falls back to the cached Room snapshot when offline.
      */
-    suspend fun loadWorkItemDetail(
+    override suspend fun loadWorkItemDetail(
         host: HostProfile,
         itemId: String,
     ): Result<WorkItemDetailView> {
@@ -96,7 +96,7 @@ class WorkItemRepository @Inject constructor(
      * Reads a Markdown or plain-text shared artifact from `/v1/worktrees/item_{itemId}/files/content`
      * and caches the text in Room for offline reading.
      */
-    suspend fun readArtifactText(
+    override suspend fun readArtifactText(
         host: HostProfile,
         itemId: String,
         relPath: String,
@@ -132,12 +132,12 @@ class WorkItemRepository @Inject constructor(
      * Appends a comment to [itemId]. Set [plain] = `true` for non-interrupting supplemental notes
      * (`仅补充说明（不打断任务）`).
      */
-    suspend fun addComment(
+    override suspend fun addComment(
         host: HostProfile,
         itemId: String,
         body: String,
-        plain: Boolean = false,
-        attachments: List<String>? = null,
+        plain: Boolean,
+        attachments: List<String>?,
     ): Result<WorkItemCommentView> = runCatching {
         val created = apiClient.addWorkItemComment(
             host = host,
@@ -174,7 +174,7 @@ class WorkItemRepository @Inject constructor(
     }.onFailure { handleAuthFailure(host, it) }
 
     /** Uploads an attachment (screenshot/file) to [itemId] (`POST /v1/items/{id}/attachments`). */
-    suspend fun uploadAttachment(
+    override suspend fun uploadAttachment(
         host: HostProfile,
         itemId: String,
         filename: String,
@@ -195,7 +195,7 @@ class WorkItemRepository @Inject constructor(
     }.onFailure { handleAuthFailure(host, it) }
 
     /** Downloads raw attachment/artifact bytes (`GET /v1/items/{id}/attachments/{filename}`). */
-    suspend fun downloadAttachmentBytes(
+    override suspend fun downloadAttachmentBytes(
         host: HostProfile,
         itemId: String,
         filename: String,

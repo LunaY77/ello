@@ -25,11 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircleOutline
-import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -66,8 +66,8 @@ enum class ElloPrimaryTab(
     val icon: ImageVector,
 ) {
     NOW("此刻", Icons.Outlined.WatchLater),
-    BOTS("Bot", Icons.Outlined.SmartToy),
-    TASKS("任务", Icons.Outlined.CheckCircleOutline),
+    BOTS("Bot", Icons.Outlined.ChatBubbleOutline),
+    TASKS("任务", Icons.Rounded.Checklist),
 }
 
 /**
@@ -98,6 +98,11 @@ fun FloatingCapsuleDock(
         ) {
             ElloPrimaryTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
+                val contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -105,40 +110,37 @@ fun FloatingCapsuleDock(
                         .clip(RoundedCornerShape(ElloRadii.CapsuleDockItem))
                         .background(if (selected) elloColors.dockActiveFill else Color.Transparent)
                         .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = if (selected) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(19.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
+                        Box {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = contentColor,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            if (tab == ElloPrimaryTab.NOW && needsYouCount > 0 && !selected) {
+                                StatusDot(
+                                    kind = StatusDotKind.WARNING,
+                                    size = 5.dp,
+                                    modifier = Modifier.align(Alignment.TopEnd),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
+                            style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = contentColor,
                             maxLines = 1,
                         )
-                        if (tab == ElloPrimaryTab.NOW && needsYouCount > 0) {
-                            Spacer(Modifier.width(5.dp))
-                            StatusDot(kind = StatusDotKind.WARNING, size = 6.dp)
-                        }
                     }
                 }
             }
@@ -230,6 +232,9 @@ fun PaseoVoiceOverlayBar(
     onEditTranscript: () -> Unit,
     onDirectSend: () -> Unit,
     modifier: Modifier = Modifier,
+    isListening: Boolean = true,
+    canDirectSend: Boolean = true,
+    placeholderText: String = "正在聆听…",
 ) {
     val elloColors = ElloTheme.colors
     val reducedMotion = rememberReducedMotionEnabled()
@@ -243,76 +248,105 @@ fun PaseoVoiceOverlayBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Floating target switcher + live transcript bubble
+        // Floating target switcher + recent 3 Bots + recessed live transcript well
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(ElloRadii.ModalAndDeckCard),
             color = elloColors.surfaceFloating,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onExpandAllBots)
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onExpandAllBots)
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "发送给 ",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = targetBot.name.removePrefix("@"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "切换目标 Bot",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                    Text(
+                        text = "发送给 ",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = targetBot.name.removePrefix("@"),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "切换目标 Bot",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (recentBots.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         recentBots.take(3).forEach { candidate ->
                             val isCurrent = candidate.id == targetBot.id
-                            Box(
+                            Column(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(ElloRadii.InsetWell))
+                                    .background(if (isCurrent) elloColors.wellSurface else Color.Transparent)
                                     .clickable { onSelectTargetBot(candidate) }
-                                    .alpha(if (isCurrent) 1f else 0.55f),
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 BorderlessAvatar(
                                     name = candidate.name,
                                     avatarRef = candidate.avatarRef,
-                                    size = 30.dp,
+                                    size = 38.dp,
+                                )
+                                Text(
+                                    text = candidate.name.removePrefix("@"),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
                 }
 
-                Text(
-                    text = transcriptPreview.ifBlank { "正在聆听…" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (transcriptPreview.isBlank()) elloColors.textMuted else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ElloRadii.InsetWell))
+                        .background(elloColors.wellSurface)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = transcriptPreview.ifBlank { placeholderText },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (transcriptPreview.isBlank()) {
+                            elloColors.textMuted
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -355,7 +389,7 @@ fun PaseoVoiceOverlayBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ThreeBarVoiceWaveform(reducedMotion = reducedMotion)
+                    ThreeBarVoiceWaveform(reducedMotion = reducedMotion || !isListening)
                     Text(
                         text = timerText,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -386,7 +420,8 @@ fun PaseoVoiceOverlayBar(
                             .size(46.dp)
                             .clip(CircleShape)
                             .background(elloColors.voiceFabBg)
-                            .clickable(onClick = onDirectSend),
+                            .alpha(if (canDirectSend) 1f else 0.38f)
+                            .clickable(enabled = canDirectSend, onClick = onDirectSend),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -575,7 +610,7 @@ fun FloatingPillComposer(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(elloColors.translucentFill)
+                            .background(if (enabled) elloColors.voiceFabBg else elloColors.translucentFill)
                             .alpha(if (enabled) 1f else 0.38f)
                             .clickable(enabled = enabled, onClick = onStartVoice),
                         contentAlignment = Alignment.Center,
@@ -583,7 +618,7 @@ fun FloatingPillComposer(
                         Icon(
                             imageVector = Icons.Rounded.Mic,
                             contentDescription = "语音输入",
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = if (enabled) elloColors.voiceFabFg else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp),
                         )
                     }

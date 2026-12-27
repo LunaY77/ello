@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -71,9 +72,9 @@ class ChatRepository @Inject constructor(
     private val apiClient: ElloApiClient,
     private val sseClient: SseStreamClient,
     private val sessionDao: SessionDao,
-) {
+) : ChatDataSource {
     /** Returns the Bot's home/latest session, creating a home session if none exists yet. */
-    suspend fun resolveOrCreateBotSession(
+    override suspend fun resolveOrCreateBotSession(
         host: HostProfile,
         botId: String,
     ): SessionEntity {
@@ -95,7 +96,7 @@ class ChatRepository @Inject constructor(
     }
 
     /** Refreshes all sessions belonging to [botId] for the single-Bot session switcher sheet. */
-    suspend fun refreshBotSessions(
+    override suspend fun refreshBotSessions(
         host: HostProfile,
         botId: String,
     ): List<SessionEntity> {
@@ -108,10 +109,10 @@ class ChatRepository @Inject constructor(
     }
 
     /** Creates a new standalone side/project session for [botId] (`+ 新建会话`). */
-    suspend fun createNewChatSession(
+    override suspend fun createNewChatSession(
         host: HostProfile,
         botId: String,
-        title: String = "",
+        title: String,
     ): SessionEntity {
         val created = apiClient.createSession(
             host = host,
@@ -126,14 +127,14 @@ class ChatRepository @Inject constructor(
         return entity
     }
 
-    fun observeSessionsForBot(hostProfileId: String, botId: String): Flow<List<SessionEntity>> =
+    override fun observeSessionsForBot(hostProfileId: String, botId: String): Flow<List<SessionEntity>> =
         sessionDao.observeSessionsForBot(hostProfileId, botId)
 
-    fun observeDelegations(hostProfileId: String, parentSessionId: String): Flow<List<SessionDelegationEntity>> =
+    override fun observeDelegations(hostProfileId: String, parentSessionId: String): Flow<List<SessionDelegationEntity>> =
         sessionDao.observeDelegations(hostProfileId, parentSessionId)
 
     /** Pulls delegated child sessions (`GET /v1/sessions/{sid}/delegations`) and caches them per host. */
-    suspend fun refreshDelegations(
+    override suspend fun refreshDelegations(
         host: HostProfile,
         parentSessionId: String,
     ): List<SessionDelegationView> {
@@ -163,19 +164,19 @@ class ChatRepository @Inject constructor(
         return items
     }
 
-    fun observeCachedRecords(hostProfileId: String, sessionId: String): Flow<List<SessionRecordEntity>> =
+    override fun observeCachedRecords(hostProfileId: String, sessionId: String): Flow<List<SessionRecordEntity>> =
         sessionDao.observeRecords(hostProfileId, sessionId)
 
     /**
      * Pulls records (incremental via [afterSeq] or deep-link context slice via [aroundSeq])
      * and persists them in Room with `source_kind` and extracted tool-call step metadata.
      */
-    suspend fun syncRecords(
+    override suspend fun syncRecords(
         host: HostProfile,
         sessionId: String,
-        afterSeq: Long? = null,
-        aroundSeq: Long? = null,
-        limit: Int = 100,
+        afterSeq: Long?,
+        aroundSeq: Long?,
+        limit: Int,
     ): RecordSyncResult {
         val resp = apiClient.getSessionRecords(
             host = host,
@@ -201,12 +202,12 @@ class ChatRepository @Inject constructor(
      * Sends a user message with an `Idempotency-Key`, extracting `@bot` mention segments and
      * compressing any attached [images] into inline `parts: [{"type": "input_image", ...}]`.
      */
-    suspend fun sendMessage(
+    override suspend fun sendMessage(
         host: HostProfile,
         sessionId: String,
         rawText: String,
         knownBotsByName: Map<String, String>,
-        images: List<OutgoingChatImage> = emptyList(),
+        images: List<OutgoingChatImage>,
     ) {
         val textSegments = if (rawText.isNotBlank() || images.isEmpty()) {
             parseMessageSegments(rawText, knownBotsByName)
@@ -248,12 +249,12 @@ class ChatRepository @Inject constructor(
         )
     }
 
-    suspend fun stopGeneration(host: HostProfile, sessionId: String) {
+    override suspend fun stopGeneration(host: HostProfile, sessionId: String) {
         apiClient.stopSession(host, sessionId)
     }
 
     /** Opens a live Session SSE stream authenticated with a fresh 30s stream ticket. */
-    fun streamSession(
+    override fun streamSession(
         host: HostProfile,
         sessionId: String,
         lastEventId: Long,
@@ -331,7 +332,7 @@ class ChatRepository @Inject constructor(
         pendingAskCount = pendingAskCount,
         workItemCount = workItemCount,
         activeRunId = activeRun?.id,
-        activeRunStatus = activeRun?.status?.name?.lowercase(),
+        activeRunStatus = activeRun?.status?.name?.lowercase(Locale.ROOT),
         revision = revision,
         updatedAt = updatedAt,
     )

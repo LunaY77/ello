@@ -1,5 +1,6 @@
 package ai.ello.android.navigation
 
+import ai.ello.android.core.designsystem.BorderlessAvatar
 import ai.ello.android.core.designsystem.BorderlessListGroup
 import ai.ello.android.core.designsystem.ElloPrimaryButton
 import ai.ello.android.core.designsystem.ElloPrimaryTab
@@ -10,19 +11,30 @@ import ai.ello.android.core.designsystem.FloatingCapsuleDock
 import ai.ello.android.core.designsystem.HairlineIndents
 import ai.ello.android.core.designsystem.HostAuthInvalidDialog
 import ai.ello.android.core.designsystem.IndentedHairlineDivider
+import ai.ello.android.core.designsystem.QuickVoiceFab
 import ai.ello.android.core.designsystem.StatusDot
 import ai.ello.android.core.designsystem.StatusDotKind
+import ai.ello.android.core.designsystem.VoiceTargetBotOption
 import ai.ello.android.core.model.CalmConnectionState
 import ai.ello.android.data.ActiveHostCoordinator
-import ai.ello.android.ui.chats.BotListScreen
+import ai.ello.android.ui.bots.BotsDirectoryScreen
 import ai.ello.android.ui.chats.ChatSessionScreen
 import ai.ello.android.ui.hosts.HostsDashboardScreen
 import ai.ello.android.ui.inbox.InboxHubScreen
+import ai.ello.android.ui.now.NowHomeScreen
 import ai.ello.android.ui.onboarding.OnboardingScreen
 import ai.ello.android.ui.scanner.QrScannerScreen
+import ai.ello.android.ui.tasks.TaskDetailScreen
+import ai.ello.android.ui.tasks.TasksListScreen
+import ai.ello.android.ui.voice.VoiceDispatchViewModel
+import ai.ello.android.ui.voice.VoiceQuickDispatchOverlay
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +56,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +66,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -65,47 +82,88 @@ import androidx.navigation.navArgument
 
 private object Routes {
     const val ONBOARDING = "onboarding"
-    const val CHATS = "tab_chats"
-    const val INBOX = "tab_inbox"
-    const val HOSTS = "tab_hosts"
-    const val CHAT_SESSION = "chat/{botId}/{botName}"
+    const val NOW = "tab_now"
+    const val BOTS = "tab_bots"
+    const val TASKS = "tab_tasks?botId={botId}"
+    const val TASK_DETAIL = "task/{itemId}?siblings={siblings}"
+    const val CHAT_SESSION = "chat/{botId}/{botName}?sessionId={sessionId}&aroundSeq={aroundSeq}&draft={draft}"
+    const val DECK = "deck"
+    const val HOSTS_SETTINGS = "hosts_settings"
     const val QR_SCANNER = "scanner?paste={paste}"
 
-    fun chatSession(botId: String, botName: String): String =
-        "chat/${Uri.encode(botId)}/${Uri.encode(botName.removePrefix("@"))}"
+    fun tasks(botId: String? = null): String =
+        if (botId.isNullOrBlank()) "tab_tasks?botId=" else "tab_tasks?botId=${Uri.encode(botId)}"
+
+    fun taskDetail(itemId: String, siblingIds: List<String> = emptyList()): String {
+        val siblingsParam = Uri.encode(siblingIds.take(40).joinToString(","))
+        return "task/${Uri.encode(itemId)}?siblings=$siblingsParam"
+    }
+
+    fun chatSession(
+        botId: String,
+        botName: String,
+        sessionId: String? = null,
+        aroundSeq: Long? = null,
+        draft: String? = null,
+    ): String {
+        val encodedBotId = Uri.encode(botId)
+        val encodedName = Uri.encode(botName.removePrefix("@"))
+        val encodedSid = Uri.encode(sessionId.orEmpty())
+        val seqVal = aroundSeq ?: 0L
+        val encodedDraft = Uri.encode(draft.orEmpty())
+        return "chat/$encodedBotId/$encodedName?sessionId=$encodedSid&aroundSeq=$seqVal&draft=$encodedDraft"
+    }
 
     fun scanner(openPaste: Boolean = false): String = "scanner?paste=$openPaste"
 }
 
 /**
- * Root navigation shell connecting Onboarding, top-level tabs, ChatSession, QrScanner,
- * borderless Host Switcher sheet, and single-host HTTP 401 isolation dialog.
+ * Navigation A root shell:
+ * - Renders soft bottom gradient fade + [FloatingCapsuleDock] (`此刻` · `Bot` · `任务`) +
+ *   standalone [QuickVoiceFab] exclusively on the 3 primary tabs;
+ * - Automatically hides the bottom Dock on secondary destinations (`Chat`, `TaskDetail`, `Deck`,
+ *   `HostsSettings`, `QrScanner`);
+ * - Coordinates `View source ↗` (`sessionId` + `around_seq`) deep links, `08-voice-quick-dispatch`,
+ *   long-press recent-3 Bot quick picker, borderless Host Switcher, and global HTTP `401` isolation.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ElloRootApp(
     hostCoordinator: ActiveHostCoordinator,
+    voiceDispatchViewModel: VoiceDispatchViewModel = hiltViewModel(),
 ) {
     val hosts by hostCoordinator.hosts.collectAsStateWithLifecycle()
     val activeHost by hostCoordinator.activeHost.collectAsStateWithLifecycle()
     val calmState by hostCoordinator.calmConnectionState.collectAsStateWithLifecycle()
     val pendingInboxCount by hostCoordinator.pendingInboxCount.collectAsStateWithLifecycle(initialValue = 0)
     val keystoreResetNotice by hostCoordinator.keystoreResetNotice.collectAsStateWithLifecycle()
+    val voiceState by voiceDispatchViewModel.uiState.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val elloColors = ElloTheme.colors
 
     var showHostSwitcher by remember { mutableStateOf(false) }
+    var showQuickBotBubble by remember { mutableStateOf(false) }
     var dismissedOffline401HostId by remember { mutableStateOf<String?>(null) }
 
     val isScannerRoute = currentRoute?.startsWith("scanner") == true
     val isOnboardingRoute = currentRoute == Routes.ONBOARDING
-    val showBottomBar = hosts.isNotEmpty() && currentRoute in setOf(Routes.CHATS, Routes.INBOX, Routes.HOSTS)
+    val isPrimaryTabRoute = currentRoute == Routes.NOW ||
+        currentRoute == Routes.BOTS ||
+        currentRoute?.startsWith("tab_tasks") == true
+    val showFloatingDock = hosts.isNotEmpty() && isPrimaryTabRoute
 
     LaunchedEffect(activeHost?.id, calmState) {
         if (calmState !is CalmConnectionState.Unauthorized401) {
             dismissedOffline401HostId = null
+        }
+    }
+
+    LaunchedEffect(isPrimaryTabRoute) {
+        if (!isPrimaryTabRoute) {
+            showQuickBotBubble = false
         }
     }
 
@@ -116,129 +174,308 @@ fun ElloRootApp(
                 launchSingleTop = true
             }
         } else if (hosts.isNotEmpty() && isOnboardingRoute) {
-            navController.navigate(Routes.CHATS) {
+            navController.navigate(Routes.NOW) {
                 popUpTo(Routes.ONBOARDING) { inclusive = true }
                 launchSingleTop = true
             }
         }
     }
 
-    val selectedDockTab = when (currentRoute) {
-        Routes.INBOX -> ElloPrimaryTab.TASKS
-        Routes.HOSTS -> ElloPrimaryTab.NOW
-        else -> ElloPrimaryTab.BOTS
+    val selectedDockTab = when {
+        currentRoute == Routes.BOTS -> ElloPrimaryTab.BOTS
+        currentRoute?.startsWith("tab_tasks") == true -> ElloPrimaryTab.TASKS
+        else -> ElloPrimaryTab.NOW
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                if (showBottomBar) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        FloatingCapsuleDock(
-                            selectedTab = selectedDockTab,
-                            needsYouCount = pendingInboxCount,
-                            onSelectTab = { tab ->
-                                val targetRoute = when (tab) {
-                                    ElloPrimaryTab.NOW -> Routes.HOSTS
-                                    ElloPrimaryTab.BOTS -> Routes.CHATS
-                                    ElloPrimaryTab.TASKS -> Routes.INBOX
-                                }
-                                if (currentRoute != targetRoute) {
-                                    navController.navigate(targetRoute) {
-                                        popUpTo(Routes.CHATS) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(elloColors.groupedPage),
+    ) {
+        NavHost(
+            navController = navController,
+            startDestination = if (hosts.isEmpty()) Routes.ONBOARDING else Routes.NOW,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isScannerRoute || isOnboardingRoute) {
+                        Modifier
+                    } else {
+                        Modifier.statusBarsPadding()
+                    },
+                ),
+        ) {
+            composable(Routes.ONBOARDING) {
+                OnboardingScreen(
+                    onOpenScanner = { navController.navigate(Routes.scanner(openPaste = false)) },
+                    onOpenPasteUri = { navController.navigate(Routes.scanner(openPaste = true)) },
+                )
+            }
+
+            composable(Routes.NOW) {
+                NowHomeScreen(
+                    onOpenDeck = { navController.navigate(Routes.DECK) },
+                    onOpenHostSwitcher = { showHostSwitcher = true },
+                    onOpenHostsSettings = { navController.navigate(Routes.HOSTS_SETTINGS) },
+                    onOpenBotChat = { botId, botName, sessionId ->
+                        navController.navigate(Routes.chatSession(botId, botName, sessionId = sessionId))
+                    },
+                )
+            }
+
+            composable(Routes.BOTS) {
+                BotsDirectoryScreen(
+                    onOpenHostsSettings = { navController.navigate(Routes.HOSTS_SETTINGS) },
+                    onOpenBotChat = { botId, botName ->
+                        navController.navigate(Routes.chatSession(botId, botName))
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.TASKS,
+                arguments = listOf(
+                    navArgument("botId") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val rawBotId = entry.arguments?.getString("botId").orEmpty()
+                val decodedBotId = rawBotId.takeIf { it.isNotBlank() }
+                TasksListScreen(
+                    initialBotFilterId = decodedBotId,
+                    onOpenHostsSettings = { navController.navigate(Routes.HOSTS_SETTINGS) },
+                    onOpenTaskDetail = { itemId, siblingIds ->
+                        navController.navigate(Routes.taskDetail(itemId, siblingIds))
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.TASK_DETAIL,
+                arguments = listOf(
+                    navArgument("itemId") { type = NavType.StringType },
+                    navArgument("siblings") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val itemId = entry.arguments?.getString("itemId").orEmpty()
+                val rawSiblings = entry.arguments?.getString("siblings").orEmpty()
+                val siblingIds = remember(rawSiblings) {
+                    rawSiblings.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                 }
-            },
-        ) { innerPadding ->
-            NavHost(
-                navController = navController,
-                startDestination = if (hosts.isEmpty()) Routes.ONBOARDING else Routes.CHATS,
+                TaskDetailScreen(
+                    itemId = itemId,
+                    siblingIds = siblingIds,
+                    onBack = { navController.popBackStack() },
+                    onOpenSourceChat = { botId, botName, sessionId, aroundSeq ->
+                        navController.navigate(
+                            Routes.chatSession(
+                                botId = botId,
+                                botName = botName,
+                                sessionId = sessionId,
+                                aroundSeq = aroundSeq,
+                            ),
+                        )
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.CHAT_SESSION,
+                arguments = listOf(
+                    navArgument("botId") { type = NavType.StringType },
+                    navArgument("botName") { type = NavType.StringType },
+                    navArgument("sessionId") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                    navArgument("aroundSeq") {
+                        type = NavType.LongType
+                        defaultValue = 0L
+                    },
+                    navArgument("draft") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val botId = entry.arguments?.getString("botId").orEmpty()
+                val botName = entry.arguments?.getString("botName").orEmpty()
+                val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+                    .takeIf { it.isNotBlank() }
+                val aroundSeq = entry.arguments?.getLong("aroundSeq")?.takeIf { it > 0L }
+                val draft = entry.arguments?.getString("draft").orEmpty()
+                    .takeIf { it.isNotBlank() }
+                ChatSessionScreen(
+                    botId = botId,
+                    botName = botName,
+                    initialSessionId = sessionId,
+                    aroundSeq = aroundSeq,
+                    initialDraft = draft,
+                    onBack = { navController.popBackStack() },
+                    onRetrySync = hostCoordinator::retrySync,
+                    onOpenDeck = { navController.navigate(Routes.DECK) },
+                    onOpenBotTasks = { targetBotId ->
+                        navController.navigate(Routes.tasks(botId = targetBotId)) {
+                            popUpTo(Routes.NOW) { saveState = true }
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
+
+            composable(Routes.DECK) {
+                InboxHubScreen(
+                    onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(Routes.HOSTS_SETTINGS) {
+                HostsDashboardScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenScanner = { navController.navigate(Routes.scanner(openPaste = false)) },
+                )
+            }
+
+            composable(
+                route = Routes.QR_SCANNER,
+                arguments = listOf(
+                    navArgument("paste") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
+                ),
+            ) { entry ->
+                val openPaste = entry.arguments?.getBoolean("paste") ?: false
+                QrScannerScreen(
+                    openPasteImmediately = openPaste,
+                    onBack = { navController.popBackStack() },
+                    onPairedSuccess = {
+                        navController.navigate(Routes.NOW) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
+        }
+
+        // Long-press recent-3 Bot quick-pick bubble above QuickVoiceFab
+        if (showQuickBotBubble && showFloatingDock && voiceState.recentBots.isNotEmpty()) {
+            val dismissInteraction = remember { MutableInteractionSource() }
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (isScannerRoute || isOnboardingRoute) {
-                            Modifier
-                        } else {
-                            Modifier
-                                .statusBarsPadding()
-                                .padding(bottom = innerPadding.calculateBottomPadding())
-                        },
+                    .clickable(
+                        interactionSource = dismissInteraction,
+                        indication = null,
+                        onClick = { showQuickBotBubble = false },
                     ),
             ) {
-                composable(Routes.ONBOARDING) {
-                    OnboardingScreen(
-                        onOpenScanner = { navController.navigate(Routes.scanner(openPaste = false)) },
-                        onOpenPasteUri = { navController.navigate(Routes.scanner(openPaste = true)) },
+                QuickVoiceRecentBotsBubble(
+                    recentBots = voiceState.recentBots,
+                    onPickBot = { picked ->
+                        showQuickBotBubble = false
+                        voiceDispatchViewModel.open(initialBotId = picked.id)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 84.dp),
+                )
+            }
+        }
+
+        // Navigation A floating Dock + standalone QuickVoiceFab (primary tabs only)
+        AnimatedVisibility(
+            visible = showFloatingDock && !voiceState.isOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                elloColors.groupedPage.copy(alpha = 0.88f),
+                                elloColors.groupedPage,
+                            ),
+                        ),
                     )
-                }
-                composable(Routes.CHATS) {
-                    BotListScreen(
-                        onOpenHostSwitcher = { showHostSwitcher = true },
-                        onOpenBotChat = { botId, botName ->
-                            navController.navigate(Routes.chatSession(botId, botName))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FloatingCapsuleDock(
+                        selectedTab = selectedDockTab,
+                        needsYouCount = pendingInboxCount,
+                        onSelectTab = { tab ->
+                            showQuickBotBubble = false
+                            val targetRoute = when (tab) {
+                                ElloPrimaryTab.NOW -> Routes.NOW
+                                ElloPrimaryTab.BOTS -> Routes.BOTS
+                                ElloPrimaryTab.TASKS -> Routes.tasks(botId = null)
+                            }
+                            if (selectedDockTab != tab) {
+                                navController.navigate(targetRoute) {
+                                    popUpTo(Routes.NOW) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
                         },
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                composable(Routes.INBOX) {
-                    InboxHubScreen()
-                }
-                composable(Routes.HOSTS) {
-                    HostsDashboardScreen(
-                        onOpenScanner = { navController.navigate(Routes.scanner(openPaste = false)) },
-                    )
-                }
-                composable(
-                    route = Routes.CHAT_SESSION,
-                    arguments = listOf(
-                        navArgument("botId") { type = NavType.StringType },
-                        navArgument("botName") { type = NavType.StringType },
-                    ),
-                ) { entry ->
-                    val botId = Uri.decode(entry.arguments?.getString("botId").orEmpty())
-                    val botName = Uri.decode(entry.arguments?.getString("botName").orEmpty())
-                    ChatSessionScreen(
-                        botId = botId,
-                        botName = botName,
-                        onBack = { navController.popBackStack() },
-                        onRetrySync = hostCoordinator::retrySync,
-                    )
-                }
-                composable(
-                    route = Routes.QR_SCANNER,
-                    arguments = listOf(
-                        navArgument("paste") {
-                            type = NavType.BoolType
-                            defaultValue = false
+                    QuickVoiceFab(
+                        onShortClick = {
+                            showQuickBotBubble = false
+                            voiceDispatchViewModel.open()
                         },
-                    ),
-                ) { entry ->
-                    val openPaste = entry.arguments?.getBoolean("paste") ?: false
-                    QrScannerScreen(
-                        openPasteImmediately = openPaste,
-                        onBack = { navController.popBackStack() },
-                        onPairedSuccess = {
-                            navController.navigate(Routes.CHATS) {
-                                popUpTo(0) { inclusive = true }
-                                launchSingleTop = true
+                        onLongPress = {
+                            if (voiceState.recentBots.isNotEmpty()) {
+                                showQuickBotBubble = true
+                            } else {
+                                voiceDispatchViewModel.open()
                             }
                         },
                     )
                 }
             }
         }
+
+        // 08-voice-quick-dispatch full-screen Paseo dictation overlay
+        VoiceQuickDispatchOverlay(
+            viewModel = voiceDispatchViewModel,
+            onOpenChatWithDraft = { botId, botName, draft ->
+                navController.navigate(
+                    Routes.chatSession(
+                        botId = botId,
+                        botName = botName,
+                        draft = draft,
+                    ),
+                )
+            },
+            onDispatchedToSession = { botId, botName, sessionId ->
+                navController.navigate(
+                    Routes.chatSession(
+                        botId = botId,
+                        botName = botName,
+                        sessionId = sessionId,
+                    ),
+                )
+            },
+        )
 
         // Single-host HTTP 401 isolation modal covering the floating Dock
         val authHost = activeHost
@@ -272,7 +509,7 @@ fun ElloRootApp(
                 contentAlignment = Alignment.Center,
             ) {
                 BorderlessListGroup(
-                    containerColor = ElloTheme.colors.surfaceFloating,
+                    containerColor = elloColors.surfaceFloating,
                     contentPadding = PaddingValues(22.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +545,7 @@ fun ElloRootApp(
     if (showHostSwitcher) {
         ModalBottomSheet(
             onDismissRequest = { showHostSwitcher = false },
-            containerColor = ElloTheme.colors.surfaceFloating,
+            containerColor = elloColors.surfaceFloating,
             scrimColor = MaterialTheme.colorScheme.scrim,
             tonalElevation = 0.dp,
             shape = RoundedCornerShape(
@@ -329,7 +566,7 @@ fun ElloRootApp(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
                 Spacer(Modifier.height(8.dp))
-                BorderlessListGroup(containerColor = ElloTheme.colors.wellSurface) {
+                BorderlessListGroup(containerColor = elloColors.wellSurface) {
                     hosts.forEachIndexed { index, host ->
                         if (index > 0) {
                             IndentedHairlineDivider(startIndent = HairlineIndents.StatusDot7)
@@ -360,7 +597,7 @@ fun ElloRootApp(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "当前活跃主机",
-                                    tint = ElloTheme.colors.link,
+                                    tint = elloColors.link,
                                 )
                             }
                         }
@@ -376,6 +613,52 @@ fun ElloRootApp(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickVoiceRecentBotsBubble(
+    recentBots: List<VoiceTargetBotOption>,
+    onPickBot: (VoiceTargetBotOption) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val elloColors = ElloTheme.colors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = elloColors.surfaceFloating,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            recentBots.take(3).forEach { bot ->
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPickBot(bot) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    BorderlessAvatar(
+                        name = bot.name,
+                        avatarRef = bot.avatarRef,
+                        size = 36.dp,
+                    )
+                    Text(
+                        text = bot.name.removePrefix("@"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
