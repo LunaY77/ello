@@ -73,7 +73,7 @@ flowchart LR
 
 关键安全细节：
 - **启动监听边界与非回环告警**：默认 `--refuse-public=true`，未显式传入 `--allow-public` 时尝试直接绑定公网网卡 IP 会在启动期被 `ValidateListenAddress` 拦截退出；当监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址（如 `0.0.0.0:18421`、`[::]:18421` 或局域网/公网网卡）时，启动期会输出一条不泄 token 的结构化 `non_loopback_listen_warning` 安全告警，提示确认宿主机防火墙或 TLS/反向代理保护。受保护业务接口统一依赖 Bearer Token 鉴权，不阻断合法反代转发流量；`middleware.ExtractRealClientIP` 严格从真实 socket `c.RemoteAddr()` 提取对端 IP，持续支撑 `RoleAgentRun` 物理回环约束与本地焦点授权。
-- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 10 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 common.service_unavailable`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
+- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 9 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 common.service_unavailable`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
 - **同 OS 账号下本机 `api.token` 信任边界**：`~/.ello/api.token` 以 `0600` 权限落盘并经 `pkg/safefs` 校验路径祖先链无软链/Junction，代表当前操作系统登录用户的全权限本地控制面凭据（`RoleLocalAdmin`，Scope 为 `*`）。与用户处于同一 OS 账号下的本地 CLI 与客户端可读取该文件；而运行中的 Agent 子进程必须仅接收作用域收敛的单 Run 临时令牌 `ert_`（`RoleAgentRun`），且通过最小权限 Scope 与服务端归属守卫防止越权访问管理接口或他人资源。对于同一 OS 账号下具备任意本地文件读权限的不可信进程，防御隔离属于 OS 账号/容器级边界，而非应用内令牌边界。
 - **四角色与 Scope 强制隔离（`RequireRole` + `RequireScope`）**：
   - `RoleLocalAdmin`（本机 `api.token`，`*`）与 `RoleUIClient`（配对客户端 `ello_dev_*`，默认 `api:read` + `api:write` 并隐式覆盖全部控制面读写与协作 Scope）拥有完整控制面访问能力；
@@ -87,7 +87,7 @@ flowchart LR
 
 Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构体字段名匹配依然是**大小写不敏感**的；同时常规 Web 框架默认允许 JSON Body 中的同名字段静默覆盖 URL Path（如 `:bot_id`）或 Header 参数，极易造成权限校验绕过（参数走私）。
 
-`server/biz/pack/` 实现自定义 `StrictBinder` 并强制全仓 10 个 Handler 域统一通过 `pack.Bind`、`pack.BindPatch` 或 `pack.BindOptional` 解码：
+`server/biz/pack/` 实现自定义 `StrictBinder` 并强制全仓 9 个 Handler 域统一通过 `pack.Bind`、`pack.BindPatch` 或 `pack.BindOptional` 解码：
 
 | 绑定入口 | 适用 HTTP 方法 | 核心校验与返回契约 |
 | :--- | :--- | :--- |

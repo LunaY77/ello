@@ -41,9 +41,9 @@
 
 以下 6 条为 UI 设计与前端审查的一票否决项：
 
-1. **全站严禁高度 `> 20px` 的琥珀/橙黄铺底（含审批卡、决策卡与 `BrowserHandoffBanner`）**：
+1. **全站严禁高度 `> 20px` 的琥珀/橙黄铺底（含审批卡与决策卡）**：
    - `src/index.css` 中的 `--sec-surface-amber` 与 `--sec-border-amber` 严禁在任何组件中消费。
-   - 严禁将 `--warning-surface` 或任何琥珀/黄色半透明底色铺在高度 `> 20px` 的卡片、横幅或容器上——包括内联审批卡 `ApprovalCallCard`、会话内决策卡 `InSessionDecisionCard`、一叠决策区以及浏览器人工接管横幅 `BrowserHandoffBanner` 在内，一律采用中性底面（`.security-surface`、`--paper`、`--card` 或 `--popover`）配微琥珀指示点，零例外。
+   - 严禁将 `--warning-surface` 或任何琥珀/黄色半透明底色铺在高度 `> 20px` 的卡片、横幅或容器上——包括内联审批卡 `ApprovalCallCard`、会话内决策卡 `InSessionDecisionCard` 与一叠决策区在内，一律采用中性底面（`.security-surface`、`--paper`、`--card` 或 `--popover`）配微琥珀指示点，零例外。
    - 暖琥珀色严格限用于微触点：`6–10px` 状态微点（侧栏待拍板点、`StatusDot`、`7px` 审批卡与决策卡标题点、头像角标）、`<= 20px` 微胶囊（分组待处理计数、`UnreadIndicator`）、`--warning` 紧凑文字计数（对比度 `>= 4.5:1`），以及 `1.6s` `.ello-source-hit` 原话跳转瞬时高亮。
 2. **具体 Bot 名称零 `@` 前缀**：
    - 全站实行统一单名制。所有展示具体 Bot 身份的位置（侧栏、顶栏面包屑、画布泳道、总控台筛选与行归属、委派胶囊、围观面板、一叠卡片、弹窗与系统通知）一律输出纯名称，严禁自动拼接 `@` 前缀（组件层统一经 `formatBotDisplayName` / `formatPureBotName` 清洗）。

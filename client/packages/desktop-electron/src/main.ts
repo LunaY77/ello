@@ -359,7 +359,6 @@ export function createElloDesktopApp(
             tokenStore,
             bridgeFetchImpl,
           ),
-        windowManager,
         webSocketFactory: options.webSocketFactory,
         onLog: options.onLog,
       });
@@ -532,7 +531,6 @@ export function createElloDesktopApp(
         hostBridge = new HostBridgeClientCtor({
           bridgeUrl: options.hostBridgeUrl,
           ticket: options.hostBridgeTicket,
-          windowManager,
           webSocketFactory: options.webSocketFactory,
           onLog: options.onLog,
         });

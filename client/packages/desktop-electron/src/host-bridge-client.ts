@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
 import type { DesktopLogLevel } from './desktop-ipc.js';
-import type { WindowManager } from './window-manager.js';
 
 export const JSONRPC_PARSE_ERROR = -32700;
 export const JSONRPC_INVALID_REQUEST = -32600;
@@ -50,7 +49,6 @@ export interface HostBridgeClientOptions {
   reconnectBaseDelayMs?: number;
   maxReconnectDelayMs?: number;
   autoReconnect?: boolean;
-  windowManager: Pick<WindowManager, 'listTabIds'>;
   webSocketFactory?: WebSocketFactory;
   onLog?: (
     level: DesktopLogLevel,
@@ -110,7 +108,6 @@ export class HostBridgeClient {
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectDelayMs: number;
   private readonly autoReconnect: boolean;
-  private readonly windowManager: Pick<WindowManager, 'listTabIds'>;
   private readonly wsFactory: WebSocketFactory;
   private readonly onLog?: (
     level: DesktopLogLevel,
@@ -142,7 +139,6 @@ export class HostBridgeClient {
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 1_000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 15_000;
     this.autoReconnect = options.autoReconnect ?? true;
-    this.windowManager = options.windowManager;
     this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory;
     this.onLog = options.onLog;
   }
@@ -366,7 +362,6 @@ export class HostBridgeClient {
         host_id: this.hostId,
         ...(this.leaseEpoch !== null ? { lease_epoch: this.leaseEpoch } : {}),
         capabilities: [...this.capabilities],
-        active_tab_count: this.windowManager.listTabIds().length,
         at: new Date().toISOString(),
       });
     }, this.heartbeatIntervalMs);

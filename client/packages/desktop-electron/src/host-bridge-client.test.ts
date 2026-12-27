@@ -10,18 +10,42 @@ import {
 } from './host-bridge-client.js';
 import { buildLocalHostBridgeUrl, createElloDesktopApp } from './main.js';
 import { FakeWebSocket, createMockElectronRuntime } from './test-helpers.js';
-import { WindowManager } from './window-manager.js';
+
+const SERVER_REGISTER_PARAMS_KEYS = new Set([
+  'host_id',
+  'capabilities',
+  'lease',
+  'platform',
+  'shell_version',
+  'display_name',
+  'node_kind',
+  'os',
+  'arch',
+  'transport',
+]);
+
+const SERVER_HEARTBEAT_PARAMS_KEYS = new Set([
+  'host_id',
+  'lease_epoch',
+  'capabilities',
+  'lease',
+  'active_jobs',
+  'at',
+]);
+
+const SERVER_UNREGISTER_PARAMS_KEYS = new Set([
+  'host_id',
+  'lease_epoch',
+  'reason',
+]);
 
 describe('HostBridgeClient', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('advertises design_mode capability, tracks lease_epoch across heartbeats, handles ping/pong, rejects unknown RPC methods, and unregisters on dispose', async () => {
+  it('advertises design_mode capability, tracks lease_epoch across strict heartbeats, handles ping/pong, rejects unknown RPC methods, and unregisters on dispose', async () => {
     vi.useFakeTimers();
-    const mock = createMockElectronRuntime();
-    const windowManager = new WindowManager(mock.runtime);
-    await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
 
     const sockets: FakeWebSocket[] = [];
     const client = new HostBridgeClient({
@@ -31,7 +55,6 @@ describe('HostBridgeClient', () => {
       displayName: 'Ello Desktop',
       heartbeatIntervalMs: 5_000,
       autoReconnect: false,
-      windowManager,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -60,6 +83,9 @@ describe('HostBridgeClient', () => {
     expect(registerFrame.params.node_kind).toBe('desktop');
     expect(registerFrame.params.transport).toBe('direct');
     expect(registerFrame.params.cdp_ws_url).toBeUndefined();
+    for (const key of Object.keys(registerFrame.params)) {
+      expect(SERVER_REGISTER_PARAMS_KEYS.has(key)).toBe(true);
+    }
 
     ws?.simulateMessage({
       jsonrpc: '2.0',
@@ -81,15 +107,18 @@ describe('HostBridgeClient', () => {
     vi.advanceTimersByTime(5_000);
     const heartbeatFrame = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
       method: string;
-      params: {
-        host_id: string;
-        lease_epoch?: number;
-        capabilities: string[];
-      };
+      params: Record<string, unknown>;
     };
     expect(heartbeatFrame.method).toBe('host.heartbeat');
+    expect(heartbeatFrame.params.host_id).toBe('host_mac01');
     expect(heartbeatFrame.params.lease_epoch).toBe(7);
     expect(heartbeatFrame.params.capabilities).toEqual(['design_mode']);
+    expect(typeof heartbeatFrame.params.at).toBe('string');
+    expect('active_tab_count' in heartbeatFrame.params).toBe(false);
+    expect('cdp_ws_url' in heartbeatFrame.params).toBe(false);
+    for (const key of Object.keys(heartbeatFrame.params)) {
+      expect(SERVER_HEARTBEAT_PARAMS_KEYS.has(key)).toBe(true);
+    }
 
     ws?.simulateMessage({
       jsonrpc: '2.0',
@@ -109,12 +138,15 @@ describe('HostBridgeClient', () => {
     expect(client.isConnected).toBe(false);
     const unregFrame = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
       method: string;
-      params: { host_id: string; lease_epoch?: number; reason: string };
+      params: Record<string, unknown>;
     };
     expect(unregFrame.method).toBe('host.unregister');
     expect(unregFrame.params.host_id).toBe('host_mac01');
     expect(unregFrame.params.lease_epoch).toBe(7);
     expect(unregFrame.params.reason).toBe('desktop_shutdown');
+    for (const key of Object.keys(unregFrame.params)) {
+      expect(SERVER_UNREGISTER_PARAMS_KEYS.has(key)).toBe(true);
+    }
   });
 
   it('auto-connects local HostBridgeClient with fresh stream ticket when local ello-server is discovered', async () => {

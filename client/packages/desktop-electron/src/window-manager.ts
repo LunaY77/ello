@@ -1106,7 +1106,7 @@ export class WindowManager {
     this.quitting = quitting;
   }
 
-  /** 注册标签页销毁回调（用于联动清理 `CdpWsProxy` 连接）。 */
+  /** 注册标签页销毁回调，在视图释放时通知外部监听方同步清理关联状态。 */
   onTabClosed(callback: (browserTabId: string) => void): () => void {
     this.onTabClosedCallbacks.add(callback);
     return () => {
@@ -1925,7 +1925,7 @@ export class WindowManager {
       tab.bounds.height > 0;
 
     // 对已挂载可见视图执行超时保护的双 requestAnimationFrame，确保渲染进程完成首帧光栅化合成后再截图。
-    // 未挂载或隐藏视图上 Chromium 会节流挂起 rAF，跳过 rAF 直接交由下方 CDP 视口截图驱动 BeginMainFrame。
+    // 未挂载或隐藏视图上 Chromium 会节流挂起 rAF，此时跳过等待直接调用 capturePage 捕获当前缓冲帧。
     if (isVisibleAttached) {
       await waitForWebContentsFirstPaint(wc, {
         timeoutMs: Math.min(

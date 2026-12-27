@@ -47,16 +47,12 @@ flowchart LR
     Token["token-store.ts（防 TOCTOU api.token + safeStorage）"]
     Proxy["api-proxy.ts（HTTP / SSE 白名单无 CORS 代理）"]
     WinMgr["window-manager.ts + webcontents-pool.ts（6-LRU 池 + 冻结帧 + file:// 围栏）"]
-    Cdp["cdp-proxy.ts（127.0.0.1:0 + 256-bit 令牌）"]
-    HostClient["host-bridge-client.ts（JSON-RPC 2.0 同屏驱动）"]
+    HostClient["host-bridge-client.ts（JSON-RPC 2.0 宿主在线注册）"]
 
     Preload <--> Ipc
     Ipc --> Token
     Ipc --> Proxy
     Ipc --> WinMgr
-    WinMgr --> Cdp
-    HostClient --> WinMgr
-    HostClient --> Cdp
   end
 
   subgraph NativeViews["原生浏览器视口池（WebContentsView）"]
