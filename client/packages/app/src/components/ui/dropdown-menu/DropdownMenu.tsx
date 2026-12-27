@@ -10,21 +10,24 @@ import { cn } from '@/utils/cn';
 /**
  * 共享 Radix `DropdownMenu` 根原语：
  * 内置受控（`open`）与非受控（`defaultOpen` + `onOpenChange`）Electron 原生浏览器视口遮挡同步，
- * 关闭或组件卸载时严格平衡归零。
+ * 关闭或组件卸载时严格平衡归零；需要与原生浏览器并存的浮层可通过 `occludeNativeBrowser={false}` 显式退出。
  */
 function DropdownMenu({
   open,
   defaultOpen,
   onOpenChange,
+  occludeNativeBrowser = true,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Root> & {
+  occludeNativeBrowser?: boolean;
+}) {
   const isControlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(
     defaultOpen ?? false,
   );
   const isOpen = isControlled ? open : uncontrolledOpen;
 
-  useNativeBrowserOcclusion(isOpen);
+  useNativeBrowserOcclusion(isOpen && occludeNativeBrowser);
 
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {

@@ -14,6 +14,7 @@ import { type BrowserHandoffApi } from './browser-handoff-api';
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 import { BrowserViewportStage } from './BrowserViewportStage';
 
+import { BrowserCommentsPopover } from '@/components/browser-comments/BrowserCommentsPopover';
 import { PaneActiveContext } from '@/components/layouts';
 import type {
   BrowserAgentCursorEvent,
@@ -786,6 +787,76 @@ describe('BrowserTab', () => {
         expect.objectContaining({ visible: true }),
       );
     });
+  });
+
+  it('keeps WebContentsView visible and nativeBrowserOccludedCount at 0 when real BrowserCommentsPopover opens', async () => {
+    const user = userEvent.setup();
+    const { bridge } = installMockElectronBridge();
+
+    renderWithProviders(
+      <div>
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_real_comments_popover"
+          initialUrl="https://example.com"
+        />
+        <BrowserCommentsPopover
+          items={[
+            {
+              id: 'cmt-real-1',
+              url: 'https://example.com/pricing',
+              pageTitle: 'Pricing',
+              cssSelector: 'button.cta',
+              textSnippet: 'Start free trial',
+              comment: 'Tighten button padding',
+            },
+          ]}
+          trigger={
+            <button type="button" data-testid="real-comments-trigger">
+              Open comments
+            </button>
+          }
+          onJumpToSite={vi.fn()}
+        />
+      </div>,
+    );
+
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_real_comments_popover',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+    await user.click(screen.getByTestId('real-comments-trigger'));
+
+    const realPopover = await screen.findByTestId('browser-comments-popover');
+    expect(realPopover).toHaveAttribute(
+      'data-ello-allow-native-browser',
+      'true',
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 40);
+      });
+    });
+
+    expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+      'btab_real_comments_popover',
+      expect.objectContaining({ visible: false }),
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('real-comments-trigger'));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('browser-comments-popover'),
+      ).not.toBeInTheDocument();
+    });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
   it('toggles nativeBrowserOccludedCount symmetrically for toolbar more menu and exposes external open + detach DevTools', async () => {

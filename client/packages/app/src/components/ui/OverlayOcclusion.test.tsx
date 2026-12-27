@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from './context-menu';
 import {
   Dialog,
   DialogClose,
@@ -19,6 +25,13 @@ import {
   DropdownMenuTrigger,
 } from './dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from './popover';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from './select';
 
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 
@@ -158,7 +171,7 @@ describe('Radix overlay primitives built-in nativeBrowserOcclusion', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     controlled.unmount();
 
-    // Uncontrolled Dialog + concurrent Popover stacking
+    // Uncontrolled Dialog + concurrent inner Popover full state transition (0 -> 1 -> 2 -> 1 -> 0)
     const stacked = render(
       <div>
         <Dialog>
@@ -168,12 +181,15 @@ describe('Radix overlay primitives built-in nativeBrowserOcclusion', () => {
           <DialogContent>
             <DialogTitle>Uncontrolled dialog</DialogTitle>
             <DialogDescription>Nested overlay check</DialogDescription>
-            <Popover defaultOpen>
+            <Popover>
               <PopoverTrigger asChild>
                 <button type="button">Inner popover</button>
               </PopoverTrigger>
               <PopoverContent>Inner content</PopoverContent>
             </Popover>
+            <DialogClose asChild>
+              <button type="button">Close outer dialog</button>
+            </DialogClose>
           </DialogContent>
         </Dialog>
       </div>,
@@ -181,10 +197,139 @@ describe('Radix overlay primitives built-in nativeBrowserOcclusion', () => {
 
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     await user.click(screen.getByRole('button', { name: 'Open dialog' }));
-    // Both Dialog (+1) and its mounted defaultOpen Popover (+1) hold references
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    // Opening inner Popover increments occlusion count to 2
+    await user.click(screen.getByRole('button', { name: 'Inner popover' }));
+    expect(screen.getByText('Inner content')).toBeInTheDocument();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(2);
 
+    // Closing ONLY inner Popover decrements count back to 1 while outer Dialog keeps occlusion active
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('Inner content')).not.toBeInTheDocument();
+    expect(screen.getByText('Uncontrolled dialog')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    // Closing outer Dialog returns count cleanly to 0
+    await user.click(
+      screen.getByRole('button', { name: 'Close outer dialog' }),
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Re-open both and verify unmount cleanly resets stacked count from 2 -> 0
+    await user.click(screen.getByRole('button', { name: 'Open dialog' }));
+    await user.click(screen.getByRole('button', { name: 'Inner popover' }));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(2);
     stacked.unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('honors occludeNativeBrowser={false} opt-out on Popover without incrementing nativeBrowserOccludedCount', async () => {
+    const user = userEvent.setup();
+
+    const view = render(
+      <Popover occludeNativeBrowser={false}>
+        <PopoverTrigger asChild>
+          <button type="button">Open allow-browser popover</button>
+        </PopoverTrigger>
+        <PopoverContent data-ello-allow-native-browser="true">
+          Side annotation list
+        </PopoverContent>
+      </Popover>,
+    );
+
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    await user.click(
+      screen.getByRole('button', { name: 'Open allow-browser popover' }),
+    );
+    expect(screen.getByText('Side annotation list')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Dynamic toggle from occludeNativeBrowser={true} -> false releases occlusion immediately
+    view.rerender(
+      <Popover open occludeNativeBrowser>
+        <PopoverTrigger asChild>
+          <button type="button">Open allow-browser popover</button>
+        </PopoverTrigger>
+        <PopoverContent>Regular popover</PopoverContent>
+      </Popover>,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    view.rerender(
+      <Popover open occludeNativeBrowser={false}>
+        <PopoverTrigger asChild>
+          <button type="button">Open allow-browser popover</button>
+        </PopoverTrigger>
+        <PopoverContent>Opt-out popover</PopoverContent>
+      </Popover>,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    view.unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('tracks Select and ContextMenu occlusion symmetrically on open, close, opt-out, and unmount', async () => {
+    const user = userEvent.setup();
+
+    const selectView = render(
+      <StrictMode>
+        <Select defaultValue="a" defaultOpen>
+          <SelectTrigger aria-label="Choose option">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="a">Option A</SelectItem>
+            <SelectItem value="b">Option B</SelectItem>
+          </SelectContent>
+        </Select>
+      </StrictMode>,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    selectView.unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    const optOutSelect = render(
+      <Select open occludeNativeBrowser={false} defaultValue="a">
+        <SelectTrigger aria-label="Opt-out select">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="a">Option A</SelectItem>
+        </SelectContent>
+      </Select>,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    optOutSelect.unmount();
+
+    const ctxView = render(
+      <StrictMode>
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div data-testid="ctx-target">Right-click target</div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem>Copy</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      </StrictMode>,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    fireEvent.contextMenu(screen.getByTestId('ctx-target'));
+    expect(await screen.findByRole('menuitem', { name: 'Copy' })).toBeVisible();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    fireEvent.contextMenu(screen.getByTestId('ctx-target'));
+    expect(await screen.findByRole('menuitem', { name: 'Copy' })).toBeVisible();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    ctxView.unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 });

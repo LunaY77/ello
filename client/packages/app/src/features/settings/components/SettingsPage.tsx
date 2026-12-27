@@ -36,7 +36,6 @@ import {
 import { paths } from '@/config/paths';
 import { LiveUsageSection } from '@/features/usage';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { navigateTo } from '@/lib/navigation';
 import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
@@ -188,8 +187,6 @@ export function SettingsPage({
       : measuredWidth;
   const isNarrow = effectiveWidth < 960;
   const isCompactPadding = effectiveWidth < 768;
-
-  useNativeBrowserOcclusion(isNarrow && narrowSelectOpen);
 
   useEffect(() => {
     if (!isNarrow && narrowSelectOpen) {

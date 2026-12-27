@@ -73,7 +73,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isMac } from '@/lib/platform';
 import {
   resolveTerminalFontFamily,
@@ -356,10 +355,6 @@ export function PtyTerminalPane({
   const paneActive = usePaneActive();
   const prefersReducedMotion = usePrefersReducedMotion();
   const terminalPrefs = useTerminalPrefs();
-  const [contextMenuOpen, setContextMenuOpen] = useState(false);
-
-  // 右键菜单展开期间对称避让原生浏览器 WebContentsView，卸载时自动释放
-  useNativeBrowserOcclusion(contextMenuOpen);
 
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
   const [hasOutput, setHasOutput] = useState<boolean>(() =>
@@ -1467,7 +1462,7 @@ export function PtyTerminalPane({
       </div>
 
       {/* Real @xterm/xterm canvas + ContextMenu + floating ⌘F search bar (sole keyboard focus target) */}
-      <ContextMenu onOpenChange={setContextMenuOpen}>
+      <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
             ref={surfaceRef}

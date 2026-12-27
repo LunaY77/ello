@@ -508,6 +508,12 @@ describe('usage-mappers (pure Node logic)', () => {
       sanitizeUsageAvatarRef('https://user:pass@cdn.example.com/a.png'),
     ).toBeNull();
     expect(sanitizeUsageAvatarRef('/../secret/avatar.png')).toBeNull();
+    expect(sanitizeUsageAvatarRef('https:///@evil.com/a.png')).toBeNull();
+    expect(sanitizeUsageAvatarRef('http:///localhost/a.png')).toBeNull();
+    expect(sanitizeUsageAvatarRef('https://@cdn.example.com/a.png')).toBeNull();
+    expect(
+      sanitizeUsageAvatarRef('https://example.com/a.png);background:red'),
+    ).toBeNull();
     expect(sanitizeUsageAvatarRef('preset:lead\n')).toBeNull();
     expect(
       sanitizeUsageAvatarRef('https://cdn.example.com/a\r\nb.png'),
@@ -516,6 +522,7 @@ describe('usage-mappers (pure Node logic)', () => {
 
     // 放行受控预设、安全位图 DataURL、HTTPS、回环 HTTP 与安全站内相对位图路径
     expect(sanitizeUsageAvatarRef('preset:lead')).toBe('preset:lead');
+    expect(sanitizeUsageAvatarRef('PRESET:LEAD')).toBe('preset:lead');
     expect(sanitizeUsageAvatarRef('data:image/png;base64,iVBORw0KGgo=')).toBe(
       'data:image/png;base64,iVBORw0KGgo=',
     );

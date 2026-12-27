@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   findTopmostOpenOverlay,
+  IME_POST_COMPOSITION_GUARD_MS,
   useGlobalKeydown,
   type UseGlobalKeydownOptions,
 } from './use-global-keydown';
@@ -96,6 +97,70 @@ describe('useGlobalKeydown five-layer guards', () => {
     dispatchWindowKey('Enter');
     expect(handler).toHaveBeenCalledTimes(1);
     hook.unmount();
+  });
+
+  it('guard 3B: blocks macOS Safari/WebKit post-compositionend trailing Enter/Escape within guard window and resumes normally afterwards', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T12:00:00.000Z'));
+
+    const handler = vi.fn();
+    const hookA = renderHook(() => {
+      useGlobalKeydown(handler, {
+        allowInEditable: true,
+        allowWhenModalOpen: true,
+      });
+    });
+    const hookB = renderHook(() => {
+      useGlobalKeydown(vi.fn(), {
+        allowInEditable: true,
+        allowWhenModalOpen: true,
+      });
+    });
+
+    try {
+      // Active composition between compositionstart and compositionend blocks all keys even when isComposing=false
+      document.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      dispatchWindowKey('a', { isComposing: false });
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      expect(handler).not.toHaveBeenCalled();
+
+      // WebKit fires compositionend FIRST, then immediately fires keydown(Enter/Escape, isComposing=false)
+      document.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      dispatchWindowKey('Escape', { isComposing: false, legacyKeyCode: 27 });
+      expect(handler).not.toHaveBeenCalled();
+
+      // Still blocked inside guard window
+      vi.advanceTimersByTime(IME_POST_COMPOSITION_GUARD_MS);
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      expect(handler).not.toHaveBeenCalled();
+
+      // Once guard window elapses, normal Enter fires cleanly
+      vi.advanceTimersByTime(1);
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      // Unmounting one listener keeps document tracker active for remaining listener
+      hookB.unmount();
+      document.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      document.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      // Unmounting last listener resets document tracker state cleanly
+      hookA.unmount();
+      const freshHandler = vi.fn();
+      const hookC = renderHook(() => {
+        useGlobalKeydown(freshHandler);
+      });
+      dispatchWindowKey('Enter', { isComposing: false, legacyKeyCode: 13 });
+      expect(freshHandler).toHaveBeenCalledTimes(1);
+      hookC.unmount();
+    } finally {
+      hookA.unmount();
+      hookB.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('guard 4: blocks [inert] / hidden keep-alive scopeRef or [inert] event targets while allowing foreground scope', () => {
@@ -333,6 +398,36 @@ describe('useGlobalKeydown five-layer guards', () => {
 
     expect(strictHandler).not.toHaveBeenCalled();
     expect(editableAllowedHandler).toHaveBeenCalledTimes(4);
+
+    // Also skips .monaco-editor containers and Shadow DOM <input> resolved via event.composedPath()
+    const monacoHost = document.createElement('div');
+    monacoHost.className = 'monaco-editor';
+    const monacoChild = document.createElement('div');
+    monacoHost.appendChild(monacoChild);
+    document.body.appendChild(monacoHost);
+    fireEvent.keyDown(monacoChild, { key: 'b' });
+    expect(strictHandler).not.toHaveBeenCalled();
+    expect(editableAllowedHandler).toHaveBeenCalledTimes(5);
+    monacoHost.remove();
+
+    const shadowHost = document.createElement('div');
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const shadowInput = document.createElement('input');
+    shadowRoot.appendChild(shadowInput);
+    document.body.appendChild(shadowHost);
+    const shadowKeyEvent = new KeyboardEvent('keydown', {
+      key: 'b',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    Object.defineProperty(shadowKeyEvent, 'composedPath', {
+      value: () => [shadowInput, shadowRoot, shadowHost, document.body, window],
+    });
+    shadowHost.dispatchEvent(shadowKeyEvent);
+    expect(strictHandler).not.toHaveBeenCalled();
+    expect(editableAllowedHandler).toHaveBeenCalledTimes(6);
+    shadowHost.remove();
 
     // Also respects enabled=false and clean unmount
     const toggleHook = renderHook(

@@ -976,7 +976,8 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     expect(toggle).toHaveTextContent('3 条网页批注');
     await user.click(toggle);
     const popover = await screen.findByTestId('browser-comments-popover');
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    // BrowserCommentsPopover opts out of native browser occlusion so right-pane WebContentsView stays visible
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     const groups = within(popover).getAllByTestId('browser-comment-site-group');
     expect(groups).toHaveLength(2);
     const [googleGroup, baiduGroup] = groups;
@@ -994,13 +995,13 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     if (!firstPreview) throw new Error('Expected preview button');
     await user.click(firstPreview);
     expect(screen.getByTestId('image-lightbox-modal')).toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(2);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
     await user.click(screen.getByTestId('image-lightbox-close'));
     expect(
       screen.queryByTestId('image-lightbox-modal'),
     ).not.toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     const firstDelete = within(googleGroup).getAllByTestId(
       'browser-comment-delete-btn',

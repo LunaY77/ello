@@ -3,13 +3,124 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { isImeComposingKeyEvent } from '@/lib/keymap';
 
 const EDITABLE_TARGET_SELECTOR =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], .xterm, .xterm-helper-textarea';
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], .xterm, .xterm-helper-textarea, .monaco-editor';
 
 const FOREGROUND_OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-mc-list]), [aria-modal="true"], [data-radix-popper-content-wrapper]';
 
 const INDEPENDENT_OVERLAY_ROOT_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-radix-popper-content-wrapper]';
+
+/**
+ * macOS Safari/WebKit 中文/日文/韩文输入法在按 Enter 确认或 Esc 取消候选词时，会先派发
+ * `compositionend`，再于同一事件循环或数十毫秒内派发 `keydown(key='Enter'|'Escape', isComposing=false)`。
+ * 在此后置窗口内统一拦截紧随的 Enter / Escape，避免误触全局快捷键或提交表单。
+ */
+export const IME_POST_COMPOSITION_GUARD_MS = 50;
+
+interface DocumentCompositionState {
+  refCount: number;
+  composing: boolean;
+  lastCompositionEndAt: number;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
+}
+
+const documentCompositionTrackers = new WeakMap<
+  Document,
+  DocumentCompositionState
+>();
+
+/**
+ * 在文档级维护引用计数的 `compositionstart` / `compositionend` 监听，
+ * 首个 `useGlobalKeydown` 挂载时注册，最后一个卸载时完整移除并复位状态（零泄漏）。
+ */
+function acquireDocumentCompositionTracker(doc: Document): () => void {
+  let state = documentCompositionTrackers.get(doc);
+  if (!state) {
+    const tracker: DocumentCompositionState = {
+      refCount: 0,
+      composing: false,
+      lastCompositionEndAt: -Infinity,
+      onCompositionStart: () => {
+        tracker.composing = true;
+      },
+      onCompositionEnd: () => {
+        tracker.composing = false;
+        tracker.lastCompositionEndAt = Date.now();
+      },
+    };
+    doc.addEventListener('compositionstart', tracker.onCompositionStart, true);
+    doc.addEventListener('compositionend', tracker.onCompositionEnd, true);
+    documentCompositionTrackers.set(doc, tracker);
+    state = tracker;
+  }
+
+  state.refCount += 1;
+  let released = false;
+
+  return () => {
+    if (released) return;
+    released = true;
+    state.refCount -= 1;
+    if (state.refCount <= 0) {
+      doc.removeEventListener(
+        'compositionstart',
+        state.onCompositionStart,
+        true,
+      );
+      doc.removeEventListener('compositionend', state.onCompositionEnd, true);
+      state.composing = false;
+      state.lastCompositionEndAt = -Infinity;
+      documentCompositionTrackers.delete(doc);
+    }
+  };
+}
+
+function isWebKitPostCompositionConfirmKey(event: {
+  readonly key?: string;
+  readonly code?: string;
+  readonly keyCode?: number;
+}): boolean {
+  return (
+    event.key === 'Enter' ||
+    event.key === 'Escape' ||
+    event.code === 'Enter' ||
+    event.code === 'NumpadEnter' ||
+    event.code === 'Escape' ||
+    event.keyCode === 13 ||
+    event.keyCode === 27
+  );
+}
+
+/**
+ * 综合检测当前按键是否处于 IME 组合态或 macOS Safari/WebKit `compositionend` 后置窗口内。
+ */
+function isImeOrPostCompositionKeyEvent(event: KeyboardEvent): boolean {
+  if (isImeComposingKeyEvent(event)) {
+    return true;
+  }
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const tracker = documentCompositionTrackers.get(document);
+  if (!tracker) {
+    return false;
+  }
+  if (tracker.composing) {
+    return true;
+  }
+  if (
+    isWebKitPostCompositionConfirmKey(event) &&
+    Number.isFinite(tracker.lastCompositionEndAt)
+  ) {
+    const elapsed = Date.now() - tracker.lastCompositionEndAt;
+    if (elapsed >= 0 && elapsed <= IME_POST_COMPOSITION_GUARD_MS) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface UseGlobalKeydownOptions {
   /** 是否挂载全局监听（默认 `true`；为 `false` 时不注册监听器）。 */
@@ -28,7 +139,7 @@ export interface UseGlobalKeydownOptions {
   readonly allowDefaultPrevented?: boolean;
   /** 是否放行长按连发 `event.repeat`（默认 `false`）。 */
   readonly allowRepeat?: boolean;
-  /** 是否放行可编辑控件（`INPUT`、`TEXTAREA`、`SELECT`、`isContentEditable`、ARIA 文本框与终端）内的按键（默认 `false`）。 */
+  /** 是否放行可编辑控件（`INPUT`、`TEXTAREA`、`SELECT`、`isContentEditable`、ARIA 文本框、终端与 `.monaco-editor`）内的按键（默认 `false`）。 */
   readonly allowInEditable?: boolean;
   /** 是否在存在打开的前景模态 Dialog / AlertDialog / Popover 菜单时仍放行外部快捷键（默认 `false`）。 */
   readonly allowWhenModalOpen?: boolean;
@@ -40,9 +151,57 @@ function resolveEventElement(node: EventTarget | null): Element | null {
   return null;
 }
 
+/** 优先从 `event.composedPath()[0]` 取真实事件源（穿透开放 Shadow DOM），回退 `event.target`。 */
+function resolveKeyboardEventTarget(event: KeyboardEvent): EventTarget | null {
+  if (typeof event.composedPath === 'function') {
+    const path = event.composedPath();
+    if (path.length > 0 && path[0]) {
+      return path[0];
+    }
+  }
+  return event.target;
+}
+
+/** 逐层穿透 Shadow DOM 获取最深层焦点元素。 */
+function resolveDeepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function hasInlineZeroSizeClip(el: HTMLElement): boolean {
+  const { width, height, overflow, overflowX, overflowY } = el.style;
+  const clipsAll = overflow === 'hidden' || overflow === 'clip';
+  const clipsX = clipsAll || overflowX === 'hidden' || overflowX === 'clip';
+  const clipsY = clipsAll || overflowY === 'hidden' || overflowY === 'clip';
+  if ((width === '0px' || width === '0') && clipsX) {
+    return true;
+  }
+  if ((height === '0px' || height === '0') && clipsY) {
+    return true;
+  }
+  return false;
+}
+
+function hasZeroSizeClipClass(el: Element): boolean {
+  const cls = el.classList;
+  if (cls.contains('hidden') || cls.contains('invisible')) {
+    return true;
+  }
+  return (
+    (cls.contains('w-0') || cls.contains('h-0')) &&
+    (cls.contains('overflow-hidden') || cls.contains('overflow-clip'))
+  );
+}
+
 /**
  * 判断节点或其任一祖先是否处于未连接、`[inert]`、`[hidden]`、`aria-hidden="true"`、
  * 隐藏样式或零尺寸裁剪保活子树中（兼容真实浏览器与 jsdom）。
+ *
+ * 性能策略：先执行零成本 DOM 属性、内联样式与常见隐藏类短路；仅在未短路时于真实浏览器使用 O(1)
+ * `element.checkVisibility({ checkVisibilityCSS: true })`，避免每次按键对整条祖先链触发昂贵的 `getComputedStyle`。
  */
 export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
   const element = resolveEventElement(node);
@@ -53,7 +212,7 @@ export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
   }
 
   let cursor: Element | null = element;
-  while (cursor) {
+  while (cursor && cursor !== document.documentElement) {
     if ((cursor as HTMLElement).inert) {
       return true;
     }
@@ -61,44 +220,38 @@ export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
       if (
         cursor.style.display === 'none' ||
         cursor.style.visibility === 'hidden' ||
-        cursor.style.visibility === 'collapse'
+        cursor.style.visibility === 'collapse' ||
+        hasInlineZeroSizeClip(cursor)
       ) {
         return true;
       }
-      if (typeof window !== 'undefined') {
-        const style = window.getComputedStyle(cursor);
-        if (
-          style.display === 'none' ||
-          style.visibility === 'hidden' ||
-          style.visibility === 'collapse'
-        ) {
-          return true;
-        }
-        const clipsAll =
-          style.overflow === 'hidden' || style.overflow === 'clip';
-        const clipsX =
-          clipsAll ||
-          style.overflowX === 'hidden' ||
-          style.overflowX === 'clip';
-        const clipsY =
-          clipsAll ||
-          style.overflowY === 'hidden' ||
-          style.overflowY === 'clip';
-        if (
-          (style.width === '0px' && clipsX) ||
-          (style.height === '0px' && clipsY)
-        ) {
-          return true;
-        }
-      }
+    }
+    if (hasZeroSizeClipClass(cursor)) {
+      return true;
     }
     cursor = cursor.parentElement;
+  }
+
+  if (typeof element.checkVisibility === 'function') {
+    return !element.checkVisibility({ checkVisibilityCSS: true });
+  }
+
+  // jsdom 或缺少 checkVisibility 的旧环境：仅对元素自身读一次计算样式（`visibility` 自动沿祖先继承）
+  if (typeof window !== 'undefined') {
+    const selfStyle = window.getComputedStyle(element);
+    if (
+      selfStyle.display === 'none' ||
+      selfStyle.visibility === 'hidden' ||
+      selfStyle.visibility === 'collapse'
+    ) {
+      return true;
+    }
   }
 
   return false;
 }
 
-/** 判断目标节点是否属于可编辑输入控件、富文本编辑区或终端输入面。 */
+/** 判断目标节点是否属于可编辑输入控件、富文本编辑区、终端或代码编辑器输入面。 */
 export function isEditableKeydownTarget(target: EventTarget | null): boolean {
   const element = resolveEventElement(target);
   if (!element) return false;
@@ -110,6 +263,29 @@ export function isEditableKeydownTarget(target: EventTarget | null): boolean {
     return true;
   }
   return element.closest(EDITABLE_TARGET_SELECTOR) !== null;
+}
+
+function isEditableKeydownEvent(event: KeyboardEvent): boolean {
+  if (typeof event.composedPath === 'function') {
+    const path = event.composedPath();
+    for (const node of path) {
+      if (node instanceof Element) {
+        if (isEditableKeydownTarget(node)) {
+          return true;
+        }
+      }
+    }
+  } else if (isEditableKeydownTarget(event.target)) {
+    return true;
+  }
+
+  if (typeof document !== 'undefined') {
+    const deepActive = resolveDeepActiveElement(document);
+    if (isEditableKeydownTarget(deepActive)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -157,10 +333,12 @@ export function findTopmostOpenOverlay(): HTMLElement | null {
  * 统一评估全局 `keydown` 五重标准守卫：
  * 1. `event.defaultPrevented`（默认跳过）；
  * 2. `event.repeat`（默认跳过长按连发，可通过 `allowRepeat` 显式放行）；
- * 3. IME 组合输入（`event.isComposing`、`key === 'Process'`、`keyCode === 229`，无条件跳过）；
- * 4. `[inert]` / 隐藏保活容器（校验 `scopeRef`、`event.target` 与无作用域下的 `document.activeElement`）；
+ * 3. IME 组合输入（`event.isComposing`、`key === 'Process'`、`keyCode === 229`，以及文档级
+ *    `compositionstart`/`compositionend` 状态与 macOS Safari/WebKit `compositionend` 后置窗口，无条件跳过）；
+ * 4. `[inert]` / 隐藏保活容器（校验 `scopeRef`、事件源与无作用域下的 `document.activeElement`）；
  * 5. 前景模态/菜单浮层（默认仅允许最顶层活动浮层内部作用域响应，可通过 `allowWhenModalOpen` 覆盖）
- *    与可编辑元素（默认跳过 `INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`，可通过 `allowInEditable` 覆盖）。
+ *    与可编辑元素（默认跳过 `INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`/`.xterm`/`.monaco-editor` 及
+ *    Shadow DOM 内可编辑控件，可通过 `allowInEditable` 覆盖）。
  */
 export function shouldDispatchGlobalKeydown(
   event: KeyboardEvent,
@@ -174,7 +352,7 @@ export function shouldDispatchGlobalKeydown(
     return false;
   }
 
-  if (isImeComposingKeyEvent(event)) {
+  if (isImeOrPostCompositionKeyEvent(event)) {
     return false;
   }
 
@@ -185,7 +363,8 @@ export function shouldDispatchGlobalKeydown(
     }
   }
 
-  if (isInertOrHiddenSubtree(event.target)) {
+  const eventTarget = resolveKeyboardEventTarget(event);
+  if (isInertOrHiddenSubtree(eventTarget)) {
     return false;
   }
 
@@ -210,16 +389,8 @@ export function shouldDispatchGlobalKeydown(
     }
   }
 
-  if (!options.allowInEditable) {
-    if (isEditableKeydownTarget(event.target)) {
-      return false;
-    }
-    if (
-      typeof document !== 'undefined' &&
-      isEditableKeydownTarget(document.activeElement)
-    ) {
-      return false;
-    }
+  if (!options.allowInEditable && isEditableKeydownEvent(event)) {
+    return false;
   }
 
   return true;
@@ -228,6 +399,7 @@ export function shouldDispatchGlobalKeydown(
 /**
  * 统一的全局键盘监听 Hook（内置五重标准防呆守卫）：
  * - 通过稳定引用托管回调与守卫配置，避免高频重渲染反复拆装 `window`/`document` 事件监听器；
+ * - 共享文档级引用计数 `compositionstart`/`compositionend` 追踪，最后一位卸载时彻底清理状态；
  * - `enabled === false` 或组件卸载时严格解除监听。
  */
 export function useGlobalKeydown(
@@ -266,6 +438,8 @@ export function useGlobalKeydown(
       return undefined;
     }
 
+    const releaseCompositionTracker =
+      acquireDocumentCompositionTracker(document);
     const host: Window | Document = target === 'document' ? document : window;
     const listener = (rawEvent: Event) => {
       const event = rawEvent as KeyboardEvent;
@@ -278,6 +452,7 @@ export function useGlobalKeydown(
     host.addEventListener('keydown', listener, capture);
     return () => {
       host.removeEventListener('keydown', listener, capture);
+      releaseCompositionTracker();
     };
   }, [capture, enabled, target]);
 }

@@ -2,12 +2,40 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from 'lucide-react';
 import { ContextMenu as ContextMenuPrimitive } from 'radix-ui';
 import * as React from 'react';
 
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
+/**
+ * 共享 Radix `ContextMenu` 根原语：
+ * 内置右键菜单展开期间的 Electron 原生浏览器视口遮挡同步，关闭或组件卸载时严格平衡归零；
+ * 可通过 `occludeNativeBrowser={false}` 显式退出。
+ */
 function ContextMenu({
+  onOpenChange,
+  occludeNativeBrowser = true,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />;
+}: React.ComponentProps<typeof ContextMenuPrimitive.Root> & {
+  occludeNativeBrowser?: boolean;
+}) {
+  const [isOpen, setIsOpen] = React.useState(false);
+
+  useNativeBrowserOcclusion(isOpen && occludeNativeBrowser);
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      setIsOpen(nextOpen);
+      onOpenChange?.(nextOpen);
+    },
+    [onOpenChange],
+  );
+
+  return (
+    <ContextMenuPrimitive.Root
+      data-slot="context-menu"
+      onOpenChange={handleOpenChange}
+      {...props}
+    />
+  );
 }
 
 function ContextMenuTrigger({
