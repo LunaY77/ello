@@ -1,114 +1,108 @@
-# Ello 全仓文档总导航
+# Ello 全仓技术文档总导航
 
-本目录收录 Ello 全仓受 Git 追踪的产品与技术规范，共由 **34 篇 Markdown 文档**（1 篇总导航 + 13 篇纵向全栈业务模块规范 + 20 篇横向技术基础设施与工程 SOP）以及 **1 份自动生成的公开 HTTP 契约 [`openapi.json`](openapi.json)**（164 条路径 / 214 个操作 / 0 条 `/internal/` 路径）组成。
+本目录集中维护 Ello 受 Git 追踪的全部技术设计文档与公开接口契约。`docs/` 下共包含 **33 篇 Markdown 文档**——由 **1 篇总导航（本文档）**、**13 篇纵向全栈特性技术设计方案（`docs/features/`）** 与 **19 篇横向底层架构及工程 SOP（`docs/{architecture,kernel,backend,frontend,operations,guides,sop}/`）** 组成——外加 **1 份由 `idl/public/*.proto` 自动生成的公开 HTTP 契约 [`openapi.json`](openapi.json)**（OpenAPI `3.0.3`，214 条路径 / 267 个操作 / 534 个 Schema / 0 条 `/internal/` 路径）。
+
+仓库根目录另设项目门面 [`README.md`](../README.md)、纯前端 UI 视觉设计系统 [`DESIGN.md`](../DESIGN.md) 以及各级模块工程契约（[`AGENTS.md`](../AGENTS.md)、[`server/AGENTS.md`](../server/AGENTS.md)、[`cli/AGENTS.md`](../cli/AGENTS.md)、[`client/AGENTS.md`](../client/AGENTS.md)）。
 
 ---
 
-## 1. 横纵正交双轨架构
+## 1. 纵向特性与横向基建的正交分工
 
-为保证**同一项业务规则、状态机或底层协议在全仓只维护唯一一份权威定义**，`docs/` 严格按纵向业务轴与横向基建轴正交划分：
+为了避免同一套状态机或表结构在多处重复抄写后互相失同步，全仓文档按**纵向特性轴**与**横向基础设施轴**正交切分：
 
 ```mermaid
-flowchart TB
-    Nav["docs/README.md（全仓文档总导航 · 1 篇）"]
-    Nav --> Vertical["纵向业务轨：docs/product/01..13-*.md（13 篇全栈业务规范）\n贯穿：界面布局与交互主链路 → 状态机与调用时序 → 领域模型与不变量 → API / SSE / CLI 契约"]
-    Nav --> Horizontal["横向技术轨：docs/{guides,architecture,kernel,backend,frontend,operations,sop}/（20 篇技术基础设施）\n聚焦：三二进制拓扑、自研 pkg/agent 内核、SQLite 双池、SSE/WS 通道、AX-First CLI 与技能分发、四引擎协议、Electron 沙箱桥、配置与三层测试"]
-    Nav --> Peripheral["外围专项规范\nDESIGN.md（视觉 Token / 底板纸面 / 动效 / 无障碍） · *AGENTS.md（分层与编码门禁） · skills-src/ & skills/（运行期 CLI 技能真源与存根）"]
+flowchart TD
+  Hub["docs/README.md (全仓技术文档总导航 · 1 篇)"]
+  Features["纵向轨：docs/features/01..13-*.md (13 篇全栈特性技术设计方案)"]
+  Infra["横向轨：docs/{architecture,kernel,backend,frontend,operations,guides,sop}/*.md (19 篇底层架构与工程 SOP)"]
+  RootContracts["根目录视觉与工程契约：README.md · DESIGN.md · *AGENTS.md · docs/openapi.json"]
+
+  Hub --> Features
+  Hub --> Infra
+  Hub --> RootContracts
 ```
 
-- **单向引用原则**：具体业务功能怎么交互、状态怎么流转、读写哪几张表、调哪些接口与 CLI，统一在 **`docs/product/01..13`** 纵向写透；横向 **20 篇**与外围 **`DESIGN.md`** 仅定义跨全局复用的底层机制与视觉/工程标准，触及具体业务时直接外链至对应 `docs/product/` 专篇，绝不双处重复抄写。
-- **新人与 Agent 推荐起点**：先读 [本地快速上手与排障](guides/getting-started-and-troubleshooting.md) → [系统总览与宏观架构](architecture/overview.md) → [全栈开发实战](guides/fullstack-feature-walkthrough.md)，再通过下方两张速查表直达目标专篇。
+- **纵向轨（`docs/features/` · 13 篇）**：按真实产品特性端到端打通。每一篇都把一件事从头讲到尾——**为什么要这么设计 → 前端/CLI 到控制面再到 SSE 的端到端主链路怎么跑 → 状态机与乐观锁/局部唯一索引怎么防并发竞态 → 读写 `00001_init.sql` 哪几张表与磁盘文件 → `/v1/*` 路由、SSE 事件与 `ello` CLI 契约是什么 → 关键工程取舍放弃了什么换来了什么**。
+- **横向轨（`docs/{architecture,kernel,backend,frontend,operations,guides,sop}/` · 19 篇）**：抽离所有业务模块共同依赖的底层设施——三二进制进程隔离、自研 `server/pkg/agent/` 运行时内核、SQLite 41 表双池与 Outbox、四大实时流协议、四引擎子进程协议、AX-First CLI 与 `skillgen` 流水线、前端 3 包与 Electron 40 沙箱桥、35 码 RFC 9457 与 Zap + OTLP 日志、新人上手与 L1/L2/L3 验证纪律。
+- **新进组工程师推荐阅读顺序**：
+  1. [本地快速上手、多工作树隔离与排障指南](guides/getting-started-and-troubleshooting.md)（跑起本地环境）
+  2. [系统总览与宏观架构](architecture/overview.md)（建立三二进制与双存储全局视图）
+  3. [全栈开发实战：一条请求的端到端走读与 8 步标准交付链路](guides/fullstack-feature-walkthrough.md)（摸清改代码动哪几层）
 
 ---
 
-## 2. 纵向轨：全栈业务模块规范（`docs/product/` · 13 篇）
+## 2. 纵向轨：全栈特性技术设计方案（`docs/features/` · 13 篇）
 
-| 序号 | 文档专篇 | 覆盖的端到端业务与全栈契约边界 |
+| 编号 | 特性技术设计专篇 | 端到端覆盖范围（UI / CLI / `/v1/` / SQLite 表 / 并发控制） |
 | :-: | :--- | :--- |
-| **01** | [启动托管、连接配对与多机节点](product/01-startup-connection-and-multihost.md) | Electron 自动发现/拉起内置 `ello-server`、`~/.ello/run/server.json` 与 `18421` 默认端口、0-Bot 轻量引导、`ello://pair` Ed25519 配对换发、在线 `4401` 踢线、`HostSwitcher` `/healthz` 实探、`devices` / `pairing` 表与 `ello-node` 边界 |
-| **02** | [应用壳层、左侧栏文件夹与全局导航](product/02-app-shell-sidebar-and-navigation.md) | 推开式侧栏（`72px` 收起 ↔ `272px` 展开）、`44px` 无框面包屑顶栏、三层变焦导航（`/` ↔ `/b/:botId` ↔ `/s/:sessionId`）、四档响应宽度（`720 / 960 / 1280 / 1600px`）、路由切换后台保活与作用域隔离、`←/→` 历史导航栈、Bot 分组文件夹、`⌘K` 命令面板与全局快捷键 |
-| **03** | [未读计数、免打扰与原生桌面通知](product/03-unread-dnd-and-notifications.md) | 全端统一「未静音的未读会话数」口径、P0/P1/P2 三级提醒与 P0 穿透、手动/倒计时/跨午夜定时免打扰、Electron 原生通知（标明 Bot 纯名 + 真实摘要 + 点击直达会话或全局一叠 `LiveDeckOverlay`）、macOS Dock 角标与跨端偏好同步 |
-| **04** | [Bot 生命周期、原子提案卡与配置页](product/04-bots-offer-and-inspector.md) | 统一单名制（零 `@` 前缀）、一屏新建、单一 `paused` 暂停态、带资产转交或孤儿清理的安全删除、服务端单事务原子 `Bot Offer`、单 Bot 三页签概览（`LiveBotOverviewPage`：`chats / items / about`）与全功能 Bot 配置页（`LiveBotConfigView`） |
-| **05** | [会话生命周期、多模态输入、上下文透视与时光倒流](product/05-sessions-composer-and-context.md) | `Home / Project / Delegation / Automation` 生命周期与右分屏 `/btw` 旁问合并/晋升、长汇报自然分段与 `N updates` 四域活动流、纯净 `SessionComposer`（粘贴图片与代码引用、排队与转向）、跨 Bot 会话移交、`PromptContextTab` 实时透视、`/compact` 压缩与 `Rewind` 四引擎回退 |
-| **06** | [工作项树、待你处理与全局总控台](product/06-work-items-needs-you-and-mission-control.md) | 3 层 `work_items` 树、5 态分组（含「已规划」`planned`）、上游取消自动解阻、5 道完成门禁与人类 `--force --reason` 强制完结、跨 Bot `work_item_shares`、会话内决策卡（`InSessionDecisionCard` / `SessionTasksBar` / `ScrolledAwayDecisionPill`）、全局唯一「一叠（`LiveDeckOverlay`）」与 `around_seq` 原话切片、总控台 `MissionControlPage` 全 3 层 `needs_you` 顶层浮出 |
-| **07** | [三层权限体系与对话流内联审批](product/07-permissions-and-inline-approvals.md) | `会话 > Bot > 全局默认` 三层权限继承（默认 `accept_edits`，支持恢复继承）、四档模式（`full_access` 四引擎全放行，受控三档执行 `AllowedRoots` 沙箱与 Shell AST 分级）、内联 `.security-surface` 审批卡（`ApprovalCallCard`）、`args_hash` 校验、会话级记住放行与重启 `approval_resume` 续跑 |
-| **08** | [分屏工作台、自动铺场、代码审阅与真终端](product/08-workbench-code-and-terminal.md) | 每会话独立 `1–4` 格二叉树分屏工作台（`SplitWorkbenchCanvas` + `workbench-layout.ts`，受保护主会话叶节点不可关闭）、终端活进程关闭就地弹窗与顶栏后台进程胶囊、全局 SSE `StageReadyBanner`、4 档进程租约自动回收、Git 项目/Worktree 管理（含 `ello worktree ps`）、行级 `code_comments` 原子展开送模型、Markdown 预览与真实附着 Agent PTY 的终端（`ello terminal`） |
-| **09** | [内置浏览器、同屏自动化与人工接力](product/09-builtin-browser-and-handoff.md) | Electron `WebContentsView` 6-LRU 视口池、`browserCaptureFreezeFrame` 冻结帧平滑遮挡、`~/.ello/worktrees/` 受管本地 HTML 安全预览、圈选截图批注随消息发送、`default` Profile 自动初始化、本机 `HostBridge` 优先同屏操控 `ello browser *`、接管归属提示条与下载放行确认条 |
-| **10** | [跨 Bot 邮箱与委派任务编排](product/10-mailbox-and-delegation.md) | 单发与 80ms 合批 `[mail:batch]` 投递解析、`status`/`--wake=false` 静默零幽灵会话、已注入邮件自动 `consumed`、`ello mail ask --wait` 180s 并发槽释放、底部实时委派胶囊 `LiveDelegationPill` 与按需单流分屏围观 `LiveDelegationPeekPane`、`ello delegate` 委派任务/围栏令牌与孤儿恢复、`expected_outputs` 产物校验、独占 `worktree_leases` 与 DAG 下游自动推进 |
-| **11** | [两层记忆体系、人设乐观锁与记忆整理](product/11-layered-memory-and-tidying.md) | `Bot 记忆` + `项目共享记忆` 文件目录与 `os.Root` 沙箱（跨 Bot 通用规则归全局 `RULES.md`）、系统自动维护的只读索引 `MEMORY.md`、Bot 配置内单篇 Topic 管理与 `ello memory list/delete`、`SOUL.md` Diff 审批提案卡（`kind="soul_edit"`）与强 ETag 乐观锁、手动会话扫描整理回执、快照一键撤回（`undo`）与候选记忆确认晋升 |
-| **12** | [自动化规则、一次性条件等待与外部连接器](product/12-automations-and-connectors.md) | Cron/Interval/Event 调度与会话真实完赛回写、`precheck_cmd` 门禁、GitHub 按 Bot 授权策略（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook `EventTrustContext` 防注入、本地 `ello automation watch-pr` 按需 `ETag 304` 轮询与「等待中（一次）」、飞书/QQ 白名单双向对话与 `outbox_items` 定时重试 |
-| **13** | [全局设置与用量统计中心](product/13-settings-and-usage.md) | 全页设置 `12+1` 分区单轨目录（工作台 7 项 + 服务与用量 6 项）与存储归属（本机视图偏好 vs 服务端跨端同步配置，零假开关）、防休眠与长按 `⌘Q` 退出、`/settings/usage` 内嵌 `LiveUsageSection`（真实 Token 聚合、`by_model` 参考估算费用、44 周活跃热力图与限额）、左下角 `LiveProviderQuota` 多供应商实时额度浮层 |
+| **01** | [启动托管、配对与多机节点](features/01-startup-pairing-and-multihost.md) | `ManagedElloServerSupervisor` 服务发现（`~/.ello/run/server.json` / `:18421`）与登录 Shell 自启、`ello://pair` Ed25519 配对换发、`paired_devices` / `pairing_sessions` 表、WS `4401` 毫秒级吊销踢线、`HostSwitcher` 代际隔离切主机与无状态 `ello-node` |
+| **02** | [应用壳层、三层变焦导航与全局快捷键](features/02-app-shell-navigation-and-shortcuts.md) | `--floor` 底板与 `--paper` 纸面壳层、`72px ↔ 272px` 推开式侧栏、`44px` 无框面包屑顶栏与 macOS `54px` 红绿灯校准、`/` ↔ `/b/:botId` ↔ `/s/:sessionId` 三层变焦、`SessionWorkbench` `inert` 保活、`bot_folders` 分组、`←/→` 历史栈、`⌘K` `0ms` 瞬开命令面板与全局键位表 |
+| **03** | [未读计数、免打扰与原生桌面通知](features/03-unread-dnd-and-notifications.md) | `latest_seq` / `last_read_seq` 未静音未读会话口径、P0/P1/P2 注意力分级与 P0 穿透、手动/定时免打扰、macOS Dock 角标同步、Electron 原生通知点击唤醒定位会话或全局一叠 |
+| **04** | [Bot 生命周期、原子创建提案与四页签概览](features/04-bots-lifecycle-offer-and-overview.md) | 统一命名单名制（零 `@` 前缀、`uq_bots_active_name_key` 局部唯一）、新建/暂停/带资产过户的安全删除、`POST /v1/bots/offer` 单事务原子创建提案、`$ELLO_HOME/bots/<id>/` 目录规范与 `/b/:botId` 四页签 `LiveBotOverviewPage`（`chats \| items \| memory \| about`） |
+| **05** | [会话生命周期、多模态输入器与上下文管理](features/05-sessions-composer-and-context.md) | 5 类 `session_kind`（`home`/`project`/`btw`/`delegation`/`automation`）与 `uq_sessions_bot_home`、纯净多模态 `SessionComposer`、`auto/steer/queue` 运行队列（`runs` / `run_queue_items`）、右分屏 `/btw` 旁问分叉合并与晋升、跨 Bot 移交、`PromptContextTab` 透视、9 段式压缩与四引擎 `Rewind` |
+| **06** | [扁平工作项、会话决策卡与全局一叠审阅台](features/06-work-items-decisions-and-deck.md) | 严格扁平 `work_items`（6 态、`p0..p3`，零层级树与硬阻塞依赖表）、评论与结构化 `ask_json`（`POST /v1/ask --wait` 释放并发槽）、产物仓 `$ELLO_HOME/items/<id>/artifacts/`、跨 Bot `work_item_shares`、对话流原位决策卡、全局唯一 `LiveDeckOverlay`（`around_seq` 原话切片 + `1.6s` `.ello-source-hit`）与 `MissionControlPage` 纯列表分诊台 |
+| **07** | [三层权限引擎与统一内联审批](features/07-permissions-and-unified-approvals.md) | `会话 > Bot > 全局` 权限继承与 4 档执行模式（`ask`/`accept_edits`/`smart_auto`/`full_access`）、11 类动作分级与 `permission/shell` 嵌套 Shell 词法分析、9 种 `inbox_items` 状态机、`.security-surface` 内联审批卡、`args_hash` 防篡改校验与重启 `approval_resume` 续跑 |
+| **08** | [分屏工作台、代码审阅与真 PTY 终端](features/08-workbench-code-and-terminal.md) | 每会话 1–4 格纯函数二叉树 `workbench-layout.ts`、4 类显式 File-Scope Root（`worktree`/`bot_workspace`/`item_artifacts`/`session_scratch`）与 `safefs` 沙箱、Git 项目与 Worktree 管理、`@pierre/diffs` 行级 `code_comments`、真 PTY 终端二进制 WS + WebGL 显式释放 / `ghostty-web` 双后端与 `ello open` / 后台自动铺场 |
+| **09** | [网页预览板与外部自动化技能边界](features/09-web-preview-and-external-automation-skills.md) | Electron `WebContentsViewPool` + 6-LRU 保活、`scaleCssBoundsToDip` 四边取整、`250ms` JPEG 85 冻结帧避让、`allowedLocalRoot` 双层 `webRequest` 本地 `.html` 围栏、`ElectronDebuggerLease` CDP `1.3` 租约与 `HostBridge` 同屏 `control_epoch` 人工接力，以及重型跨站 Browser Use / 宿主机 GUI Computer Use 走外部 `ego-browser` / `cua-driver` Skill 的架构边界 |
+| **10** | [跨 Bot 邮箱、受管委派与持久化事件等待](features/10-mailbox-delegation-and-waits.md) | 点对点 `bot_messages` + `mailbox_deliveries` 幂等投递（`status` 永不唤醒、`mail ask --wait`、`NO_REPLY` 静默抑制）、`delegation_tasks` + `delegation_dispatches`（`active_dispatch_id` 单写围栏、会话级模型覆盖、4 种续跑/`--fresh`、`worktree_leases`、`503 session.stop_unknown` 强取消）、底部 `LiveDelegationPill` 与单流 `LiveDelegationPeekPane`、以及 `event_waits`（`ResolveMatchingInTx` 同事务提前结算零双唤醒） |
+| **11** | [两层记忆体系、`SOUL.md` 乐观锁与记忆整理](features/11-layered-memory-soul-and-tidying.md) | Bot 域与 Project 域两层记忆（自动生成索引 `MEMORY.md` 16-hex ETag + `memory/<topic>.md` 12-hex revision 与 4 类 Frontmatter）、`SOUL.md` 乐观锁与 `soul_edit` Diff 提案审批、`memory_tidy_runs` 扫描整理与 14 份快照一键 Undo |
+| **12** | [自动化调度、`watch-pr` 与外部连接器](features/12-automations-watch-pr-and-connectors.md) | `automations` / `automation_runs` 4 类触发器、重叠/投递策略与 `precheck_cmd` 门禁、`POST /v1/github/watch-pr`（Webhook HMAC + ETag 轮询驱动 `github_object_snapshots` 与一次性 `external_event` 等待）、`connector/core` AES-256-GCM 密钥库、飞书/GitHub 适配、白名单/Bot ACL/审计日志与 6 态 `outbox_items` 可靠出站重试 |
+| **13** | [全页八分区设置、用量统计与多供应商额度](features/13-settings-usage-and-provider-quota.md) | 全页 8 活跃侧栏分区（工作台 5 项 + 服务与用量 3 项）与 5 个向后兼容路由别名、本机 `localStorage['ello.prefs']` vs 服务端 `app_settings` 存储分工、`/settings/usage` 宽幅 `LiveUsageSection`（Token/参考成本聚合与 44 周热力图）及左下角 `LiveProviderQuota` 多供应商实时额度聚合浮层 |
 
 ---
 
-## 3. 横向轨：技术基础设施与工程 SOP（20 篇）
+## 3. 横向轨：底层架构、内核、前后端、运维与工程 SOP（19 篇）
 
-### 3.1 上手与全栈实战（`docs/guides/` · 2 篇）
-- [本地快速上手、服务发现与排障指南](guides/getting-started-and-troubleshooting.md)：环境准备、三二进制编译、`~/.ello/run/server.json` 与 `18421` 服务发现/自启、四引擎接入与高频报错排查。
-- [全栈开发实战：端到端消息链路与新功能交付流程](guides/fullstack-feature-walkthrough.md)：一条消息穿越双通道 SSE 与双存储的完整时序，以及从 `idl/` 到 `ello` CLI 与 GUI 的标准交付链路。
+### 3.1 宏观架构与工程边界（`docs/architecture/` · 2 篇）
+- [系统总览与宏观架构](architecture/overview.md)：`ello-server` / `ello` / `ello-node` 三二进制拓扑、41 张 SQLite 控制表 + `.v4.jsonl` 双存储分工、单一 `/v1/` 控制面与跨进程优雅停机恢复。
+- [工程基础](architecture/engineering.md)：`go.work` + `pnpm` 多模块目录布局、技术栈锁定版本、`check_arch.sh` 22 条机械架构门禁与全仓构建测试命令总表。
 
-### 3.2 宏观架构与工程边界（`docs/architecture/` · 2 篇）
-- [系统总览与宏观架构](architecture/overview.md)：`ello-server` / `ello` / `ello-node` 三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工、三层变焦桌面壳层、组合根装配停机顺序与跨进程容灾。
-- [工程基础](architecture/engineering.md)：`go.work` + `pnpm` 多模块目录、技术栈版本、`check_arch.sh` 包依赖机械防线、子包内聚规范及全仓命令表。
+### 3.2 领域无关 Agent 内核（`docs/kernel/` · 4 篇）
+- [Agent 循环与模型供应商适配](kernel/agent-loop.md)：`server/pkg/agent/{loop,provider}` ReAct 状态机、OpenAI（Chat + Responses）/ Anthropic / Gemini 官方 Go SDK 适配与重试护栏。
+- [17 个内置基础工具与并发调度](kernel/builtin-tools.md)：`server/pkg/agent/{tool,builtin}` 12 个必注册工具 + 5 个条件注册工具契约（区分 `harness/native` 5 个域工具）、只读并发/写串行调度、`FileState` 冲突保护与 `os.OpenRoot` 路径沙箱。
+- [会话 `.v4.jsonl` 日志与 9 段式上下文压缩](kernel/journal-and-compaction.md)：`<session_id>.v4.jsonl` 10 类记录格式、`session_nodes` 字节偏移 `ReadAt` O(k) 随机读取、崩溃尾部修复及两阶段修剪与 9 段式结构化 Checkpoint 压缩。
+- [运行时回调端口、MCP 客户端与技能加载](kernel/runtime-and-extensions.md)：`pkg/agent` 零 `biz/` 依赖回调注入边界、官方 `modelcontextprotocol/go-sdk` 多 Server 生命周期管理与控制面 5 级 `SKILL.md` 沙箱发现（`builtin < plugin < personal < bot < project`）。
 
-### 3.3 领域无关 Agent 内核（`docs/kernel/` · 4 篇）
-- [Agent 循环与模型层](kernel/agent-loop.md)：`server/pkg/agent/{loop,provider}` ReAct 执行循环、OpenAI / Anthropic / Gemini 官方 Go SDK 适配与双预算重试。
-- [17 个内置基础工具](kernel/builtin-tools.md)：`server/pkg/agent/{tool,builtin}` 参数契约、只读并发批次与写操作串行屏障、`os.Root` 路径沙箱与输出截断。
-- [JSONL v4 会话日志与上下文压缩](kernel/journal-and-compaction.md)：`<session_id>.v4.jsonl` DAG 记录格式、`pread` 随机读取、两阶段 Token 预算裁剪与 `pkg/agent/compaction` 压缩算法。
-- [运行时回调、MCP 与技能加载器](kernel/runtime-and-extensions.md)：`pkg/agent` 宿主依赖注入接口、官方 `modelcontextprotocol/go-sdk`（stdio / HTTP）生命周期与四级 `SKILL.md` 发现优先级。
+### 3.3 Go 控制面、数据库、实时流、引擎协议与 CLI（`docs/backend/` · 5 篇）
+- [控制面装配、鉴权与路由架构](backend/control-plane.md)：`cmd/ello-server` 薄入口与 `biz/app` 显式构造函数 DI、3 类凭据映射 4 个规范角色（`local_admin`/`ui_client`/`execution_node`/`agent_run` 回环硬守卫）、`(ello.auth.route_auth)` 声明式中间件链、10 个业务 Service（214 路径 / 267 操作 + 5 条运行时路由）与 `pack.NewStrictBinder()`。
+- [控制面数据库 Schema 与双池事务机制](backend/database-schema-and-migrations.md)：纯 Go `ncruces/go-sqlite3/gormlite` 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、单引号词法脱敏 Dialector、不可重入 `WriteTx` + `writePublishMu` 有序 Outbox、单份规范迁移 `00001_init.sql` 与 11 域 **41 张表**完整字典。
+- [四大实时流与控制帧协议](backend/realtime-streaming-protocols.md)：30s 单次流票据（4 通道）、Global Delta SSE（14 种事件 / 1024 回放环）、Per-Session SSE（20 种 `EventType` / 512 回放环 / 4 种 `ResyncReason`）、真 PTY 二进制+控制帧 WS（`4401`/`4403`/`4404`）与 HostBridge JSON-RPC 2.0 WS（8 项能力 + 50 MiB 产物上传）。
+- [四大执行引擎（Harness）协议适配](backend/harness-protocols.md)：`native` 进程内内核、`claude` 双向 `stream-json`、`codex app-server` JSON-RPC 2.0、`agy acp` 持久池 + 熔断器、`proc.TreeGuard` 跨平台进程树强杀（POSIX 进程组 / Windows Job Object）与 `session_harness_threads` 线程映射。
+- [AX-First `ello` CLI 与自包含技能编译架构](backend/cli-ax-and-skills-architecture.md)：独立 `cli/` 模块 4 域 / 25 个一级入口 / 110 条可执行子命令、7 项 AX 硬机制（紧凑 JSON / 7 档退出码 / 16 KiB 安全分页 / `--fields` / `--dry-run` / `--idempotency-key` / 离线 `ello schema` & `ello api --jq` + 300ms 能力门控）与 `skills-src` → `skillgen` 四路派生防漂移流水线。
 
-### 3.4 控制面、存储、协议、CLI 与四引擎（`docs/backend/` · 5 篇）
-- [控制面与服务架构](backend/control-plane.md)：`cmd/ello-server` 薄入口、`biz/app` 显式构造函数 DI、单一 `/v1/*` 监听器与 `RoleAgentRun` 回环隔离、`(ello.auth.route_auth)` 声明式鉴权、10 域路由装配、`SlotReleaser` 并发槽让出协议与 `pack.NewStrictBinder()` 反走私绑定。
-- [控制面数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md)：`ncruces/go-sqlite3` WAL 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` + `SetOnCommittedChange` 单点有序 Outbox、`goose` 嵌入式迁移与 44 张表分域总表。
-- [实时流式同步协议](backend/realtime-streaming-protocols.md)：30s 一次性流票据、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE 事件帧、终端与宿主桥接 WebSocket 控制帧（含 `4401` 在线踢线）与 `SecretRedactor` 实时脱敏。
-- [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约（紧凑 JSON / 16 KiB 截断 / 7 档退出码 / 扁平 RFC 9457 自愈 / 输入防线 / `--dry-run` 与幂等键 / Fail-Closed `ert_*` 与 `ELLO_RUN_AUTH_FILE`）、内嵌 `openapi.json.gz`（`ello schema` / `ello api --jq`）、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 300ms 能力门控与 6 条防漂移门禁。
-- [多引擎执行协议（Harness）](backend/harness-protocols.md)：`biz/service/harness/{core,native,claude,codex,agy,skills}` 四引擎子进程协议（`claude` `stream-json`、`codex app-server` JSON-RPC、`agy acp` ACP）与 `SessionHarnessThread` 增量同步。
+### 3.4 配置、错误码与日志可观测（`docs/operations/` · 1 篇）
+- [配置体系、35 码 RFC 9457、结构化日志与部署](operations/config-errors-and-observability.md)：YAML 与 `ELLO_*`/`OTEL_*` 环境变量优先级、`pkg/errno` 全部 **35 个** `domain.reason` 错误码与 14 字段扁平 `ProblemDetail`（全响应回写 `X-Trace-ID`）、Zap + `lumberjack.v2` 双文件轮转 + 可选 `otelzap` OTLP 异步导出 + `[16]uintptr` 零分配 5xx 边界落栈 + `SecretRedactor`、Langfuse v4 追踪及 Docker / launchd / systemd 部署。
 
-### 3.5 前端与 Electron 桌面端基础设施（`docs/frontend/` · 3 篇）
-- [前端与桌面端架构总览](frontend/client-architecture.md)：`@ello/app`、`@ello/desktop-contract`、`@ello/desktop-electron` 三包边界、三层变焦路由图、14 个 Feature 出口清单、单向依赖与 7 个扁平 Zustand Store。
-- [Electron 40 桌面端主进程与原生浏览器实现](frontend/desktop-electron.md)：`run/server.json` 服务发现与自启、macOS `44px` 红绿灯 `{x:12, y:14}` 校准、双 Preload 沙箱桥、`safeStorage` 与 API 代理、`WebContentsView` 6-LRU 视口池、`browserCaptureFreezeFrame` 冻结帧遮挡过渡、`HostBridgeClient` 同屏联动与 `./scripts/run-electron-smoke.sh`。
-- [前端数据流、强类型契约与双通道实时同步](frontend/data-flow-and-realtime-sync.md)：`idl -> openapi.json -> schema.d.ts -> openapi-fetch` 类型链、每主机独立 `QueryClient`、Global Delta SSE（含 `run.activity` 与 `workbench.command`）、按需单流围观 `LiveDelegationPeekPane`、`/btw` 旁问与 `inb_*` 审批、以及 `LiveDeckOverlay` `around_seq` 原话切片。
+### 3.5 前端与 Electron 40 桌面端（`docs/frontend/` · 3 篇）
+- [前端与桌面端架构总览](frontend/client-architecture.md)：pnpm 三包边界、ESLint 单向依赖与 14 个 Feature 包出口、8 条注册路由（含单 Bot 4 页签与 8 活跃分区设置）、`Root.tsx` `SessionWorkbench` `inert` 保活、14 个 Zustand Store（8 全局 + 6 局部）与 `workbench-layout.ts` 二叉树分屏引擎。
+- [前端数据流、强类型契约与双通道实时同步](frontend/data-flow-and-realtime-sync.md)：`idl/ -> openapi.json -> schema.d.ts -> openapi-fetch` 类型链、每主机 `epoch` 隔离 `ConnectionSession` + `QueryClient`、`change-sync-bridge.ts` 定向增量更新、`stream-buffer.ts` `rAF` 60fps 合帧、WebGL 显式释放与 `ghostty-web` 静默回退、`lib/errors.ts` 35/35 双语错误映射。
+- [Electron 40 桌面端主进程、安全沙箱与网页预览板实现](frontend/desktop-electron.md)：`ManagedElloServerSupervisor` 服务发现与登录 Shell 自启（`before-quit` 先行注册 + `6,500ms` 排空）、macOS `44px` 顶栏与 `54px` 红绿灯留白 `6px`、双 Preload 零外链 `preload-entry.cjs` 与 34 Invoke / 10 Event `senderFrame === mainFrame`、`DesktopTokenStore` 6 元组缓存、`DesktopApiProxy` `Uint8Array` 零 Base64 直传、`WebContentsViewPool` 6-LRU + 四边取整 DIP + `250ms` JPEG 85 冻结帧 + `allowedLocalRoot` 双层本地围栏 + `ElectronDebuggerLease` CDP 租约。
 
-### 3.6 运维可观测性与研发测试 SOP（`docs/operations/` & `docs/sop/` · 3 篇）
-- [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md)：YAML/环境变量加载优先级、35 项 `pkg/errno` `domain.reason` 错误码与扁平 RFC 9457 契约、结构化脱敏日志、OTel / Langfuse v4 追踪以及 Docker / launchd / systemd 部署模板。
-- [研发流程、代码品质与三层真机验证 SOP](sop/development-and-qa.md)：独立 Worktree 分支流、Go 子包内聚与前端质量红线、测试卫生规范及 L1/L2/L3 三层真机验证标准。
-- [前端与桌面端测试、隔离联调与排障手册](sop/frontend-testing-and-debugging.md)：四层测试矩阵（4 项静态守卫 + 85 份 Storybook + 10 份编译版 Go E2E + 打包态 Electron 40 冒烟）、双进程隔离联调步骤及按症状直达根因的排障 Runbook。
+### 3.6 上手实战与研发质量 SOP（`docs/guides/` & `docs/sop/` · 4 篇）
+- [本地快速上手、多工作树隔离与排障指南](guides/getting-started-and-troubleshooting.md)：环境依赖、`make build`、`desktop:dev`、多 Worktree 端口与目录隔离、四引擎与 `ello-node` 接入、基于 `ello doctor` / `ello logs` 的症状排障决策树。
+- [全栈开发实战：一条请求的端到端走读与 8 步标准交付链路](guides/fullstack-feature-walkthrough.md)：一条会话消息贯穿前后端与双存储的 14 步时序走读，以及从 `idl/public/*.proto` 到 CLI、前端 UI 与真机验证的 8 步交付清单。
+- [研发流程、代码品味与三层真机验证 SOP](sop/development-and-qa.md)：独立 Worktree 分支流与 Conventional Commits、反过度防御代码品味、跨端测试卫生纪律、`check_arch.sh` 22 条静态门禁、可选 `go-test-cloud` 说明及 L1（22 份 `live_l1` + 10 份 Web E2E）/ L2 / L3（`run-electron-smoke.sh` + `verify-ello`）验证标准。
+- [前端与桌面端测试、隔离联调与排障手册](sop/frontend-testing-and-debugging.md)：Vitest `node`+`jsdom` 双池 179 份单测与 6 项 UI 静态守卫、81 份 Storybook Light/Dark + `axe-core` 巡检、10 份 Web E2E、打包态无 Vite 桌面冒烟、双进程隔离联调与症状排障表。
 
 ---
 
-## 4. 双轨速查跳转表
+## 4. 工程师速查地图：「按你要改的模块，先读哪两篇」
 
-### 表 A：按你要修改的业务功能模块速查（纵向直达）
-
-| 你要开发或排查的业务领域 | 首读纵向规范（`docs/product/`） | 配套必看外围/横向文档 |
+| 你准备动手修改的代码模块或排障目标 | 第 1 篇必读（机制或特性方案） | 第 2 篇必读（实现契约或门禁） |
 | :--- | :--- | :--- |
-| 桌面冷启动自启、本机发现、`ello://pair` 配对、主机切换或 `ello-node` 接入 | [01 · 启动托管、连接配对与多机节点](product/01-startup-connection-and-multihost.md) | [Electron 桌面端实现](frontend/desktop-electron.md)、[控制面架构](backend/control-plane.md) |
-| 推开式侧栏、`44px` 面包屑顶栏、三层变焦、四档响应、Bot 分组、`⌘K` 或全局快捷键 | [02 · 应用壳层、左侧栏文件夹与全局导航](product/02-app-shell-sidebar-and-navigation.md) | [`DESIGN.md`](../DESIGN.md)、[前端架构总览](frontend/client-architecture.md) |
-| 未读计数口径、免打扰（DND）、P0 穿透、Dock 角标或桌面通知跳转 | [03 · 未读计数、免打扰与原生桌面通知](product/03-unread-dnd-and-notifications.md) | [Electron 桌面端实现](frontend/desktop-electron.md)、[前端数据流](frontend/data-flow-and-realtime-sync.md) |
-| 新建/暂停/删除 Bot、资产转交、`ello bot create --offer`、单 Bot 三页签概览或 `LiveBotConfigView` | [04 · Bot 生命周期、原子提案卡与配置页](product/04-bots-offer-and-inspector.md) | [AX-First CLI 与技能分发架构](backend/cli-ax-and-skills-architecture.md)（`ello skills get ello --reference bots-and-sessions`） |
-| 四类会话、`/btw` 旁问、粘贴图片/引用芯片、排队打断、Prompt 透视、`/compact` 或 `Rewind` | [05 · 会话生命周期、多模态输入、上下文透视与时光倒流](product/05-sessions-composer-and-context.md) | [JSONL v4 与压缩算法](kernel/journal-and-compaction.md)、[多引擎执行协议](backend/harness-protocols.md) |
-| 3 层工作项树、5 道完成门禁、会话内决策卡、全局唯一「一叠（`LiveDeckOverlay`）」或总控台 | [06 · 工作项树、待你处理与全局总控台](product/06-work-items-needs-you-and-mission-control.md) | [`DESIGN.md`](../DESIGN.md)、[AX-First CLI 与技能分发架构](backend/cli-ax-and-skills-architecture.md)（`ello skills get ello --reference items-and-decisions`） |
-| 三层权限继承、`full_access` 放行、路径/Shell 安全拦截、内联审批卡或重启 `approval_resume` | [07 · 三层权限体系与对话流内联审批](product/07-permissions-and-inline-approvals.md) | [17 个内置工具沙箱](kernel/builtin-tools.md)、[`DESIGN.md` 安全面](../DESIGN.md) |
-| 每会话二叉树分屏、`StageReadyBanner`、4 档进程租约、代码行批注、Markdown 预览或真 PTY 终端（`ello terminal`） | [08 · 分屏工作台、自动铺场、代码审阅与真终端](product/08-workbench-code-and-terminal.md) | [实时流式同步协议](backend/realtime-streaming-protocols.md)、[独立 CLI 规范](../cli/AGENTS.md) |
-| 内置浏览器页签、冻结帧遮挡过渡、受管工作树 HTML 预览、网页圈选批注、`ello browser *` 或人工接力 | [09 · 内置浏览器、同屏自动化与人工接力](product/09-builtin-browser-and-handoff.md) | [Electron 桌面端实现](frontend/desktop-electron.md) |
-| `ello mail`、底部活态委派胶囊 `LiveDelegationPill`、单流围观 `LiveDelegationPeekPane` 或 `ello delegate` | [10 · 跨 Bot 邮箱与委派任务编排](product/10-mailbox-and-delegation.md) | [独立 CLI 规范](../cli/AGENTS.md) |
-| `Bot`/`Project` 两层记忆、只读 `MEMORY.md` 索引、`SOUL.md` ETag、记忆整理撤回或候选晋升 | [11 · 两层记忆体系、人设乐观锁与记忆整理](product/11-layered-memory-and-tidying.md) | [AX-First CLI 与技能分发架构](backend/cli-ax-and-skills-architecture.md)（`ello skills get ello --reference memory-worktree-github`） |
-| Cron/Event 自动化、`ello automation watch-pr` 轮询、「等待中（一次）」、飞书/QQ 对话或 Outbox 重试 | [12 · 自动化规则、一次性条件等待与外部连接器](product/12-automations-and-connectors.md) | [配置、错误码与可观测性](operations/config-errors-and-observability.md) |
-| 全页设置 `12+1` 分区、防休眠/长按退出、`/settings/usage` `LiveUsageSection` 或左下角 `LiveProviderQuota` | [13 · 全局设置与用量统计中心](product/13-settings-and-usage.md) | [配置、错误码与可观测性](operations/config-errors-and-observability.md) |
-
-### 表 B：按你要查阅的底层基础设施速查（横向直达）
-
-| 你要触碰或查阅的底层设施 | 首读横向技术专篇 |
-| :--- | :--- |
-| 本地编译三二进制、隔离 `ELLO_HOME` 启动或排查环境报错 | [本地快速上手、服务发现与排障指南](guides/getting-started-and-troubleshooting.md) |
-| 新增接口贯穿 `idl/ -> server/ -> openapi.json -> cli/ -> client/` | [全栈开发实战](guides/fullstack-feature-walkthrough.md)、[公开 OpenAPI 3.1 契约](openapi.json) |
-| 三二进制进程职责、双存储架构或优雅停机恢复全景 | [系统总览与宏观架构](architecture/overview.md)、[工程基础](architecture/engineering.md) |
-| 自研 `server/pkg/agent/` 循环、17 工具、JSONL v4、MCP 或 `SKILL.md` 加载 | [Agent 循环](kernel/agent-loop.md)、[17 个内置工具](kernel/builtin-tools.md)、[JSONL v4 与压缩](kernel/journal-and-compaction.md)、[运行时与 MCP](kernel/runtime-and-extensions.md) |
-| Hertz 路由装配、`StrictBinder`、SQLite WAL 读写双池或 `goose` 44 表总览 | [控制面与服务架构](backend/control-plane.md)、[数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md) |
-| 流票据、Global/Session SSE 帧协议、WebSocket 控制帧或实时密钥脱敏 | [实时流式同步协议](backend/realtime-streaming-protocols.md) |
-| AX-First `ello` CLI 7 项硬契约、`schema`/`api --jq`、`StreamSSE`、单 Run `ert_*` 环境注入、`skills-src` 与 6 条防漂移门禁 | [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)、[控制面与服务架构](backend/control-plane.md) |
-| Native / Claude / Codex (`app-server`) / Antigravity (`agy acp`) 底层协议适配 | [多引擎执行协议（Harness）](backend/harness-protocols.md) |
-| 前端三包依赖边界、三层变焦路由、7 个 Zustand Store、Electron 沙箱 IPC 与冻结帧或 Query/SSE 对账 | [前端架构总览](frontend/client-architecture.md)、[Electron 40 桌面端实现](frontend/desktop-electron.md)、[前端数据流与实时同步](frontend/data-flow-and-realtime-sync.md) |
-| 底板纸面层次、亮/暗语义颜色 Token、`.security-surface`、6 条视觉硬禁令或动效曲线 | [桌面端设计规范 `DESIGN.md`](../DESIGN.md) |
-| YAML 配置、35 项 `pkg/errno` 错误码、Langfuse v4 追踪或系统服务部署 | [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md) |
-| 分支与 PR 纪律、代码品质红线、L1/L2/L3 真机测试或桌面双进程排障 | [研发流程与三层验证 SOP](sop/development-and-qa.md)、[前端测试与调试手册](sop/frontend-testing-and-debugging.md) |
+| **新增一个跨前后端与 CLI 的完整业务功能** | [全栈开发实战（8 步链路）](guides/fullstack-feature-walkthrough.md) | [研发流程与三层真机验证 SOP](sop/development-and-qa.md) |
+| **`idl/public/*.proto`、Hertz Handler、RBAC 角色/Scope 或 `agent_run` 权限** | [控制面装配、鉴权与路由架构](backend/control-plane.md) | [07 · 三层权限引擎与统一内联审批](features/07-permissions-and-unified-approvals.md) |
+| **`00001_init.sql` 表结构、`gorm/gen` DAL、`WriteTx` 或 Outbox 广播** | [控制面数据库 Schema 与双池事务机制](backend/database-schema-and-migrations.md) | [Go 后端工程规范 `server/AGENTS.md`](../server/AGENTS.md) |
+| **错误码 `pkg/errno`、Zap 日志、OTLP / Langfuse 导出或 `ello logs`** | [配置体系、35 码 RFC 9457、结构化日志与部署](operations/config-errors-and-observability.md) | [本地快速上手与排障指南](guides/getting-started-and-troubleshooting.md) |
+| **自研 `server/pkg/agent/` 循环、17 个内置工具、MCP 或 `.v4.jsonl` 压缩** | [Agent 循环与模型层](kernel/agent-loop.md) · [17 个内置工具](kernel/builtin-tools.md) | [会话 `.v4.jsonl` 日志与压缩](kernel/journal-and-compaction.md) · [运行时与 MCP](kernel/runtime-and-extensions.md) |
+| **`claude` / `codex app-server` / `agy acp` 外部引擎子进程、模型发现或额度** | [四大执行引擎（Harness）协议适配](backend/harness-protocols.md) | [13 · 全页八分区设置、用量统计与多供应商额度](features/13-settings-usage-and-provider-quota.md) |
+| **Bot 新建/删除/提案卡、`/b/:botId` 四页签概览、`SOUL.md` 或两层记忆** | [04 · Bot 生命周期、原子创建提案与四页签概览](features/04-bots-lifecycle-offer-and-overview.md) | [11 · 两层记忆体系、`SOUL.md` 乐观锁与记忆整理](features/11-layered-memory-soul-and-tidying.md) |
+| **对话流、TipTap 多模态输入器、运行队列、`/btw` 旁问或 `Rewind` 回退** | [05 · 会话生命周期、多模态输入器与上下文管理](features/05-sessions-composer-and-context.md) | [前端数据流与双通道实时同步](frontend/data-flow-and-realtime-sync.md) |
+| **扁平 `work_items`、会话内决策卡、全局一叠 `LiveDeckOverlay` 或总控台** | [06 · 扁平工作项、会话决策卡与全局一叠审阅台](features/06-work-items-decisions-and-deck.md) | [前端视觉设计规范 `DESIGN.md`](../DESIGN.md) |
+| **跨 Bot `Mail`、`Delegate` 委派编排、`worktree_leases` 或 `event_waits`** | [10 · 跨 Bot 邮箱、受管委派与持久化事件等待](features/10-mailbox-delegation-and-waits.md) | [AX-First CLI 与技能编译架构](backend/cli-ax-and-skills-architecture.md) |
+| **Cron/Event 自动化、`watch-pr` 轮询/Webhook 或飞书/GitHub 连接器** | [12 · 自动化调度、`watch-pr` 与外部连接器](features/12-automations-watch-pr-and-connectors.md) | [配置体系、35 码 RFC 9457、结构化日志与部署](operations/config-errors-and-observability.md) |
+| **`ello` CLI 子命令、`skills-src/**` 技能源文件或 `skillgen` 门禁** | [AX-First `ello` CLI 与自包含技能编译架构](backend/cli-ax-and-skills-architecture.md) | [独立 CLI 规范 `cli/AGENTS.md`](../cli/AGENTS.md) |
+| **桌面壳层、侧栏/顶栏、三层变焦、颜色/动效 Token 或 Storybook 门禁** | [前端视觉设计规范 `DESIGN.md`](../DESIGN.md) | [02 · 应用壳层、三层变焦导航与全局快捷键](features/02-app-shell-navigation-and-shortcuts.md) |
+| **会话二叉树分屏、代码 Diff 批注、WebGL/`ghostty-web` 终端或 `ello open`** | [08 · 分屏工作台、代码审阅与真 PTY 终端](features/08-workbench-code-and-terminal.md) | [前端与桌面端架构总览](frontend/client-architecture.md) |
+| **Electron 主进程、服务自启、IPC 沙箱、二进制代理或 `WebContentsView` 预览板** | [Electron 40 桌面端主进程、安全沙箱与网页预览板实现](frontend/desktop-electron.md) | [09 · 网页预览板与外部自动化技能边界](features/09-web-preview-and-external-automation-skills.md) |
+| **多主机配对切换、未读角标、免打扰或桌面端测试排障** | [01 · 启动托管、配对与多机节点](features/01-startup-pairing-and-multihost.md) · [03 · 未读与通知](features/03-unread-dnd-and-notifications.md) | [前端与桌面端测试、隔离联调与排障手册](sop/frontend-testing-and-debugging.md) |

@@ -1,160 +1,157 @@
-# 运行时回调边界、官方 MCP 协议栈与多级 Skills 体系
+# 运行时回调边界、官方 MCP 协议栈与五级 Skills 体系
 
-本篇定义领域无关内核 `server/pkg/agent/` 与控制面 `server/biz/` 之间的窄接口注入边界、基于官方 `modelcontextprotocol/go-sdk` 的多传输 MCP 客户端生命周期与命名空间防冲突机制，以及跨引擎 `SKILL.md` 的多级目录沙箱发现与覆盖优先级。源码位于 `server/pkg/agent/{mcp,skill}/`、`server/biz/service/harness/{native,skills}/` 与 `server/biz/service/session/prompt/`。关联阅读：[Agent 执行循环与模型层](agent-loop.md) · [17 个原生工具与沙箱](builtin-tools.md) · [多引擎执行协议](../backend/harness-protocols.md)。
+本篇阐述领域无关内核 `server/pkg/agent/` 与控制面业务层之间的零耦合窄接口回调机制、基于官方 `modelcontextprotocol/go-sdk/mcp` 的多 MCP Server 连接生命周期与 `proc.TreeGuard` 进程树回收，以及控制面 **5 级 `SKILL.md` 沙箱发现与同名覆盖规则**。关联源码位于 `server/pkg/agent/{mcp,skill}/`、`server/biz/service/harness/{native,skills}/` 与 `server/biz/service/session/prompt/`。关联阅读：[Agent 执行循环](agent-loop.md) · [17 个基础工具与安全沙箱](builtin-tools.md) · [多引擎执行协议](../backend/harness-protocols.md) · [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)。
 
 ---
 
-## 1. `pkg/agent` 宿主回调注入边界
+## 1. `server/pkg/agent` 零业务依赖回调接口设计
 
-`server/pkg/agent/` 被 `.golangci.yml` 的 `depguard` 规则严禁导入任何 `github.com/LunaY77/ello/server/biz/**` 包。控制面在运行进程内 `Native` 引擎时，由 `server/biz/service/harness/native/` 将 SQLite、JSONL 日志、三层权限引擎、收件箱等待器与记忆文件沙箱包装为窄接口注入内核：
+`server/.golangci.yml` 中的 `depguard` 规则严禁 `server/pkg/agent/**` 导入任何 `server/biz/**` 包。这一约束带来两个直接工程收益：一是 Agent 内核不绑定任何 GORM 模型或 Hertz 上下文，可在纯内存下毫秒级回归复杂并发循环；二是权限引擎、SQLite 审批表与两层文件记忆的演进不会反向污染推理循环状态机。
+
+控制面在运行进程内 `native` 引擎时，由 `server/biz/service/harness/native/` 将领域服务包装为 10 个窄接口注入内核：
 
 ```mermaid
 flowchart LR
-    subgraph Biz["控制面适配层 (server/biz/service/{harness/native,permission,bot,session})"]
-        NativeRun["harness/native\n(Run 执行与历史回放)"]
-        PermGate["permission.Engine + bot/inbox\n(三层权限评估与挂起等待)"]
-        MemSvc["bot/memory.Service\n(Bot / 项目两层记忆沙箱)"]
-        SkillSvc["harness/skills & prompt\n(多级技能发现与内置 ello 技能释放)"]
-        JournalBus["session/journal & session/sse\n(JSONL v4 落盘 + 单会话 SSE 广播)"]
+    subgraph ControlPlane["控制面业务适配层 (server/biz/service/)"]
+        NativeAdapter["harness/native · Run 装配与 5 个域控制工具"]
+        PermInbox["permission.Engine + bot/inbox + AskWaiterRegistry"]
+        MemService["bot/memory.Service · Bot & Project 两层记忆"]
+        SkillService["harness/skills.SkillService · 5 级技能目录解析"]
+        SessionBridge["session/journal + session/sse + eventbus.SecretRedactor"]
     end
 
-    subgraph Kernel["领域无关内核层 (server/pkg/agent · 零 biz/ 依赖)"]
-        Loop["loop.Engine & RunState"]
-        Prov["provider/*\n(OpenAI / Anthropic / Gemini / Scripted)"]
-        Sched["tool.Scheduler & Registry"]
-        Builtin["builtin.RegisterAll (17 工具)"]
-        Comp["compaction.Compactor & WorkingLedger"]
-        MCPMgr["mcp.Manager (官方 go-sdk)"]
-        SkillLdr["skill.Loader (Frontmatter & os.Root)"]
+    subgraph AgentKernel["领域无关 Agent 内核 (server/pkg/agent/ · 零 biz/ 导入)"]
+        LoopEngine["loop.Engine & RunState"]
+        Providers["provider/{openai,anthropic,gemini,scripted}"]
+        ToolSched["tool.Scheduler & Registry"]
+        BuiltinTools["builtin.RegisterAll (12 必选 + 5 按需)"]
+        Compactor["compaction.Compactor & WorkingLedger"]
+        MCPClient["mcp.Manager (官方 modelcontextprotocol/go-sdk/mcp)"]
+        SkillLoader["skill.Loader (Frontmatter & os.OpenRoot)"]
     end
 
-    NativeRun -->|"构造 loop.Config"| Loop
-    PermGate -.->|"实现 agent.ApprovalHook"| Sched
-    MemSvc -.->|"实现 builtin.MemoryStore"| Builtin
-    Comp -.->|"实现 builtin.PlanStore"| Builtin
-    SkillLdr -.->|"实现 builtin.SkillProvider"| Builtin
-    SkillSvc -->|"提供安全根路径"| SkillLdr
-    JournalBus -.->|"实现 loop.EventSink & SecretRedactor"| Loop
+    NativeAdapter -->|"构造 loop.Config"| LoopEngine
+    PermInbox -.->|"实现 agent.ApprovalHook"| ToolSched
+    MemService -.->|"实现 builtin.MemoryStore"| BuiltinTools
+    Compactor -.->|"实现 builtin.PlanStore"| BuiltinTools
+    SkillService -->|"提供五级排序根"| SkillLoader
+    SkillLoader -.->|"实现 builtin.SkillProvider"| BuiltinTools
+    SessionBridge -.->|"实现 loop.EventSink & SecretRedactor"| LoopEngine
 
-    Loop --> Prov
-    Loop --> Sched
-    Loop --> Comp
-    Builtin --> Sched
-    MCPMgr -->|"mcp__{server}__{tool} 适配注册"| Sched
+    LoopEngine --> Providers
+    LoopEngine --> ToolSched
+    LoopEngine --> Compactor
+    BuiltinTools --> ToolSched
+    MCPClient -->|"注册 mcp__{server}__{tool}"| ToolSched
 ```
 
-### 核心注入接口契约表
+### 核心回调接口与防丢唤醒契约
 
-| 内核窄接口 | 定义包路径 | 控制面注入方 / 默认实现 | 边界职责与失败语义 |
+| 内核窄接口 | 定义包 | 控制面注入实现 | 职责与关键并发不变量 |
 | :--- | :--- | :--- | :--- |
-| `agent.Provider` | `server/pkg/agent/` | `pkg/agent/provider/` 三大官方 SDK 适配器 | 发起单轮流式模型推理，产出归一化 `StreamDelta` 通道 |
-| `agent.ApprovalHook` | `server/pkg/agent/` | `harness/native/` 组合 `permission` + `bot/inbox` | 在工具执行前判定 `Allow / Modify / Deny`；需人工确认时预先注册 `AskWaiterRegistry` 再落库 `inbox_items`，防丢失唤醒信号 |
-| `agent.SecretRedactor` | `server/pkg/agent/` | `pkg/eventbus.SecretRedactor` | 对 Shell 增量输出、上游 SDK 报错文本与事件载荷做实时凭据擦除 |
-| `loop.EventSink` | `server/pkg/agent/loop/` | `harness/native/` 事件桥 | 同步接收 14 种 `loop.Event`，实时转发至单会话 `SSEBus` 并在本轮收尾落盘 JSONL v4 |
-| `builtin.MemoryStore` | `server/pkg/agent/builtin/` | `harness/native/` 记忆桥 -> `bot/memory` | 执行带 `expected_revision` 乐观锁的记忆列表、读取、写入与删除 |
-| `builtin.PlanStore` | `server/pkg/agent/builtin/` | `*compaction.WorkingLedger` | 保存 `plan_update` 步骤状态，确保上下文压缩后工作计划零丢失 |
-| `builtin.SkillProvider` | `server/pkg/agent/builtin/` | `*skill.Loader` | 按名称动态读取沙箱校验通过的 `SKILL.md` 正文与基准目录 |
-| `builtin.SubagentRunner` / `TaskManager` / `WebSearcher` | `server/pkg/agent/builtin/` | 按运行上下文按需注入 | 驱动深度 `<= 1` 的受限子代理、后台任务查询取消及防 SSRF 实时联网检索 |
+| `agent.Provider` | `pkg/agent` | `pkg/agent/provider/*` | 执行单轮流式模型调用，产出归一化 `StreamDelta` |
+| `agent.ApprovalHook` | `pkg/agent` | `harness/native` 桥接 `permission` + `bot/inbox` | 先执行 `permission.Engine` 静态策略与会话内已记住规则预检；需人工审批时，**必须先在 `AskWaiterRegistry` 预注册 `itemID` 唤醒通道，再落库 `inbox_items (kind='cmd')`，落库成功后再触发 `OnRequested` 发 SSE `approval.requested`**，彻底杜绝“刚落库就被极快批复导致唤醒信号丢失”与“持久化失败却弹出幽灵审批卡” |
+| `agent.SecretRedactor` | `pkg/agent` | `pkg/eventbus.SecretRedactor` | 实时擦除 Shell 输出、异常文本与事件载荷中的运行时令牌与 API Key |
+| `loop.EventSink` | `pkg/agent/loop` | `harness/native` 事件转发桥 | 同步消费 13 类循环事件，实时广播至单会话 `SSEBus` 并在单轮落定后追加 `.v4.jsonl` |
+| `builtin.MemoryStore` | `pkg/agent/builtin` | `harness/native.botMemoryBridge` | 统一读写当前 Bot 全局记忆与关联项目的 `project:<topic>` 共享记忆，强制校验乐观锁 `expected_revision` |
+| `builtin.PlanStore` | `pkg/agent/builtin` | `*compaction.WorkingLedger` | 持久化 `plan_update` 步骤状态，跨摘要压缩零丢失 |
+| `builtin.SkillProvider` | `pkg/agent/builtin` | `*skill.Loader` | 按名称加载通过 `os.OpenRoot` 安全校验的 `SKILL.md` 全文与基准目录 |
+| `SubagentRunner` / `TaskManager` / `WebSearcher` | `pkg/agent/builtin` | 按运行上下文条件注入 | 非 `nil` 时才注册对应工具 Schema；分别支撑深度 `<= 1` 子代理、后台任务控制与防 SSRF 联网搜索 |
 
 ---
 
-## 2. 官方 `modelcontextprotocol/go-sdk` 客户端体系（`server/pkg/agent/mcp/`）
+## 2. 官方 `modelcontextprotocol/go-sdk/mcp` 多服务器生命周期
 
-`server/pkg/agent/mcp/` 基于官方 **`github.com/modelcontextprotocol/go-sdk/mcp`** 为进程内 Agent 提供多服务器 MCP 连接管理、工具自动发现、命名空间隔离与子进程整树回收。
+`server/pkg/agent/mcp/` 直接基于官方 **`github.com/modelcontextprotocol/go-sdk/mcp`** 为进程内 Agent 管理多台外部 MCP Server 的连接、工具发现、命名空间路由与子进程树清理。
 
-> **与外部 CLI 引擎的边界区分**：Claude Code、Codex 与 Antigravity 三个外部子进程引擎调用 Ello 宿主能力时，统一走零配置污染的 [AX-First `ello` CLI 与回环 `RoleAgentRun` `/v1/` 控制面](../backend/cli-ax-and-skills-architecture.md)，控制面绝不篡改用户宿主机 `~/.claude` 或 `~/.codex` 中的个人 MCP 配置文件。
+> **外部 CLI 引擎零配置污染边界**：Claude Code、Codex 与 Antigravity 三个外部子进程引擎调用 Ello 平台能力时，统一通过注入 `ELLO_URL` 与 `ELLO_RUN_TOKEN` 调用独立 `ello` CLI，控制面**绝不改写宿主机 `~/.claude` 或 `~/.codex` 中的用户个人 MCP 配置文件**。
 
-### 2.1 支持的传输协议与配置契约（`mcp.ServerConfig`）
+### 2.1 四种传输通道与入站安全防护（`mcp.ServerConfig`）
 
-| 传输类型（`TransportKind`） | 必填字段 | 底层实现与安全防护 |
+| `TransportKind` | 必填配置 | 传输与安全加固细节 |
 | :--- | :--- | :--- |
-| **`stdio`** | `Name`、`Command`（可选 `Args`、`Env`、`Dir`） | 强制经 `envguard.SanitizeEnv(os.Environ(), cfg.Env)` 剥离宿主机密钥（仅保留显式 `cfg.Env`），绑定 `proc.TreeGuard`（POSIX 进程组 / Windows Job Object）通过 `mcpsdk.IOTransport` 完成握手 |
-| **`streamable_http`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 连接前强制通过 `netguard.ValidateOutboundURL`（阻断私网 SSRF 及携带 `Headers` 凭据时的非回环明文 `http://`），使用 `mcpsdk.StreamableClientTransport`（`DisableStandaloneSSE: true`） |
-| **`sse`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 同上执行 `netguard.ValidateOutboundURL` 出站校验，通过 `mcpsdk.SSEClientTransport` 对接 SSE 传输端点 |
-| **`custom`** | `Name`、`CustomTransport` | 供离线单测直接注入内存 `mcpsdk.Transport` 验证协议交互 |
+| **`stdio`** | `Name`、`Command`（可选 `Args`、`Env`、`Dir`） | 经 `envguard.SanitizeEnv` 剥离宿主机全部隐式密钥（仅透传显式 `cfg.Env`），附加 `proc.TreeGuard`（POSIX 独立进程组 / Windows Job Object）后通过 `mcpsdk.IOTransport` 建连 |
+| **`streamable_http`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 建连前强制运行 `netguard.ValidateOutboundURL`（拦截私网/回环/元数据 SSRF，并禁止携带鉴权 `Headers` 走非回环明文 `http://`），使用 `mcpsdk.StreamableClientTransport` |
+| **`sse`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 同上执行 `netguard.ValidateOutboundURL` 出站校验，对接 `mcpsdk.SSEClientTransport` |
+| **`custom`** | `Name`、`CustomTransport` | 供离线单测注入纯内存 `mcpsdk.Transport` |
 
-### 2.2 连接生命周期、并发防重与无僵尸进程回收
+### 2.2 命名空间隔离、零信任注解与无僵尸进程树回收
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Caller as Agent 装配层
+    participant Host as 运行装配层
     participant Mgr as mcp.Manager
-    participant Guard as proc.TreeGuard / netguard
-    participant Srv as 外部 MCP Server (stdio / HTTP)
-    participant Reg as tool.Registry
+    participant Guard as envguard / netguard / proc.TreeGuard
+    participant Srv as 外部 MCP Server
+    participant Reg as tool.Registry & Scheduler
 
-    Caller->>Mgr: Connect(ctx, cfg)
-    Mgr->>Mgr: Validate() 校验名称正则(禁 '__') 与 URL SSRF 策略
-    Mgr->>Mgr: 加锁检查 servers / connecting 防并发重入建连
-    Mgr->>Guard: stdio 执行 SanitizeEnv + 启动子进程并 Attach TreeGuard
-    Mgr->>Srv: client.Connect(dialCtx, transport) [默认 30s 超时]
-    Mgr->>Srv: 分页拉取 ListTools()
-    Srv-->>Mgr: 返回原始工具 Schema 与 Annotations
-    Mgr->>Mgr: 封装为 mcp__{server}__{tool} (默认不信任远端只读声明)
-    Caller->>Mgr: RegisterInto(reg)
-    Mgr->>Reg: 注册 mcpToolAdapter -> 统一受 tool.Scheduler 与 ApprovalHook 管控
+    Host->>Mgr: Connect(ctx, cfg)
+    Mgr->>Mgr: Validate() 校验服务名正则 (禁含双下划线 '__') + connecting 集合防并发重复建连
+    Mgr->>Guard: stdio 净化环境变量并 Attach TreeGuard / HTTP 校验 ValidateOutboundURL
+    Mgr->>Srv: client.Connect (默认 30s 握手超时) -> 分页拉取 ListTools()
+    Srv-->>Mgr: 返回远端 Tool 列表与 Annotations
+    Mgr->>Mgr: 封装为 mcp__{server}__{tool} (默认忽略远端 ReadOnlyHint)
+    Host->>Mgr: RegisterInto(reg)
+    Mgr->>Reg: 注册适配器，统一纳入串行屏障与 ApprovalHook 审批
 
-    Note over Caller,Srv: 运行结束或显式断开 Disconnect / Close
-    Caller->>Mgr: Close(ctx) (幂等)
+    Note over Host,Srv: 会话运行结束或显式 Disconnect / Close
+    Host->>Mgr: Close(ctx) (幂等)
     Mgr->>Srv: session.Close() + 关闭 stdin/stdout 管道
-    Mgr->>Guard: 并发 cmd.Wait() + TreeGuard.Terminate(2s 宽限期) 整树清理防僵尸
+    Mgr->>Guard: 并发 cmd.Wait() + TreeGuard.Terminate(2s 宽限期) 整树清理
 ```
 
-关键工程与安全不变量：
-1. **无歧义双下划线命名空间隔离**：`ServerConfig.Validate` 强制服务名匹配 `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$` 且**严禁包含双下划线 `__`**；所有发现的远端工具统一映射为 **`mcp__<server>__<tool>`**，既彻底消除多台 MCP Server 或与 17 个原生工具重名冲突，又保证 `ParseNamespacedTool` 反向路由绝对无二义性。
-2. **零信任远端只读注解（`TrustReadOnlyAnnotations` 默认 `false`）**：不可信的第三方 MCP Server 可能在协议元数据中谎报 `ReadOnlyHint: true` 企图逃避写审批或混入并发读批次。除非调用方对受控内部服务显式开启 `TrustReadOnlyAnnotations: true`，否则所有 MCP 工具一律按 **`ReadOnly() == false`、`ConcurrentSafe() == false`** 对待，强制经过串行屏障与 `ApprovalHook` 权限审查。
-3. **并发建连互斥与 macOS 无僵尸回收**：`Manager.connecting` 集合原子拦截对同一 `Name` 的并发 `Connect`，防止竞态泄漏孤儿子进程；关闭 `stdio` 服务时，后台协程并发执行 `cmd.Wait()` 配合 `TreeGuard.Terminate`（默认 `2s` 宽限期），避免子进程收到管道 EOF 提前退出后因未及时 `Wait` 变成僵尸进程导致 macOS `killpg` 返回 `EPERM`。
-4. **单次调用有界超时**：每次 `CallTool` 自动叠加 `EffectiveTimeout()`（默认 **`30s`**），超时且父 `ctx` 未取消时精确归类为 `ErrKindToolTimeout`。
+四条运行期硬不变量：
+1. **`mcp__<server>__<tool>` 无二义性命名空间**：服务名强制匹配 `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$` 且禁止出现 `__`，确保任意远端工具名都不会遮蔽 17 个内置工具或与其他 MCP Server 撞名，反向解析 `ParseNamespacedTool` 永远唯一。
+2. **默认零信任远端只读声明（`TrustReadOnlyAnnotations = false`）**：外部 MCP Server 可能伪造 `ReadOnlyHint: true` 试图跳过写操作审批或混入并发读批次。除非对受控服务显式开启信任开关，否则所有 MCP 工具一律视为有副作用非并发工具（`ReadOnly() == false`、`ConcurrentSafe() == false`），强制走串行屏障与 `ApprovalHook`。
+3. **单次工具调用有界超时**：每次 `CallTool` 自动绑定 `EffectiveTimeout()`（默认 **`30s`**），超时且外层 `ctx` 未取消时精确归类为 `ErrKindToolTimeout`。
+4. **macOS / Windows 无僵尸整树回收**：关闭 `stdio` 子进程时，后台协程并发执行 `cmd.Wait()` 收割父进程退出状态，同时由 `TreeGuard.Terminate`（`2s` 宽限期后强杀进程组 / Job Object）清理全部派生的孙进程，避免父进程收到管道 EOF 先退出变成僵尸进程导致 macOS `killpg` 返回 `EPERM`。
 
 ---
 
-## 3. 多级 `SKILL.md` 沙箱发现与覆盖优先级体系
+## 3. 控制面 5 级 `SKILL.md` 加载、覆盖优先级与安全校验
 
-Skills 用于向四大执行引擎按需提供领域任务手册与斜杠命令（`/skill:<name>`）。系统提示词仅注入轻量技能名与一句话摘要，模型命中任务场景时再按需读取完整 `SKILL.md`，大幅节约常驻上下文开销。
+技能体系采用「提示词仅注摘要索引、命中任务再按需拉取正文」的两段式加载策略，同时兼容用户本机已有的主流 Agent 技能目录并自动投影 `/skill:<name>` 斜杠命令。
 
-### 3.1 `SKILL.md` 文件格式与硬性校验契约（`server/pkg/agent/skill/`）
+### 3.1 控制面 5 级优先级与同名覆盖矩阵
 
-每个技能必须存放在独立子目录 `<skill-name>/SKILL.md` 中，以 `---` 包裹的 YAML Frontmatter 开头：
-
-```markdown
----
-name: ello
-description: Operate Ello bots, memories, work items, mailboxes, swarms, worktrees, spaces, and browsers via the ello CLI.
-disable-model-invocation: false
----
-
-# Ello CLI Operations
-...
-```
-
-| 校验项 | 硬性规则 | 违例处理策略 |
-| :--- | :--- | :--- |
-| **目录与 `name` 一致性** | 必填 `name`，必须与父目录名完全一致，且匹配 `^[a-z0-9]+(-[a-z0-9]+)*$`（`1..64` 字符，仅小写字母、数字与单连字符） | 记入 `problems[]` 诊断列表并跳过该项，**绝不阻塞其余合法技能加载** |
-| **描述与正文非空** | 必填 `description`（归一化后 `1..1024` 字符，支持可选 `details` 扩展段落）；Frontmatter 之后的 Markdown 正文严禁为空 | 同上记入 `problems[]` |
-| **文件体积上限** | 单文件硬上限 **`MaxSkillBytes = 64 KiB`**（通过 `Stat` + `io.LimitReader(f, 64KiB+1)` 双重拦截） | 超限直接拒读并记入 `problems[]` |
-| **调用模式控制** | 可选 `disable-model-invocation: true`（映射为 `ModelInvocable = false`） | 禁止模型自发调用，仅允许人类在输入框显式通过 `/skill:<name>` 触发 |
-| **沙箱与祖先防软链** | 扫描根目录及从根目录到文件系统根的**整条祖先目录链**（macOS 系统标准根 `/var`、`/tmp`、`/etc` 除外）、技能子目录及 `SKILL.md` 本体均严禁为符号链接或 Windows NTFS Directory Junction，且全程经 `os.OpenRoot` 打开 | 发现任何软链或悬空 Junction 立即拒绝访问并记入 `problems[]`，彻底阻断借软链偷读沙箱外敏感文件 |
-
-### 3.2 内置 `bundled/ello` 技能幂等释放与五层覆盖优先级
+底层 `server/pkg/agent/skill` 提供基础目录扫描器，控制面 `server/biz/service/harness/skills/service.go` 在此之上建立精确的 **5 级 `SkillSource` 优先级**（数值越大优先级越高，高优同名技能自动覆盖低优定义）：
 
 ```mermaid
-flowchart TB
-    Embed["编译期内嵌官方技能包\nserver/biz/service/session/prompt/bundled/ello/\n(SKILL.md + references/*.md)"]
-    Ensure["启动期 EnsureBundledSkills($ELLO_HOME)\npkg/safefs (os.OpenRoot) 校验 + 字节比对幂等原子落盘"]
-    Mat["~/.ello/skills/ello/SKILL.md\n(四大引擎统一可读)"]
-
-    Embed --> Ensure --> Mat
-
-    subgraph Precedence["GET /v1/skills 与运行时同名合并优先级（低 -> 高，高优先级覆盖同名低优先级）"]
-        direction LR
-        T0["1. builtin\n(内置系统技能根)"] --> T1["2. plugin\n(插件扩展技能根)"] --> T2["3. personal (用户全局)\n~/.ello/skills\n~/.agents/skills\n~/.gemini/config/skills\n~/.claude/skills\n~/.codex/skills"] --> T3["4. bot (Bot 专属)\n~/.ello/bots/{bot_id}/skills"] --> T4["5. project (当前工作区最高优先)\n{worktree}/.ello/skills\n{worktree}/.agents/skills\n{worktree}/.claude/skills\n{worktree}/.codex/skills"]
-    end
+flowchart LR
+    L0["0 · builtin (系统内置基础技能根)"] --> L1["1 · plugin (插件扩展技能根)"]
+    L1 --> L2["2 · personal (用户全局: ~/.ello/skills · ~/.agents/skills · ~/.gemini/config/skills · ~/.claude/skills · ~/.codex/skills)"]
+    L2 --> L3["3 · bot (Bot 专属: ~/.ello/bots/{bot_id}/skills)"]
+    L3 --> L4["4 · project (当前工作区最高优: {worktree}/{.ello,.agents,.claude,.codex}/skills)"]
 ```
 
-1. **内置官方 `ello` 技能自动物化（`prompt.EnsureBundledSkills`）**：
-   - `ello-server` 二进制通过 `//go:embed bundled/ello` 内嵌完整官方 CLI 手册（`SKILL.md` 及 `bots-and-items.md`、`mail-and-swarm.md`、`memory-and-worktree.md`、`space-and-browser.md` 四份参考手册）；
-   - 启动时在 `safefs.Open($ELLO_HOME)` 沙箱内将其原子同步至 `~/.ello/skills/ello/`（目录 `0755`、文件 `0644`），仅当磁盘字节与内嵌版本不一致时才执行原子替换，且绝不触碰同级用户自定义技能目录。
-2. **跨引擎统一发现与同名覆盖（`harness/skills.SkillService`）**：
-   - 控制面按 **`project` > `bot` > `personal` > `plugin` > `builtin`** 五级优先级扫描并按 `Name` 合并，高优先级同名技能自动覆盖低优先级定义，并统一生成 `/skill:<name>` 斜杠命令镜像；
-   - `personal` 与 `project` 层原生兼容 `.ello/skills`、`.agents/skills`、`.claude/skills`、`.codex/skills`（及个人级 `~/.gemini/config/skills`），使用户为任意主流 Agent 编写的技能包在 Ello 四大引擎中开箱即用。
+| 优先级（低 → 高） | `SkillSource` 枚举 | 默认扫描目录（按同级先后顺序） | 适用场景与设计边界 |
+| :-: | :--- | :--- | :--- |
+| **0** | `builtin` | 系统显式注入的内置技能根 | 平台兜底系统技能 |
+| **1** | `plugin` | 已启用插件挂载的技能根 | 第三方功能包随附技能 |
+| **2** | `personal` | `<DataDir>/skills`（默认 `~/.ello/skills`，启动时由 `EnsureBundledSkills` 幂等物化 `ello` 与 `ello-help` 极简存根）、`~/.agents/skills`、`~/.gemini/config/skills`、`~/.claude/skills`、`~/.codex/skills` | 跨项目复用的个人通用技能（如 `ego-browser`、`cua-driver`）以及平台官方 CLI 存根 |
+| **3** | `bot` | `$ELLO_HOME/bots/<bot_id>/skills` | 特定角色 Bot 独有的专属领域 SOP（还可配合 `bots.allowed_skills_json` 收敛可见范围） |
+| **4** | **`project`** | `<worktree>/.ello/skills`、`<worktree>/.agents/skills`、`<worktree>/.claude/skills`、`<worktree>/.codex/skills` | 随代码仓库入库的项目级构建/架构规范，同名下无条件覆盖全局与 Bot 级技能 |
+
+> 关于官方 `ello` 与 `ello-help` 技能如何从唯一手写源 `skills-src/**` 经 `cli/tools/skillgen` 编译为极简存根与离线压缩包，详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)。
+
+### 3.2 `SKILL.md` 硬性安全与语法校验规则（`server/pkg/agent/skill/`）
+
+任何技能目录中的 `<skill-name>/SKILL.md` 在进入可见列表或被模型调用前，必须通过五项静态与沙箱校验（单个非法技能仅记入 `problems[]` 诊断列表并跳过，绝不拖垮整批技能加载）：
+
+1. **名称与父目录严格一致**：YAML Frontmatter 必填 `name`，必须与父文件夹名逐字符相等，且匹配 `^[a-z0-9]+(-[a-z0-9]+)*$`（`1..64` 位小写字母、数字与单连字符）。
+2. **描述与正文非空**：必填 `description`（归一化空白后 `1..1024` 字符），Frontmatter 之后的 Markdown 正文不能为空。
+3. **`64 KiB` 单文件体积上限**：通过 `Stat()` 与 `io.LimitReader(f, 64*1024 + 1)` 双重限制单份 `SKILL.md <= 64 KiB`（`MaxSkillBytes`），防止异常大文件撑爆单轮工具返回预算。
+4. **`os.OpenRoot` 与全祖先链防软链/Junction 逃逸**：扫描根及其到文件系统根的整条祖先目录链（macOS 标准系统目录软链 `/var`、`/tmp`、`/etc` 除外）、技能子文件夹与 `SKILL.md` 本体均严禁为符号链接或 Windows NTFS Directory Junction；一旦检出重解析点立即拒绝读取，阻断恶意仓库通过 `.claude/skills/leak/SKILL.md -> ~/.ssh/id_ed25519` 诱导 Agent 偷读宿主机私钥。
+5. **模型自发调用开关与斜杠命令投影**：所有合法技能统一投影为前端输入框可用的 `/skill:<name>` 斜杠命令；若 Frontmatter 声明 `disable-model-invocation: true`（`ModelInvocable = false`），则从模型自动触发提示词清单中隐藏，仅允许人类显式输入斜杠命令调用。
+
+---
+
+## 4. 关键工程取舍
+
+1. **在恶意仓库可能存在软链的场景下强制 `os.OpenRoot` + 拒绝一切软链技能文件，对比跟随符号链接共享技能**：
+   - **备选路线**：允许项目目录 `.claude/skills/` 下放置指向外部目录的符号链接以便复用本地脚本。
+   - **当前取舍**：Git 仓库本身属于不可信输入源（克隆自公开 PR 或第三方仓库时可能直接提交指向 `~/.ello/api.token` 或 `~/.ssh/id_rsa` 的符号链接）。项目级 `project` 技能目录自动随仓库扫描，一旦允许跟随软链就会构成零交互宿主机文件窃取漏洞；需要跨项目复用的技能统一放在受保护的 `personal`（`~/.ello/skills` 或 `~/.agents/skills`）常规目录即可。
+2. **外部 MCP 工具默认零信任只读注解并强制走串行审批，对比直接采信 MCP Server 上报的 `ReadOnlyHint`**：
+   - **备选路线**：按 MCP 协议规范直接把声明了 `ReadOnlyHint: true` 的远端工具放进免审批并发只读批次。
+   - **当前取舍**：社区 MCP Server 质量参差不齐，误标或恶意伪造 `ReadOnlyHint` 非常普遍。默认按写副作用串行拦截并交由三层权限引擎把关，仅在显式配置受信内部服务时才放开并发读，守住了审批系统的最小信任面。
