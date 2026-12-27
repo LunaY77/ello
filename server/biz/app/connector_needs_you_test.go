@@ -1,0 +1,805 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+)
+
+type recordedFeishuOutbound struct {
+	peerID    string
+	messageID string
+	payload   conncore.OutboundPayload
+}
+
+type recordingFeishuNeedsYouAPI struct {
+	mu      sync.Mutex
+	records []recordedFeishuOutbound
+	notify  chan recordedFeishuOutbound
+}
+
+func newRecordingFeishuNeedsYouAPI() *recordingFeishuNeedsYouAPI {
+	return &recordingFeishuNeedsYouAPI{
+		notify: make(chan recordedFeishuOutbound, 64),
+	}
+}
+
+func (a *recordingFeishuNeedsYouAPI) IsConfigured() bool { return true }
+
+func (a *recordingFeishuNeedsYouAPI) Probe(_ context.Context) conncore.AdapterProbeResult {
+	return conncore.AdapterProbeResult{OK: true, Kind: feishu.KindFeishu}
+}
+
+func (a *recordingFeishuNeedsYouAPI) SendMessage(_ context.Context, peerID string, payload conncore.OutboundPayload) (conncore.DeliveryReceipt, error) {
+	a.mu.Lock()
+	msgID := fmt.Sprintf("om_ny_out_%d", len(a.records)+1)
+	rec := recordedFeishuOutbound{
+		peerID:    peerID,
+		messageID: msgID,
+		payload:   payload,
+	}
+	a.records = append(a.records, rec)
+	a.mu.Unlock()
+	select {
+	case a.notify <- rec:
+	default:
+	}
+	return conncore.DeliveryReceipt{
+		ExternalMessageID: &msgID,
+		DeliveredAt:       time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (a *recordingFeishuNeedsYouAPI) AddReaction(_ context.Context, _, _ string) error { return nil }
+
+func (a *recordingFeishuNeedsYouAPI) Close() error { return nil }
+
+func (a *recordingFeishuNeedsYouAPI) waitForMatch(t *testing.T, pred func(recordedFeishuOutbound) bool) recordedFeishuOutbound {
+	t.Helper()
+	a.mu.Lock()
+	for _, r := range a.records {
+		if pred(r) {
+			a.mu.Unlock()
+			return r
+		}
+	}
+	a.mu.Unlock()
+
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case rec := <-a.notify:
+			if pred(rec) {
+				return rec
+			}
+		case <-timer.C:
+			a.mu.Lock()
+			snapshot := append([]recordedFeishuOutbound(nil), a.records...)
+			a.mu.Unlock()
+			t.Fatalf("timed out waiting for matching Feishu outbound message; observed %d messages: %+v", len(snapshot), snapshot)
+		}
+	}
+}
+
+func (a *recordingFeishuNeedsYouAPI) countMatching(pred func(recordedFeishuOutbound) bool) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, r := range a.records {
+		if pred(r) {
+			n++
+		}
+	}
+	return n
+}
+
+type needsYouTestHarness struct {
+	rt         *App
+	coord      *connectorNeedsYouCoordinator
+	feishuAPI  *recordingFeishuNeedsYouAPI
+	runner     *stubFeishuNeedsYouRunner
+	connID     string
+	botID      string
+	feishuSID  string
+	desktopSID string
+}
+
+type stubFeishuNeedsYouRunner struct {
+	onFrame func(context.Context, feishu.InboundFrame) error
+	readyCh chan struct{}
+}
+
+func (r *stubFeishuNeedsYouRunner) Run(ctx context.Context, params feishu.SocketParams) error {
+	r.onFrame = params.OnFrame
+	params.OnReady()
+	if r.readyCh != nil {
+		close(r.readyCh)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func setupFeishuNeedsYouHarness(t *testing.T) *needsYouTestHarness {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	writeOfflineGHStubForWakeTest(t, tmp)
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		probeText := extractLatestUserPromptFromOpenAIBody(body)
+
+		reply := "FEISHU_DEFAULT_REPLY"
+		switch {
+		case strings.Contains(probeText, "[work_item_ask_answered]"):
+			reply = "CHOICE_WAKE_CONTINUED_OK"
+		case strings.Contains(probeText, "[System Receipt: Bot Offer Accepted]"):
+			reply = "BOT_OFFER_WAKE_CONTINUED_OK"
+		case strings.Contains(probeText, "[System Receipt: Bot Offer Declined]"):
+			reply = "BOT_OFFER_DECLINED_CONTINUED_OK"
+		case strings.Contains(probeText, "normal-chat-after-approvals"):
+			reply = "NORMAL_CHAT_PASSTHROUGH_OK"
+		case strings.Contains(probeText, "init-feishu-chat"):
+			reply = "FEISHU_SESSION_READY"
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk, _ := json.Marshal(map[string]any{
+			"id":      "c-ny",
+			"object":  "chat.completion.chunk",
+			"created": 1,
+			"model":   "local/ny-model",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"role": "assistant", "content": reply},
+				"finish_reason": "stop",
+			}},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	t.Cleanup(llmSrv.Close)
+
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/ny-model",
+  "base_url": %q,
+  "api_key": "sk-ny-test-key-123456",
+  "models": [{"id": "local/ny-model", "name": "Local NY", "context": 64000, "output": 4096}]
+}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "feishu-needs-you.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	bgCtx, cancelBG := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	t.Cleanup(func() {
+		cancelBG()
+		if rt.domains != nil && rt.domains.inboundBridge != nil {
+			rt.domains.inboundBridge.Close()
+		}
+		bgWG.Wait()
+		_ = rt.Shutdown(context.Background())
+	})
+
+	feishuAPI := newRecordingFeishuNeedsYouAPI()
+	runner := &stubFeishuNeedsYouRunner{readyCh: make(chan struct{})}
+	if err := feishu.RegisterFeishuAdapter(rt.Connectors.Adapters(), &feishu.AdapterFactory{
+		APIFactory: func(_, _, _ string) feishu.API { return feishuAPI },
+		Runner:     runner,
+	}, true); err != nil {
+		t.Fatalf("RegisterFeishuAdapter: %v", err)
+	}
+
+	now := rt.DB.NowISO()
+	modelName := "local/ny-model"
+	botID := "bot_ny_main"
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID:               botID,
+		Name:             "DeployBot",
+		NameKey:          "deploybot",
+		DefaultHarnessID: "native",
+		DefaultModel:     &modelName,
+		WhoCanAsk:        "any_connector_peer",
+		Enabled:          1,
+		Revision:         1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	appID := "cli_ny_app"
+	appSec := "sec_ny_secret"
+	connView, err := rt.Connectors.Create(ctx, conncore.CreateInput{
+		Kind:         feishu.KindFeishu,
+		Name:         "FeishuOps",
+		Enabled:      true,
+		AppID:        &appID,
+		AppSecret:    &appSec,
+		DefaultBotID: &botID,
+	})
+	if err != nil {
+		t.Fatalf("Connectors.Create: %v", err)
+	}
+	// Whitelist 1 DM owner + 1 group chat (to verify Tier-2 never broadcasts blindly to group,
+	// and non-whitelisted group senders cannot hijack approvals).
+	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, connView.ID, conncore.WhitelistMemberInput{
+		PeerID:      "ou_owner_ny",
+		PeerKind:    conncore.PeerKindDM,
+		DisplayName: "Owner",
+	}); err != nil {
+		t.Fatalf("UpsertWhitelistMember DM: %v", err)
+	}
+	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, connView.ID, conncore.WhitelistMemberInput{
+		PeerID:      "oc_team_group",
+		PeerKind:    conncore.PeerKindGroup,
+		DisplayName: "Team Group",
+	}); err != nil {
+		t.Fatalf("UpsertWhitelistMember Group: %v", err)
+	}
+	if _, err := rt.Connectors.Start(ctx, connView.ID); err != nil {
+		t.Fatalf("Connectors.Start: %v", err)
+	}
+	<-runner.readyCh
+
+	coord := rt.wireConnectorNeedsYou()
+	coord.Start(bgCtx, &bgWG)
+
+	// Establish a Feishu-bound conversation session via initial inbound DM.
+	if err := runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_init_1",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"init-feishu-chat"}`,
+	}); err != nil {
+		t.Fatalf("onFrame init: %v", err)
+	}
+	feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "FEISHU_SESSION_READY")
+	})
+
+	var route model.ConnectorRoute
+	if err := rt.DB.ReaderDB.Where("connector_id = ? AND peer_id = ?", connView.ID, "ou_owner_ny").First(&route).Error; err != nil {
+		t.Fatalf("load connector_route: %v", err)
+	}
+
+	desktopSess, err := rt.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID: botID,
+		Title: "Desktop Release Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession desktop: %v", err)
+	}
+
+	return &needsYouTestHarness{
+		rt:         rt,
+		coord:      coord,
+		feishuAPI:  feishuAPI,
+		runner:     runner,
+		connID:     connView.ID,
+		botID:      botID,
+		feishuSID:  route.ActiveSessionID,
+		desktopSID: desktopSess.ID,
+	}
+}
+
+func TestFeishuNeedsYouChoiceSingleMultiQuestionInvalidIndexWakeAndRestartRecovery(t *testing.T) {
+	ctx := context.Background()
+	h := setupFeishuNeedsYouHarness(t)
+
+	// 1. Create a single-select choice ask on the Feishu-bound session -> auto-pushes to Feishu DM!
+	descCanary := "10% traffic canary"
+	descFull := "100% immediate rollout"
+	ask1, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.feishuSID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "选择发布策略？",
+		Options: []workitem.AskOption{
+			{ID: "opt_canary", Label: "灰度发布", Description: &descCanary, Recommended: true},
+			{ID: "opt_full", Label: "全量发布", Description: &descFull},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem #1: %v", err)
+	}
+
+	prompt1 := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "选择发布策略？")
+	})
+	if prompt1.peerID != "ou_owner_ny" ||
+		!strings.Contains(prompt1.payload.Text, "1. 灰度发布（推荐）") ||
+		!strings.Contains(prompt1.payload.Text, "2. 全量发布") {
+		t.Fatalf("unexpected structured choice notification:\n%s", prompt1.payload.Text)
+	}
+
+	// Idempotency check: redundant SweepPending / DispatchInboxItem MUST NOT re-send!
+	h.coord.SweepPending(ctx)
+	h.coord.DispatchInboxItem(ctx, ask1.InboxItem.ID)
+	if cnt := h.feishuAPI.countMatching(func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "选择发布策略？")
+	}); cnt != 1 {
+		t.Fatalf("expected deterministic idempotency to deliver prompt once, got %d", cnt)
+	}
+
+	// 2. Non-whitelisted sender in DM AND non-whitelisted sender in whitelisted group
+	// MUST be strictly blocked from altering approval state.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_stranger_dm",
+		MessageID:    "om_unauth_dm",
+		ParentID:     prompt1.messageID,
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("onFrame unauthorized DM: %v", err)
+	}
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_stranger_in_group",
+		ChatID:       "oc_team_group",
+		MessageID:    "om_unauth_grp",
+		ParentID:     prompt1.messageID,
+		MessageType:  "text",
+		ChatType:     "group",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("onFrame unauthorized group sender: %v", err)
+	}
+	stillPending, err := h.rt.domains.inboxSvc.GetItem(ctx, ask1.InboxItem.ID)
+	if err != nil || stillPending.State != inbox.StatePending {
+		t.Fatalf("unauthorized senders must never mutate pending inbox item, got state=%v err=%v", stillPending, err)
+	}
+
+	// 3. Out-of-range option number ("9") sends 1-line friendly correction hint without
+	// interrupting the session or resolving the item.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_bad_idx_9",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"9"}`,
+	}); err != nil {
+		t.Fatalf("onFrame out-of-range 9: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "超出有效范围（1-2）")
+	})
+	stillPending, _ = h.rt.domains.inboxSvc.GetItem(ctx, ask1.InboxItem.ID)
+	if stillPending.State != inbox.StatePending {
+		t.Fatalf("out-of-range reply must keep item pending, got %s", stillPending.State)
+	}
+
+	// 4. Simulate server restart by clearing in-memory LRU caches, then send a
+	// quoted reply with "1：先观察 15 分钟" -> recovers mapping from SQLite outbox_items,
+	// resolves via workItemSvc.ResolveChoiceInbox, wakes session, and streams assistant
+	// reply back to Feishu!
+	h.coord.mu.Lock()
+	h.coord.extMsgToInboxID.Purge()
+	h.coord.mu.Unlock()
+	h.rt.domains.inboundBridge.mu.Lock()
+	h.rt.domains.inboundBridge.inboundMsgToSession.Purge()
+	h.rt.domains.inboundBridge.peerBotToSession.Purge()
+	h.rt.domains.inboundBridge.mu.Unlock()
+
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_valid_quote_1",
+		ParentID:     prompt1.messageID,
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1：先观察 15 分钟"}`,
+	}); err != nil {
+		t.Fatalf("onFrame valid quoted 1+note: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "✓ 已确认：灰度发布（备注：先观察 15 分钟），会话继续执行。")
+	})
+	// Woken Feishu-bound session must also deliver its subsequent assistant reply!
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "CHOICE_WAKE_CONTINUED_OK")
+	})
+
+	resolved1, err := h.rt.domains.inboxSvc.GetItem(ctx, ask1.InboxItem.ID)
+	if err != nil || resolved1.State != inbox.StateResolved || resolved1.DecidedVia == nil || *resolved1.DecidedVia != "feishu" {
+		t.Fatalf("expected resolved choice item decided_via=feishu, got %+v err=%v", resolved1, err)
+	}
+	wiView1, err := h.rt.domains.workItemSvc.GetItem(ctx, ask1.Item.ID)
+	if err != nil || wiView1.Status != workitem.StatusInProgress {
+		t.Fatalf("expected work item transitioned back to in_progress, got %+v err=%v", wiView1, err)
+	}
+
+	// 5. Multi-select ("1,3 优先核心区") AND multi-question ("1:1,3 2:2") direct reply!
+	msAsk, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.desktopSID,
+	}, workitem.AskOnWorkItemInput{
+		Question:    "勾选需要同步的目标区域？",
+		MultiSelect: true,
+		Options: []workitem.AskOption{
+			{ID: "reg_cn", Label: "华东"},
+			{ID: "reg_us", Label: "北美"},
+			{ID: "reg_sg", Label: "新加坡"},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem multi-select: %v", err)
+	}
+	msPrompt := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "问题 [可多选]：勾选需要同步的目标区域？")
+	})
+	// Verify Tier-2 routed strictly to unique whitelisted DM ("ou_owner_ny") and NEVER to group ("oc_team_group").
+	if msPrompt.peerID != "ou_owner_ny" {
+		t.Fatalf("Tier-2 desktop notification routed to %q, want ou_owner_ny", msPrompt.peerID)
+	}
+	if grpPushes := h.feishuAPI.countMatching(func(r recordedFeishuOutbound) bool {
+		return r.peerID == "oc_team_group"
+	}); grpPushes != 0 {
+		t.Fatalf("expected 0 blind broadcasts to unconfigured group chat, got %d", grpPushes)
+	}
+
+	// Add a second simultaneous pending question on desktopSID so 2 questions are active together.
+	q2Ask, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.desktopSID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "失败后是否自动回滚？",
+		Options: []workitem.AskOption{
+			{ID: "rb_yes", Label: "自动回滚"},
+			{ID: "rb_manual", Label: "人工确认"},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem #2: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "失败后是否自动回滚？")
+	})
+
+	// Out-of-range multi-question ("1:1,9 2:2") sends correction hint without mutating either item.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_multi_bad",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1:1,9 2:2"}`,
+	}); err != nil {
+		t.Fatalf("onFrame multi bad: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "第 1 题：") && strings.Contains(r.payload.Text, "超出有效范围（1-3）")
+	})
+
+	// Valid multi-question direct reply ("1:1,3 2:1 保持告警开启") resolves both atomically!
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_multi_ok",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1:1,3 2:1 保持告警开启"}`,
+	}); err != nil {
+		t.Fatalf("onFrame multi ok: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "✓ 已确认：问题1=华东、新加坡；问题2=自动回滚（备注：保持告警开启），会话继续执行。")
+	})
+
+	msResolved, _ := h.rt.domains.inboxSvc.GetItem(ctx, msAsk.InboxItem.ID)
+	q2Resolved, _ := h.rt.domains.inboxSvc.GetItem(ctx, q2Ask.InboxItem.ID)
+	if msResolved.State != inbox.StateResolved || q2Resolved.State != inbox.StateResolved {
+		t.Fatalf("expected both multi-question items resolved, got ms=%s q2=%s", msResolved.State, q2Resolved.State)
+	}
+
+	// 6. Group-bound session authorization: when a session originates in oc_team_group,
+	// its Needs you prompt routes to oc_team_group, unwhitelisted group participants
+	// ("ou_stranger_in_group") are strictly blocked on both direct and quoted replies,
+	// while whitelisted owner ("ou_owner_ny") resolves it cleanly.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		ChatID:       "oc_team_group",
+		MessageID:    "om_grp_init_1",
+		MessageType:  "text",
+		ChatType:     "group",
+		Content:      `{"text":"init-feishu-chat"}`,
+	}); err != nil {
+		t.Fatalf("onFrame group init: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.peerID == "oc_team_group" && strings.Contains(r.payload.Text, "FEISHU_SESSION_READY")
+	})
+	var grpRoute model.ConnectorRoute
+	if err := h.rt.DB.ReaderDB.Where("connector_id = ? AND peer_id = ?", h.connID, "oc_team_group").First(&grpRoute).Error; err != nil {
+		t.Fatalf("load group connector_route: %v", err)
+	}
+	grpAsk, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: grpRoute.ActiveSessionID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "群内确认回滚预案？",
+		Options: []workitem.AskOption{
+			{ID: "grp_ok", Label: "确认预案"},
+			{ID: "grp_hold", Label: "暂停"},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem group: %v", err)
+	}
+	grpPrompt := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.peerID == "oc_team_group" &&
+			r.payload.Kind == conncore.OutboxKindInboxPrompt &&
+			strings.Contains(r.payload.Text, "群内确认回滚预案？")
+	})
+
+	// Unauthorized group sender attempts both direct "1" and quoted "1".
+	_ = h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_stranger_in_group",
+		ChatID:       "oc_team_group",
+		MessageID:    "om_grp_unauth_direct",
+		MessageType:  "text",
+		ChatType:     "group",
+		Content:      `{"text":"1"}`,
+	})
+	_ = h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_stranger_in_group",
+		ChatID:       "oc_team_group",
+		MessageID:    "om_grp_unauth_quoted",
+		ParentID:     grpPrompt.messageID,
+		MessageType:  "text",
+		ChatType:     "group",
+		Content:      `{"text":"1"}`,
+	})
+	grpStillPending, err := h.rt.domains.inboxSvc.GetItem(ctx, grpAsk.InboxItem.ID)
+	if err != nil || grpStillPending.State != inbox.StatePending {
+		t.Fatalf("unwhitelisted group sender must never resolve group prompt, got %+v err=%v", grpStillPending, err)
+	}
+
+	// Whitelisted owner approves in group.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		ChatID:       "oc_team_group",
+		MessageID:    "om_grp_owner_ok",
+		ParentID:     grpPrompt.messageID,
+		MessageType:  "text",
+		ChatType:     "group",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("onFrame group owner approve: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.peerID == "oc_team_group" && strings.Contains(r.payload.Text, "✓ 已确认：确认预案，会话继续执行。")
+	})
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, grpRoute.ActiveSessionID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
+}
+
+func TestFeishuNeedsYouBotOfferApproveRejectAndDesktopAlreadyResolvedRace(t *testing.T) {
+	ctx := context.Background()
+	h := setupFeishuNeedsYouHarness(t)
+
+	// Wait for initial Feishu session run to be completely idle before testing idle session wakeup.
+	if err := h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// 1. Create bot_offer #1 on Feishu-bound session -> pushes structured card -> reply "1" approves,
+	// atomically creates the new Bot, wakes the idle session, and forwards assistant reply!
+	nativeHarness := sse.HarnessNative
+	modelName := "local/ny-model"
+	offer1, err := h.rt.Sessions.CreateBotOffer(ctx, h.feishuSID, h.botID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:             "audit_helper",
+		Role:             "负责安全审计与归档",
+		DefaultHarnessID: &nativeHarness,
+		DefaultModel:     &modelName,
+		ConnectorIDs:     []string{h.connID},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer #1: %v", err)
+	}
+
+	offerPrompt1 := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "audit_helper")
+	})
+	if !strings.Contains(offerPrompt1.payload.Text, "1. 批准创建并继续") ||
+		!strings.Contains(offerPrompt1.payload.Text, "2. 拒绝提案") ||
+		!strings.Contains(offerPrompt1.payload.Text, "负责安全审计与归档") {
+		t.Fatalf("unexpected bot_offer notification:\n%s", offerPrompt1.payload.Text)
+	}
+
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_offer_approve_1",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("onFrame approve offer1: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "✓ 已确认：批准创建 Bot audit_helper，会话继续执行。")
+	})
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "BOT_OFFER_WAKE_CONTINUED_OK")
+	})
+
+	var createdBot model.Bot
+	if err := h.rt.DB.ReaderDB.Where("name_key = ?", "audit_helper").First(&createdBot).Error; err != nil {
+		t.Fatalf("expected atomic Bot creation in SQLite for audit_helper: %v", err)
+	}
+	offerView1, err := h.rt.domains.inboxSvc.GetItem(ctx, offer1.InboxItemID)
+	if err != nil || offerView1.State != inbox.StateApproved {
+		t.Fatalf("expected offer1 state=approved, got %+v err=%v", offerView1, err)
+	}
+
+	if err := h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID); err != nil {
+		t.Fatalf("WaitActiveRun after offer1 wake: %v", err)
+	}
+
+	// 2. Create bot_offer #2 -> reply "拒绝 暂不需要新增角色" -> atomically marks rejected!
+	offer2, err := h.rt.Sessions.CreateBotOffer(ctx, h.feishuSID, h.botID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "temp_helper",
+		Role: "临时巡检",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer #2: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "temp_helper")
+	})
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_offer_reject_2",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"拒绝 暂不需要新增角色"}`,
+	}); err != nil {
+		t.Fatalf("onFrame reject offer2: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "✓ 已确认：拒绝创建 Bot temp_helper（备注：暂不需要新增角色），会话继续执行。")
+	})
+	offerView2, err := h.rt.domains.inboxSvc.GetItem(ctx, offer2.InboxItemID)
+	if err != nil || offerView2.State != inbox.StateRejected {
+		t.Fatalf("expected offer2 state=rejected, got %+v err=%v", offerView2, err)
+	}
+	if err := h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID); err != nil {
+		t.Fatalf("WaitActiveRun after offer2 reject: %v", err)
+	}
+
+	// 3. Desktop-first race (collab.already_resolved): Desktop resolves choice card first,
+	// then user replies on Feishu (both unquoted direct "1" and quoted reply) -> receives
+	// 1-line idempotent already-resolved notice without injecting normal chat turns!
+	raceAsk, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.desktopSID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "确认清理旧缓存？",
+		Options: []workitem.AskOption{
+			{ID: "opt_clean", Label: "立即清理"},
+			{ID: "opt_keep", Label: "保留一天"},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem raceAsk: %v", err)
+	}
+	racePrompt := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "确认清理旧缓存？")
+	})
+
+	// Resolve on Desktop first.
+	dec := "selected"
+	if _, err := h.rt.domains.workItemSvc.ResolveChoiceInbox(ctx, h.rt.domains.inboxSvc, raceAsk.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			Decision:          &dec,
+			SelectedOptionIDs: []string{"opt_clean"},
+		},
+		DecidedVia: "app",
+	}, h.rt.domains.askWaiters); err != nil {
+		t.Fatalf("Desktop ResolveChoiceInbox: %v", err)
+	}
+
+	var feishuRunsBefore int64
+	h.rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", h.feishuSID).Count(&feishuRunsBefore)
+
+	// User sends unquoted "1" in Feishu DM right after Desktop already resolved it.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_race_direct_1",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("onFrame race direct 1: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Text == needsYouAlreadyDoneText && r.payload.Metadata["inbound_message_id"] == "om_race_direct_1"
+	})
+
+	// User also quote-replies the resolved notification card.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_race_quoted_1",
+		ParentID:     racePrompt.messageID,
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"2"}`,
+	}); err != nil {
+		t.Fatalf("onFrame race quoted 1: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Text == needsYouAlreadyDoneText && r.payload.Metadata["inbound_message_id"] == "om_race_quoted_1"
+	})
+
+	var feishuRunsAfter int64
+	h.rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", h.feishuSID).Count(&feishuRunsAfter)
+	if feishuRunsAfter != feishuRunsBefore {
+		t.Fatalf("already-resolved Needs you replies must never inject normal chat runs (before=%d after=%d)", feishuRunsBefore, feishuRunsAfter)
+	}
+
+	// 4. When no pending Needs you items exist, ordinary Feishu conversation messages
+	// route 100% unchanged to the bound session and return the assistant response.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_normal_chat_after",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"normal-chat-after-approvals"}`,
+	}); err != nil {
+		t.Fatalf("onFrame normal chat: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "NORMAL_CHAT_PASSTHROUGH_OK")
+	})
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
+}
+
+func extractLatestUserPromptFromOpenAIBody(body []byte) string {
+	var chatReq struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &chatReq); err == nil {
+		for i := len(chatReq.Messages) - 1; i >= 0; i-- {
+			if chatReq.Messages[i].Role == "user" {
+				return string(chatReq.Messages[i].Content)
+			}
+		}
+	}
+	return string(body)
+}

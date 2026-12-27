@@ -1,0 +1,511 @@
+package github_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	gh "github.com/LunaY77/ello/server/biz/service/connector/github"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+func TestWebhookWakeupEnrichmentMatrixTruncationReviewsConflictAndFailOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openGHTestDB(t)
+
+	vault, err := core.NewAESGCMVault(db, []byte("gh-wakeup-master-key-01"))
+	if err != nil {
+		t.Fatalf("NewAESGCMVault: %v", err)
+	}
+	secrets, err := core.NewPluggableSecretStore(vault)
+	if err != nil {
+		t.Fatalf("NewPluggableSecretStore: %v", err)
+	}
+	patRef, _ := secrets.Put(ctx, "gh_wakeup:pat", "ghp_wakeup_secret_pat_token_999")
+	whRef, _ := secrets.Put(ctx, "gh_wakeup:wh", "whsec_wakeup_secret_999")
+
+	reg := eventbus.NewInMemorySecretRegistry(128, 4, "INTERNAL_CI_SECRET_XYZ")
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
+
+	var failAPICalls atomic.Bool
+	var useRESTCommentsFallback atomic.Bool
+
+	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failAPICalls.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"upstream temporary error"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "4990")
+		w.Header().Set("X-RateLimit-Used", "10")
+
+		switch r.URL.Path {
+		case "/repos/LunaY77/ello/pulls/412":
+			_, _ = w.Write([]byte(`{
+				"number": 412,
+				"title": "Harden connector pipeline",
+				"html_url": "https://github.com/LunaY77/ello/pull/412",
+				"state": "open",
+				"mergeable": false,
+				"mergeable_state": "dirty",
+				"head": {"sha": "deadbeef412cafe"},
+				"base": {"ref": "dev"}
+			}`))
+		case "/repos/LunaY77/ello/commits/deadbeef412cafe/check-runs":
+			runs := make([]map[string]any, 0, 13)
+			runs = append(runs, map[string]any{
+				"name":       "build-passed",
+				"status":     "completed",
+				"conclusion": "success",
+				"html_url":   "https://github.com/LunaY77/ello/runs/100",
+			})
+			for i := 1; i <= 12; i++ {
+				conc := "failure"
+				if i == 2 {
+					conc = "timed_out"
+				}
+				runs = append(runs, map[string]any{
+					"name":        fmt.Sprintf("matrix-job-%02d", i),
+					"status":      "completed",
+					"conclusion":  conc,
+					"details_url": fmt.Sprintf("https://github.com/LunaY77/ello/actions/runs/900/job/%d", i),
+					"output": map[string]any{
+						"title": fmt.Sprintf("Job %d failed with token INTERNAL_CI_SECRET_XYZ", i),
+					},
+				})
+			}
+			raw, _ := json.Marshal(map[string]any{"check_runs": runs})
+			_, _ = w.Write(raw)
+		case "/repos/LunaY77/ello/commits/deadbeef412cafe/status":
+			_, _ = w.Write([]byte(`{
+				"statuses": [
+					{"state": "failure", "context": "ci/external-smoke", "description": "Smoke assertions failed", "target_url": "https://ci.example.test/builds/412"},
+					{"state": "success", "context": "ci/cla", "description": "CLA signed", "target_url": "https://ci.example.test/cla"}
+				]
+			}`))
+		case "/repos/LunaY77/ello/pulls/412/reviews":
+			_, _ = w.Write([]byte(`[
+				{"id": 1, "state": "CHANGES_REQUESTED", "body": "Old request superseded later", "html_url": "https://github.com/LunaY77/ello/pull/412#pullrequestreview-1", "user": {"id": 10, "login": "alice"}},
+				{"id": 2, "state": "APPROVED", "body": "LGTM now", "html_url": "https://github.com/LunaY77/ello/pull/412#pullrequestreview-2", "user": {"id": 10, "login": "alice"}},
+				{"id": 3, "state": "CHANGES_REQUESTED", "body": "Please guard nil pointer before dereferencing secret INTERNAL_CI_SECRET_XYZ.", "html_url": "https://github.com/LunaY77/ello/pull/412#pullrequestreview-3", "user": {"id": 20, "login": "reviewer-bob"}}
+			]`))
+		case "/graphql":
+			if useRESTCommentsFallback.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			longBody := strings.Repeat("Check concurrency boundary carefully. ", 15)
+			nodes := make([]map[string]any, 0, 10)
+			// 1 resolved thread that MUST be filtered out.
+			nodes = append(nodes, map[string]any{
+				"isResolved": true,
+				"path":       "server/resolved.go",
+				"line":       12,
+				"comments": map[string]any{
+					"nodes": []map[string]any{{
+						"author": map[string]any{"login": "resolved-user"},
+						"body":   "Already fixed",
+						"url":    "https://github.com/LunaY77/ello/pull/412#discussion_r_resolved",
+					}},
+				},
+			})
+			// 9 unresolved threads to verify MaxWakeupReviewDigests (8) truncation.
+			for i := 1; i <= 9; i++ {
+				nodes = append(nodes, map[string]any{
+					"isResolved": false,
+					"path":       fmt.Sprintf("server/pkg/file_%d.go", i),
+					"line":       40 + i,
+					"comments": map[string]any{
+						"nodes": []map[string]any{{
+							"author": map[string]any{"login": fmt.Sprintf("thread-reviewer-%d", i)},
+							"body":   fmt.Sprintf("Thread %d: %s", i, longBody),
+							"url":    fmt.Sprintf("https://github.com/LunaY77/ello/pull/412#discussion_r%d", 100+i),
+						}},
+					},
+				})
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"data": map[string]any{
+					"repository": map[string]any{
+						"pullRequest": map[string]any{
+							"reviewThreads": map[string]any{"nodes": nodes},
+						},
+					},
+				},
+			})
+			_, _ = w.Write(raw)
+		case "/repos/LunaY77/ello/pulls/412/comments":
+			_, _ = w.Write([]byte(`[
+				{"id": 501, "path": "server/biz/app/serve.go", "line": 88, "body": "Ensure bgWG waits before Shutdown.", "html_url": "https://github.com/LunaY77/ello/pull/412#discussion_r501", "user": {"login": "rest-reviewer"}}
+			]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	ghHTTP := gh.NewGitHubHTTPClient(&http.Client{
+		Transport: rtFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			apiHandler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}, nil, nil)
+	ghSvc := gh.NewGitHubService(db, nil, ghHTTP, redactor)
+
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"auth_mode":             "pat",
+		"host":                  "github.com",
+		core.EncryptKeyRefField: whRef,
+	})
+	var (
+		evMu     sync.Mutex
+		captured []gh.NormalizedEvent
+	)
+	adapter, err := gh.NewGitHubAdapter(core.RuntimeConfig{
+		ConnectorID: "con_gh_wakeup",
+		Kind:        gh.KindGitHub,
+		Name:        "GitHub Wakeup",
+		Enabled:     true,
+		SecretRef:   &patRef,
+		ConfigJSON:  cfgBytes,
+	}, secrets, ghSvc, func(_ context.Context, ev gh.NormalizedEvent) error {
+		evMu.Lock()
+		captured = append(captured, ev)
+		evMu.Unlock()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubAdapter: %v", err)
+	}
+
+	// 1. Failing check_run webhook triggers enrichment across PR snapshot, 13 total
+	// failed checks (12 check-runs + 1 commit status) truncated to 10, and 10
+	// actionable reviews (1 CHANGES_REQUESTED + 9 unresolved GraphQL threads;
+	// resolved thread excluded) truncated to 8.
+	checkWebhook := []byte(`{
+		"action": "completed",
+		"repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+		"check_run": {
+			"name": "matrix-job-01",
+			"status": "completed",
+			"conclusion": "failure",
+			"head_sha": "deadbeef412cafe",
+			"details_url": "https://github.com/LunaY77/ello/actions/runs/900/job/1",
+			"pull_requests": [{"number": 412}]
+		}
+	}`)
+	sig1 := gh.ComputeGitHubSignature256("whsec_wakeup_secret_999", checkWebhook)
+	if _, err := adapter.HandleWebhook(ctx, checkWebhook, "check_run", "deliv-ci-412", sig1, nil); err != nil {
+		t.Fatalf("HandleWebhook(check_run): %v", err)
+	}
+
+	evMu.Lock()
+	if len(captured) != 2 {
+		evMu.Unlock()
+		t.Fatalf("expected 2 events (ci_failed + ci_finished), got %d", len(captured))
+	}
+	ciFailedEv := captured[0]
+	ciFinishedEv := captured[1]
+	captured = nil
+	evMu.Unlock()
+
+	for _, ev := range []gh.NormalizedEvent{ciFailedEv, ciFinishedEv} {
+		if ev.Wakeup == nil {
+			t.Fatalf("expected Wakeup context on %s", ev.EventType)
+		}
+		if ev.Wakeup.PR.HeadSHA != "deadbeef412cafe" || ev.Wakeup.PR.Mergeable != "conflicted" || ev.Wakeup.PR.State != "open" {
+			t.Fatalf("unexpected PR snapshot on %s: %+v", ev.EventType, ev.Wakeup.PR)
+		}
+		if len(ev.Wakeup.FailedChecks) != gh.MaxWakeupFailedChecks || ev.Wakeup.TotalFailedChecks != 13 || ev.Wakeup.FailedChecksOmitted != 3 {
+			t.Fatalf("unexpected failed checks truncation on %s: len=%d total=%d omitted=%d",
+				ev.EventType, len(ev.Wakeup.FailedChecks), ev.Wakeup.TotalFailedChecks, ev.Wakeup.FailedChecksOmitted)
+		}
+		if strings.Contains(ev.Wakeup.FailedChecks[0].Summary, "INTERNAL_CI_SECRET_XYZ") {
+			t.Fatalf("expected secret redaction in check summary, got %q", ev.Wakeup.FailedChecks[0].Summary)
+		}
+		if len(ev.Wakeup.Reviews) != gh.MaxWakeupReviewDigests || ev.Wakeup.TotalReviews != 10 || ev.Wakeup.ReviewsOmitted != 2 {
+			t.Fatalf("unexpected review truncation on %s: len=%d total=%d omitted=%d",
+				ev.EventType, len(ev.Wakeup.Reviews), ev.Wakeup.TotalReviews, ev.Wakeup.ReviewsOmitted)
+		}
+		for _, rev := range ev.Wakeup.Reviews {
+			if rev.Author == "resolved-user" || rev.Author == "alice" {
+				t.Fatalf("resolved thread or superseded review must not appear in actionable reviews: %+v", rev)
+			}
+			if utf8.RuneCountInString(rev.Body) > gh.MaxWakeupReviewBodyRunes {
+				t.Fatalf("review body exceeded rune cap %d: %d", gh.MaxWakeupReviewBodyRunes, utf8.RuneCountInString(rev.Body))
+			}
+			if strings.Contains(rev.Body, "INTERNAL_CI_SECRET_XYZ") {
+				t.Fatalf("expected secret redaction in review body, got %q", rev.Body)
+			}
+		}
+	}
+
+	// 2. REST comments fallback when GraphQL returns 404 on pull_request_review_comment.
+	useRESTCommentsFallback.Store(true)
+	revCommentWebhook := []byte(`{
+		"action": "created",
+		"repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+		"sender": {"id": 88, "login": "inline-author"},
+		"pull_request": {
+			"number": 412,
+			"title": "Harden connector pipeline",
+			"html_url": "https://github.com/LunaY77/ello/pull/412",
+			"state": "open",
+			"head": {"sha": "deadbeef412cafe"},
+			"base": {"ref": "dev"}
+		},
+		"comment": {
+			"id": 777,
+			"path": "server/biz/app/connector_needs_you.go",
+			"line": 142,
+			"body": "Check whitelist before routing.",
+			"html_url": "https://github.com/LunaY77/ello/pull/412#discussion_r777"
+		}
+	}`)
+	sig2 := gh.ComputeGitHubSignature256("whsec_wakeup_secret_999", revCommentWebhook)
+	if _, err := adapter.HandleWebhook(ctx, revCommentWebhook, "pull_request_review_comment", "deliv-rc-412", sig2, nil); err != nil {
+		t.Fatalf("HandleWebhook(pull_request_review_comment): %v", err)
+	}
+	evMu.Lock()
+	rcEv := captured[0]
+	captured = nil
+	evMu.Unlock()
+	if rcEv.Wakeup == nil || len(rcEv.Wakeup.Reviews) == 0 {
+		t.Fatalf("expected review digests on review_comment event, got %+v", rcEv.Wakeup)
+	}
+	foundTriggerLoc := false
+	foundRESTLoc := false
+	for _, rev := range rcEv.Wakeup.Reviews {
+		if rev.Location == "server/biz/app/connector_needs_you.go:142" {
+			foundTriggerLoc = true
+		}
+		if rev.Location == "server/biz/app/serve.go:88" {
+			foundRESTLoc = true
+		}
+	}
+	if !foundTriggerLoc || !foundRESTLoc {
+		t.Fatalf("expected both triggering path:line and REST fallback path:line in reviews: %+v", rcEv.Wakeup.Reviews)
+	}
+
+	// 3. Fail-open degradation when GitHub API returns 500 on PR issue_comment:
+	// event still dispatches with PartialDegraded=true, persisted snapshot HEAD SHA,
+	// and the triggering comment body intact.
+	failAPICalls.Store(true)
+	issueCommentWebhook := []byte(`{
+		"action": "created",
+		"repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+		"sender": {"id": 99, "login": "lead-reviewer"},
+		"issue": {
+			"number": 412,
+			"title": "Harden connector pipeline",
+			"html_url": "https://github.com/LunaY77/ello/pull/412",
+			"pull_request": {"url": "https://api.github.com/repos/LunaY77/ello/pulls/412"}
+		},
+		"comment": {
+			"id": 901,
+			"body": "Please rebase onto latest dev.",
+			"html_url": "https://github.com/LunaY77/ello/pull/412#issuecomment-901"
+		}
+	}`)
+	sig3 := gh.ComputeGitHubSignature256("whsec_wakeup_secret_999", issueCommentWebhook)
+	if _, err := adapter.HandleWebhook(ctx, issueCommentWebhook, "issue_comment", "deliv-ic-412", sig3, nil); err != nil {
+		t.Fatalf("HandleWebhook(issue_comment fail-open) must not fail: %v", err)
+	}
+	evMu.Lock()
+	icEv := captured[0]
+	captured = nil
+	evMu.Unlock()
+	if icEv.Wakeup == nil || !icEv.Wakeup.PartialDegraded {
+		t.Fatalf("expected PartialDegraded=true on API 500 fail-open, got %+v", icEv.Wakeup)
+	}
+	if icEv.Wakeup.PR.HeadSHA != "deadbeef412cafe" {
+		t.Fatalf("expected fail-open fallback to recover HeadSHA from snapshot, got %+v", icEv.Wakeup.PR)
+	}
+	if len(icEv.Wakeup.Reviews) != 1 || icEv.Wakeup.Reviews[0].Author != "lead-reviewer" {
+		t.Fatalf("expected triggering PR comment preserved under fail-open, got %+v", icEv.Wakeup.Reviews)
+	}
+}
+
+func TestWatchPollerIdleETag304ZeroExtraCallsAndFailureEnrichment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openGHTestDB(t)
+
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := now
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	nowISO := dal.FormatISO(now)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:               "bot_poll_412",
+			Name:             "PollWatcher",
+			NameKey:          "pollwatcher",
+			DefaultHarnessID: "native",
+			Enabled:          1,
+			Revision:         1,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          "sess_poll_412",
+			BotID:       "bot_poll_412",
+			SessionKind: "home",
+			Title:       "Poll Watch",
+			HarnessID:   "native",
+			Revision:    1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot/session: %v", err)
+	}
+
+	vault, _ := core.NewAESGCMVault(db, []byte("gh-poll-412-master-key"))
+	secrets, _ := core.NewPluggableSecretStore(vault)
+	patRef, _ := secrets.Put(ctx, "poll:pat", "ghp_poll_token_412")
+
+	var (
+		supplementalCalls atomic.Int32
+		ciFailedMode      atomic.Bool
+	)
+	transport := rtFunc(func(req *http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Set("Content-Type", "application/json")
+		headers.Set("X-RateLimit-Limit", "5000")
+		headers.Set("X-RateLimit-Remaining", "4995")
+
+		switch req.URL.Path {
+		case "/repos/LunaY77/ello/pulls/412":
+			const etag = `"pr-412-open"`
+			if req.Header.Get("If-None-Match") == etag {
+				return &http.Response{StatusCode: http.StatusNotModified, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			headers.Set("ETag", etag)
+			body := `{"number":412,"title":"Watch PR Test","html_url":"https://github.com/LunaY77/ello/pull/412","state":"open","mergeable":true,"head":{"sha":"sha412"},"base":{"ref":"dev"}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/repos/LunaY77/ello/commits/sha412/check-runs":
+			etag := `"ci-412-pending"`
+			body := `{"check_runs":[{"name":"unit-tests","status":"in_progress","conclusion":""}]}`
+			if ciFailedMode.Load() {
+				etag = `"ci-412-failed"`
+				body = `{"check_runs":[{"name":"unit-tests","status":"completed","conclusion":"failure","details_url":"https://github.com/LunaY77/ello/actions/runs/412/job/1","output":{"title":"Race detected in handler"}}]}`
+			}
+			if req.Header.Get("If-None-Match") == etag {
+				return &http.Response{StatusCode: http.StatusNotModified, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			headers.Set("ETag", etag)
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/repos/LunaY77/ello/pulls/412/reviews":
+			const etag = `"rev-412-empty"`
+			if req.Header.Get("If-None-Match") == etag {
+				return &http.Response{StatusCode: http.StatusNotModified, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			headers.Set("ETag", etag)
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`[]`))}, nil
+
+		case "/repos/LunaY77/ello/commits/sha412/status":
+			supplementalCalls.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"statuses":[]}`))}, nil
+
+		case "/graphql":
+			supplementalCalls.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}`))}, nil
+
+		default:
+			supplementalCalls.Add(1)
+			return &http.Response{StatusCode: http.StatusNotFound, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{}`))}, nil
+		}
+	})
+
+	ghClient := gh.NewGitHubHTTPClient(&http.Client{Transport: transport}, gh.NewGitHubRateLimitTracker(50, clock), nil)
+	ghSvc := gh.NewGitHubService(db, nil, ghClient, nil)
+
+	sessID := "sess_poll_412"
+	if _, err := ghSvc.WatchPR(ctx, gh.WatchPRInput{
+		Subject:        "LunaY77/ello#412",
+		BotID:          "PollWatcher",
+		SessionID:      &sessID,
+		TimeoutSeconds: 3600,
+		FixAttempt:     1,
+		MaxFix:         2,
+	}); err != nil {
+		t.Fatalf("WatchPR: %v", err)
+	}
+
+	var gotEvents []gh.NormalizedEvent
+	poller := gh.NewWatchPoller(ghSvc, gh.WatchPollerConfig{
+		Host:              "github.com",
+		AuthMode:          gh.GitHubAuthPAT,
+		Secrets:           secrets,
+		SecretRef:         &patRef,
+		MinInterval:       15 * time.Second,
+		MaxInterval:       60 * time.Second,
+		IdleCheckInterval: 5 * time.Second,
+		Clock:             clock,
+		OnEvent: func(_ context.Context, ev gh.NormalizedEvent) error {
+			gotEvents = append(gotEvents, ev)
+			return nil
+		},
+	})
+
+	// Initial poll (CI in_progress -> 0 events) and idle ETag 304 poll MUST perform
+	// zero supplemental enrichment requests.
+	poller.PollOnce(ctx)
+	advanceClock(15 * time.Second)
+	poller.PollOnce(ctx)
+	if got := supplementalCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 supplemental calls during idle ETag 304 polls, got %d", got)
+	}
+	if len(gotEvents) != 0 {
+		t.Fatalf("expected 0 events during idle polls, got %+v", gotEvents)
+	}
+
+	// Transition CI to failed -> emits enriched github.ci_failed with exact HeadSHA,
+	// mergeable, and failing check details_url.
+	ciFailedMode.Store(true)
+	advanceClock(30 * time.Second)
+	poller.PollOnce(ctx)
+	if len(gotEvents) != 1 || gotEvents[0].EventType != "github.ci_failed" {
+		t.Fatalf("expected 1 github.ci_failed event, got %+v", gotEvents)
+	}
+	wake := gotEvents[0].Wakeup
+	if wake == nil || wake.PR.HeadSHA != "sha412" || wake.PR.Mergeable != "mergeable" {
+		t.Fatalf("expected populated PR snapshot on polled ci_failed wakeup, got %+v", wake)
+	}
+	if len(wake.FailedChecks) != 1 || wake.FailedChecks[0].Name != "unit-tests" ||
+		wake.FailedChecks[0].DetailsURL != "https://github.com/LunaY77/ello/actions/runs/412/job/1" {
+		t.Fatalf("expected failing check details in polled wakeup, got %+v", wake.FailedChecks)
+	}
+}

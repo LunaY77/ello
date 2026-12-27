@@ -176,6 +176,19 @@ func isBotHandleContinuation(r rune) bool {
 		r == '-' || r == '_'
 }
 
+func isInboundPeerWhitelisted(peerID string, whitelist []*model.ConnectorWhitelist) bool {
+	cleanPeer := strings.TrimSpace(peerID)
+	if cleanPeer == "" {
+		return false
+	}
+	for _, w := range whitelist {
+		if w != nil && strings.TrimSpace(w.PeerID) == cleanPeer {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveInboundPeerKind(msg core.InboundMessage, whitelist []*model.ConnectorWhitelist) core.PeerKind {
 	if strings.EqualFold(strings.TrimSpace(msg.Metadata["peer_kind"]), string(core.PeerKindGroup)) {
 		return core.PeerKindGroup

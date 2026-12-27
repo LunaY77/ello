@@ -361,6 +361,13 @@ func (a *Adapter) HandleWebhook(
 			}
 			a.ghService.RecordWebhookDelivery(snap.Host, fmt.Sprintf("%s/%s#%d", snap.Owner, snap.Repo, snap.Number), nowUTC)
 		}
+		events = a.ghService.EnrichEventsForWakeup(ctx, events, EnrichWakeupOptions{
+			AuthMode:       a.adapterCfg.AuthMode,
+			Secrets:        a.secrets,
+			SecretRef:      a.cfg.SecretRef,
+			AppID:          core.DerefString(a.cfg.AppID),
+			InstallationID: a.adapterCfg.InstallationID,
+		})
 	}
 	for _, ev := range events {
 		if a.ghService != nil {
@@ -555,6 +562,7 @@ type webhookPullRequest struct {
 	MergeableState string `json:"mergeable_state"`
 	Head           struct {
 		SHA string `json:"sha"`
+		Ref string `json:"ref"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -562,9 +570,16 @@ type webhookPullRequest struct {
 }
 
 type webhookCheckObj struct {
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	HeadSHA      string `json:"head_sha"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	HeadSHA    string `json:"head_sha"`
+	HTMLURL    string `json:"html_url"`
+	DetailsURL string `json:"details_url"`
+	Output     struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+	} `json:"output"`
 	PullRequests []struct {
 		Number int64 `json:"number"`
 	} `json:"pull_requests"`
@@ -577,9 +592,13 @@ type webhookReview struct {
 }
 
 type webhookComment struct {
-	Body    string `json:"body"`
-	HTMLURL string `json:"html_url"`
-	Path    string `json:"path"`
+	ID           int64  `json:"id"`
+	Body         string `json:"body"`
+	HTMLURL      string `json:"html_url"`
+	Path         string `json:"path"`
+	Line         *int64 `json:"line"`
+	OriginalLine *int64 `json:"original_line"`
+	InReplyToID  *int64 `json:"in_reply_to_id"`
 }
 
 type webhookIssue struct {
@@ -698,18 +717,43 @@ func normalizeWebhookCommentOrReview(evKey string, payload webhookPayload, makeE
 			return nil
 		}
 		link := firstNonEmpty(payload.Review.HTMLURL, payload.PullRequest.HTMLURL)
+		_, prState, prMergeable := deriveWebhookPRStatus(payload.PullRequest)
+		extra := map[string]string{
+			"review_state": strings.ToUpper(strings.TrimSpace(payload.Review.State)),
+			"state":        prState,
+		}
+		if prMergeable != nil {
+			extra["mergeable"] = *prMergeable
+		}
 		return []NormalizedEvent{makeEvent(
 			"github.pr_review_submitted", payload.PullRequest.Number, payload.PullRequest.Title,
-			payload.Review.Body, link, nil, nil, "", map[string]string{"review_state": strings.ToUpper(payload.Review.State)},
+			payload.Review.Body, link,
+			optionalTrimmedPtr(payload.PullRequest.Base.Ref),
+			optionalTrimmedPtr(payload.PullRequest.Head.SHA),
+			"", extra,
 		)}
 	case "pull_request_review_comment":
 		if payload.Comment == nil || payload.PullRequest == nil || payload.PullRequest.Number < 1 {
 			return nil
 		}
 		link := firstNonEmpty(payload.Comment.HTMLURL, payload.PullRequest.HTMLURL)
+		_, prState, prMergeable := deriveWebhookPRStatus(payload.PullRequest)
+		extra := map[string]string{
+			"path":  payload.Comment.Path,
+			"state": prState,
+		}
+		if prMergeable != nil {
+			extra["mergeable"] = *prMergeable
+		}
+		if lineNum := firstPositiveLine(payload.Comment.Line, payload.Comment.OriginalLine); lineNum > 0 {
+			extra["line"] = strconv.FormatInt(lineNum, 10)
+		}
 		return []NormalizedEvent{makeEvent(
 			"github.pr_review_comment", payload.PullRequest.Number, payload.PullRequest.Title,
-			payload.Comment.Body, link, nil, nil, "", map[string]string{"path": payload.Comment.Path},
+			payload.Comment.Body, link,
+			optionalTrimmedPtr(payload.PullRequest.Base.Ref),
+			optionalTrimmedPtr(payload.PullRequest.Head.SHA),
+			"", extra,
 		)}
 	case "issue_comment":
 		act := strings.ToLower(strings.TrimSpace(payload.Action))
@@ -728,6 +772,16 @@ func normalizeWebhookCommentOrReview(evKey string, payload webhookPayload, makeE
 	default:
 		return nil
 	}
+}
+
+func firstPositiveLine(primary, fallback *int64) int64 {
+	if primary != nil && *primary > 0 {
+		return *primary
+	}
+	if fallback != nil && *fallback > 0 {
+		return *fallback
+	}
+	return 0
 }
 
 func normalizeWebhookPR(
@@ -765,7 +819,10 @@ func normalizeWebhookPR(
 		events = append(events, makeEvent(evType, pr.Number, pr.Title, pr.Body, link, baseBranch, headSHA, suffix, nil))
 	}
 	if mergeable != nil && *mergeable == "conflicted" {
-		events = append(events, makeEvent("github.pr_conflicted", pr.Number, pr.Title, pr.Body, link, baseBranch, headSHA, "conflicted:"+shaTag, nil))
+		events = append(events, makeEvent(
+			"github.pr_conflicted", pr.Number, pr.Title, pr.Body, link, baseBranch, headSHA, "conflicted:"+shaTag,
+			map[string]string{"state": state, "mergeable": *mergeable},
+		))
 	}
 	return events, []SnapshotUpsertInput{snap}
 }
@@ -811,10 +868,10 @@ func normalizeWebhookCheck(
 	if conc == "success" || conc == "neutral" || conc == "skipped" {
 		ciStatus = "passed"
 	}
-	ciSummary := fmt.Sprintf("%s: %s", eventKey, conc)
-	if conc == "" {
-		ciSummary = eventKey + ": completed"
-	}
+	checkName := strings.TrimSpace(obj.Name)
+	checkLink := strings.TrimSpace(firstNonEmpty(obj.DetailsURL, obj.HTMLURL))
+	checkOut := strings.TrimSpace(firstNonEmpty(obj.Output.Title, obj.Output.Summary))
+	ciSummary := fmt.Sprintf("%s: %s", firstNonEmpty(checkName, eventKey), firstNonEmpty(conc, "completed"))
 	var headSHA *string
 	shaTag := "no-sha"
 	if obj.HeadSHA != "" {
@@ -828,11 +885,12 @@ func normalizeWebhookCheck(
 		if prRef.Number < 1 {
 			continue
 		}
-		link := fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, prRef.Number)
+		prURL := fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, prRef.Number)
+		evURL := firstNonEmpty(checkLink, prURL)
 		stCopy, sumCopy := ciStatus, ciSummary
 		snaps = append(snaps, SnapshotUpsertInput{
 			Host: host, Owner: owner, Repo: repo, Kind: "pr", Number: prRef.Number,
-			URL: link, CIStatus: &stCopy, CISummary: &sumCopy, HeadSHA: headSHA,
+			URL: prURL, CIStatus: &stCopy, CISummary: &sumCopy, HeadSHA: headSHA,
 		})
 		primary := "github.ci_failed"
 		keyTag := "ci_failed"
@@ -840,13 +898,37 @@ func normalizeWebhookCheck(
 			primary = "github.ci_passed"
 			keyTag = "ci_passed"
 		}
+		extra := map[string]string{
+			"ci_status":  ciStatus,
+			"conclusion": conc,
+		}
+		if checkName != "" {
+			extra["check_name"] = checkName
+		}
+		if checkLink != "" {
+			extra["details_url"] = checkLink
+		}
+		if checkOut != "" {
+			extra["check_summary"] = checkOut
+		}
 		title := fmt.Sprintf("PR #%d", prRef.Number)
 		events = append(events,
-			makeEvent(primary, prRef.Number, title, ciSummary, link, nil, headSHA, keyTag+":"+shaTag, nil),
-			makeEvent("github.ci_finished", prRef.Number, title, ciSummary, link, nil, headSHA, "ci_finished:"+ciStatus+":"+shaTag, nil),
+			makeEvent(primary, prRef.Number, title, ciSummary, evURL, nil, headSHA, keyTag+":"+shaTag, cloneStringMap(extra)),
+			makeEvent("github.ci_finished", prRef.Number, title, ciSummary, evURL, nil, headSHA, "ci_finished:"+ciStatus+":"+shaTag, extra),
 		)
 	}
 	return events, snaps
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 func extractWebhookHost(htmlURL string) string {

@@ -1200,6 +1200,9 @@ func formatOnceWaitTriggerSummaryZH(row *model.EventWait, req ports.AutomationEx
 	case "github.ci_failed":
 		return "CI 检查失败"
 	case "github.ci_finished":
+		if extractOnceWaitCIStatus(row, req) == "failed" {
+			return "CI 检查已完成（含失败项）"
+		}
 		return "CI 检查已完成"
 	case "github.pr_merged":
 		return "PR 已合并"
@@ -1234,33 +1237,37 @@ func formatOnceWaitTriggerSummaryZH(row *model.EventWait, req ports.AutomationEx
 }
 
 func extractOnceWaitReviewState(row *model.EventWait, req ports.AutomationExecutionRequest) string {
-	parseState := func(raw []byte) string {
+	return strings.ToUpper(extractOnceWaitExtraField(row, req, "review_state"))
+}
+
+func extractOnceWaitCIStatus(row *model.EventWait, req ports.AutomationExecutionRequest) string {
+	return strings.ToLower(extractOnceWaitExtraField(row, req, "ci_status"))
+}
+
+func extractOnceWaitExtraField(row *model.EventWait, req ports.AutomationExecutionRequest, key string) string {
+	parseField := func(raw []byte) string {
 		if len(raw) == 0 {
 			return ""
 		}
 		var env struct {
-			Extra struct {
-				ReviewState string `json:"review_state"`
-			} `json:"extra"`
+			Extra   map[string]string `json:"extra"`
 			Payload struct {
-				Extra struct {
-					ReviewState string `json:"review_state"`
-				} `json:"extra"`
+				Extra map[string]string `json:"extra"`
 			} `json:"payload"`
 		}
 		if json.Unmarshal(raw, &env) != nil {
 			return ""
 		}
-		if s := strings.ToUpper(strings.TrimSpace(env.Extra.ReviewState)); s != "" {
+		if s := strings.TrimSpace(env.Extra[key]); s != "" {
 			return s
 		}
-		return strings.ToUpper(strings.TrimSpace(env.Payload.Extra.ReviewState))
+		return strings.TrimSpace(env.Payload.Extra[key])
 	}
-	if s := parseState(req.EventPayload); s != "" {
+	if s := parseField(req.EventPayload); s != "" {
 		return s
 	}
 	if row != nil && row.OutcomeJSON != nil {
-		return parseState([]byte(*row.OutcomeJSON))
+		return parseField([]byte(*row.OutcomeJSON))
 	}
 	return ""
 }

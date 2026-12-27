@@ -1444,15 +1444,26 @@ type ghPullRequestPayload struct {
 	} `json:"base"`
 }
 
-// GHCheckRunPayload models one check run entry returned by GitHub's check-runs API.
+// ghCheckRunPayload models one check run entry returned by GitHub's check-runs API.
 type ghCheckRunPayload struct {
+	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	HTMLURL    string `json:"html_url"`
+	DetailsURL string `json:"details_url"`
+	Output     struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+	} `json:"output"`
 }
 
 type ghReviewPayload struct {
-	State string `json:"state"`
-	User  struct {
+	ID          int64  `json:"id"`
+	State       string `json:"state"`
+	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	SubmittedAt string `json:"submitted_at"`
+	User        struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	} `json:"user"`
