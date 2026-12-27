@@ -238,9 +238,20 @@ func checkNoRawHTTPClientRule(rel string, f *ast.File) (Finding, bool) {
 						}
 					}
 				}
+			case *ast.FuncType:
+				for _, list := range []*ast.FieldList{node.Params, node.Results} {
+					if list == nil {
+						continue
+					}
+					for _, field := range list.List {
+						if alias, ok := matchHTTPClientValueOrContainerType(field.Type, aliases); ok {
+							violations = append(violations, "func "+alias+".Client")
+						}
+					}
+				}
 			case *ast.SelectorExpr:
 				if id, ok := unparenExpr(node.X).(*ast.Ident); ok && aliases[id.Name] {
-					if node.Sel.Name == "DefaultClient" || disallowedRawHTTPFuncs[node.Sel.Name] {
+					if node.Sel.Name == "DefaultClient" || node.Sel.Name == "DefaultTransport" || disallowedRawHTTPFuncs[node.Sel.Name] {
 						violations = append(violations, id.Name+"."+node.Sel.Name)
 					}
 				}

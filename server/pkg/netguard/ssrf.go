@@ -355,8 +355,15 @@ func dialVerifiedIPs(
 // NewSafeHTTPTransport builds a fresh *http.Transport with environment proxies
 // disabled (Proxy: nil) and DialContext hardened by policy.
 func NewSafeHTTPTransport(dialTimeout time.Duration, policy DialPolicy) *http.Transport {
+	return newSafeHTTPTransportWithResolver(dialTimeout, net.DefaultResolver, policy)
+}
+
+func newSafeHTTPTransportWithResolver(dialTimeout time.Duration, resolver IPResolver, policy DialPolicy) *http.Transport {
 	if dialTimeout <= 0 {
 		dialTimeout = 10 * time.Second
+	}
+	if resolver == nil {
+		resolver = net.DefaultResolver
 	}
 	dialer := &net.Dialer{
 		Timeout:   dialTimeout,
@@ -364,7 +371,7 @@ func NewSafeHTTPTransport(dialTimeout time.Duration, policy DialPolicy) *http.Tr
 	}
 	return &http.Transport{
 		Proxy:               nil,
-		DialContext:         NewSafeDialContext(dialer, net.DefaultResolver, policy),
+		DialContext:         NewSafeDialContext(dialer, resolver, policy),
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        16,
 		IdleConnTimeout:     90 * time.Second,
@@ -382,7 +389,7 @@ func NewSafeHTTPTransport(dialTimeout time.Duration, policy DialPolicy) *http.Tr
 //     ResolveVerifiedIPs check before delegating RoundTrip.
 func WrapRoundTripperWithPolicy(base http.RoundTripper, resolver IPResolver, policy DialPolicy) http.RoundTripper {
 	if base == nil {
-		return NewSafeHTTPTransport(10*time.Second, policy)
+		return newSafeHTTPTransportWithResolver(10*time.Second, resolver, policy)
 	}
 	if tr, ok := base.(*http.Transport); ok {
 		cloned := tr.Clone()
@@ -485,15 +492,18 @@ type HTTPClientOptions struct {
 	Timeout time.Duration
 	// OverrideBaseTimeout applies Timeout unconditionally even when Base.Timeout > 0.
 	OverrideBaseTimeout bool
-	// ResponseHeaderTimeout sets Transport.ResponseHeaderTimeout when creating
-	// a fresh *http.Transport (useful for SSE streams with Timeout == 0).
+	// ResponseHeaderTimeout sets Transport.ResponseHeaderTimeout on the
+	// underlying *http.Transport for both Base == nil and Base != nil paths
+	// (useful for long-lived SSE streams with Timeout == 0).
 	ResponseHeaderTimeout time.Duration
 	// CheckRedirect overrides HTTP 3xx handling. When nil, all redirects stop
 	// immediately via http.ErrUseLastResponse.
 	CheckRedirect func(req *http.Request, via []*http.Request) error
 	// PreserveCustomRoundTripper keeps non-*http.Transport custom RoundTrippers
-	// on Base unwrapped so offline in-memory test transports do not trigger DNS
-	// lookups, while still hardening nil and *http.Transport transports.
+	// on Base unwrapped so offline in-memory unit-test transport stubs do not
+	// trigger live DNS lookups, while still hardening nil and *http.Transport
+	// transports. Production callers must never inject untrusted custom
+	// RoundTrippers when this option is enabled.
 	PreserveCustomRoundTripper bool
 }
 
@@ -515,7 +525,7 @@ func NewHTTPClient(opts HTTPClientOptions) *http.Client {
 		dialTimeout = opts.Timeout
 	}
 	if opts.Base == nil {
-		tr := NewSafeHTTPTransport(dialTimeout, opts.Policy)
+		tr := newSafeHTTPTransportWithResolver(dialTimeout, resolver, opts.Policy)
 		if opts.ResponseHeaderTimeout > 0 {
 			tr.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
 		}
@@ -538,19 +548,40 @@ func NewHTTPClient(opts HTTPClientOptions) *http.Client {
 	} else {
 		cloned.Transport = WrapRoundTripperWithPolicy(cloned.Transport, resolver, opts.Policy)
 	}
+	if opts.ResponseHeaderTimeout > 0 {
+		if tr, ok := cloned.Transport.(*http.Transport); ok {
+			tr.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
+		}
+	}
 	cloned.CheckRedirect = checkRedirect
 	return &cloned
 }
 
 // NewLoopbackHTTPClient constructs an *http.Client restricted strictly to
 // loopback hosts (localhost, 127.0.0.0/8, ::1) with environment proxies and
-// HTTP redirects disabled.
+// HTTP redirects disabled. When resolving hostnames, every returned IP is
+// verified to be loopback before any dial attempt is issued.
 func NewLoopbackHTTPClient(timeout time.Duration) *http.Client {
 	dialTimeout := 5 * time.Second
 	if timeout > 0 && timeout < dialTimeout {
 		dialTimeout = timeout
 	}
 	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
+	return newLoopbackHTTPClientWith(timeout, net.DefaultResolver, dialer.DialContext)
+}
+
+func newLoopbackHTTPClientWith(
+	timeout time.Duration,
+	resolver IPResolver,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) *http.Client {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	if dialFn == nil {
+		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 10 * time.Second}
+		dialFn = dialer.DialContext
+	}
 	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -570,19 +601,25 @@ func NewLoopbackHTTPClient(timeout time.Duration) *http.Client {
 					if !IsLoopback(ip) {
 						return nil, fmt.Errorf("%w: target IP %s is not loopback", ErrSSRFBlocked, ip)
 					}
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					return dialFn(ctx, network, net.JoinHostPort(ip.String(), port))
 				}
-				ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				ips, err := resolver.LookupNetIP(ctx, "ip", host)
 				if err != nil || len(ips) == 0 {
 					return nil, fmt.Errorf("%w: failed to resolve loopback host %q", ErrSSRFBlocked, host)
 				}
-				var lastErr error
+				// Verify every resolved address before issuing any dial attempt so
+				// dual-record loopback + non-loopback DNS responses fail closed.
+				verified := make([]netip.Addr, 0, len(ips))
 				for _, ip := range ips {
 					u := ip.Unmap()
 					if !IsLoopback(u) {
 						return nil, fmt.Errorf("%w: host %q resolved to non-loopback IP %s", ErrSSRFBlocked, host, u)
 					}
-					conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+					verified = append(verified, u)
+				}
+				var lastErr error
+				for _, u := range verified {
+					conn, dErr := dialFn(ctx, network, net.JoinHostPort(u.String(), port))
 					if dErr == nil {
 						return conn, nil
 					}

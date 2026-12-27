@@ -768,10 +768,9 @@ func NewHTTPArtifactUploader(endpoint, hostID, deviceToken string, client *http.
 	baseURL := strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	targetURL := fmt.Sprintf("%s/v1/hosts/%s/artifacts", baseURL, hostID)
 	httpClient := netguard.NewHTTPClient(netguard.HTTPClientOptions{
-		Base:                       client,
-		Policy:                     netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
-		Timeout:                    120 * time.Second,
-		PreserveCustomRoundTripper: true,
+		Base:    client,
+		Policy:  netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Timeout: 120 * time.Second,
 	})
 	return func(ctx context.Context, data []byte, name, mimeType string) (protocol.ExecArtifactRef, error) {
 		normMime := protocol.NormalizeArtifactMimeType(mimeType)

@@ -339,6 +339,12 @@ type HTTPClient struct {
 	apiBaseFn  func(host string) (string, error)
 }
 
+// newNoRedirectHTTPClient builds an SSRF- and redirect-hardened GitHub API
+// client. Production callers pass base == nil (or *http.Transport), both of
+// which are strictly hardened via netguard.WrapRoundTripperWithPolicy with
+// AllowLoopback disabled. PreserveCustomRoundTripper is retained solely so
+// offline unit-test RoundTripper doubles can intercept synthetic GitHub URLs
+// without live DNS lookups; never pass an untrusted custom RoundTripper here.
 func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
 	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
 		Base:                       base,

@@ -208,10 +208,9 @@ func executePairingExchange(
 		timeout = 15 * time.Second
 	}
 	client := netguard.NewHTTPClient(netguard.HTTPClientOptions{
-		Base:                       opts.HTTPClient,
-		Policy:                     netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
-		Timeout:                    timeout,
-		PreserveCustomRoundTripper: true,
+		Base:    opts.HTTPClient,
+		Policy:  netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Timeout: timeout,
 	})
 	reqURL := strings.TrimRight(parsed.Endpoint, "/") + "/v1/pairing/exchange"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(encoded))
