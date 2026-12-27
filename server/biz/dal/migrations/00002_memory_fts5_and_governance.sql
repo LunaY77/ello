@@ -78,14 +78,12 @@ CREATE TABLE IF NOT EXISTS session_chunks (
     role TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     raw_text TEXT NOT NULL,
-    search_tokens TEXT NOT NULL
+    search_tokens TEXT NOT NULL,
+    UNIQUE (session_id, node_seq)
 );
 
 CREATE INDEX IF NOT EXISTS idx_session_chunks_bot_automation
     ON session_chunks (bot_id, is_automation);
-
-CREATE INDEX IF NOT EXISTS idx_session_chunks_session_seq
-    ON session_chunks (session_id, node_seq);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS session_chunks_fts USING fts5(
     search_tokens,

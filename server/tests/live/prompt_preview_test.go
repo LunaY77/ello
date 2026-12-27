@@ -14,7 +14,7 @@ import (
 // TestL1PromptPreviewGlobalRulesAndMemoryIndex boots a real compiled
 // ello-server binary under an isolated ELLO_HOME and verifies:
 //   - GET/PUT /v1/settings/global-rules (empty -> create -> 409 -> update)
-//   - GET/PUT /v1/bots/:bot_id/memory-index (409 conflict + dual-file sync)
+//   - GET /v1/bots/:bot_id/memory-index (read-only derived index, direct PUT rejected)
 //   - GET /v1/bots/:bot_id/prompt-preview & GET /v1/sessions/:sid/prompt-preview
 //     (layers, authoritative ETags, non-zero tokens, zero secret leakage, First Run)
 func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
@@ -70,7 +70,7 @@ func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
 		t.Fatalf("PUT global-rules stale etag = %d, want 409 (%s)", resp.StatusCode, string(body))
 	}
 
-	// 4. Create Bot and update MEMORY.md via /v1/bots/:id/memory-index.
+	// 4. Create Bot and verify read-only /v1/bots/:id/memory-index derived from topic writes.
 	resp, body = doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 		"name":               "LivePromptBot",
 		"role":               "Live Test Engineer",

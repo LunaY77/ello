@@ -517,9 +517,9 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 			HarnessRef:           &expired,
 			SystemPrompt:         "STALE-AGY-FROZEN-PROMPT",
 			ContextDeltaMarkdown: "[Ello soul update]\n<<<\nPre-rebuild delta\n>>>",
-			RefreshSystemPrompt: func(context.Context) (string, error) {
+			RefreshSystemPrompt: func(context.Context) (string, string, error) {
 				refreshCalls++
-				return "FRESH-AGY-REBUILT-PROMPT", nil
+				return "FRESH-AGY-REBUILT-PROMPT", "[Ello recent active chats (last 48h)]\n<<<\n- AGY Peer Chat (3m ago): Checked ACP.\n>>>", nil
 			},
 			Inputs:   []scheduler.RunInputItem{{Text: "Resume after expiry"}},
 			Boundary: core.ExecutionBoundary{CWD: tmp},
@@ -554,8 +554,11 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 			parsedNew.Meta.Antigravity.SystemPrompt.Append != "FRESH-AGY-REBUILT-PROMPT" {
 			t.Fatalf("expected refreshed SystemPrompt in session/new _meta: %s", string(newParams))
 		}
-		if promptText != "Resume after expiry" {
+		if strings.Contains(promptText, "Pre-rebuild delta") {
 			t.Fatalf("expected redundant pre-rebuild ContextDeltaMarkdown cleared, got %q", promptText)
+		}
+		if !strings.Contains(promptText, "AGY Peer Chat (3m ago): Checked ACP.") || !strings.Contains(promptText, "Resume after expiry") {
+			t.Fatalf("expected recreated session prompt to preserve 48h active peer chat digest and user turn, got %q", promptText)
 		}
 	})
 }

@@ -360,7 +360,15 @@ export function BotConfigMemorySection({
     ? pick(activeTopic.content)
     : '';
   const activeTopicKey = activeTopic?.slug ?? null;
-  const topicDirty = topicDraft !== topicBaseline;
+  const isArchivedTopic =
+    activeTopic?.status === 'archived' || activeTopic?.status === 'superseded';
+  const topicDirty = !isArchivedTopic && topicDraft !== topicBaseline;
+
+  useEffect(() => {
+    if (isArchivedTopic && topicMode !== 'preview') {
+      setTopicMode('preview');
+    }
+  }, [isArchivedTopic, topicMode]);
 
   const activeProjectResolvedContent = activeProjectDoc
     ? pick(activeProjectDoc.content)
@@ -535,7 +543,7 @@ export function BotConfigMemorySection({
     : null;
 
   const commitTopicSave = () => {
-    if (!activeTopic) return;
+    if (!activeTopic || isArchivedTopic) return;
     const draftToSave = topicDraft;
     const saveKey = `${activeTopic.slug}\0${draftToSave}`;
     if (topicSavingRef.current && inFlightTopicKeyRef.current === saveKey) {
@@ -580,7 +588,14 @@ export function BotConfigMemorySection({
   };
 
   const handleToggleLock = () => {
-    if (!activeTopic || !onToggleTopicLock || lockTogglingRef.current) return;
+    if (
+      !activeTopic ||
+      isArchivedTopic ||
+      !onToggleTopicLock ||
+      lockTogglingRef.current
+    ) {
+      return;
+    }
     const pending = onToggleTopicLock(activeTopic.slug, !activeTopic.locked);
     if (pending && typeof pending.then === 'function') {
       lockTogglingRef.current = true;
@@ -609,6 +624,22 @@ export function BotConfigMemorySection({
     ) {
       event.preventDefault();
       commitTopicSave();
+    }
+  };
+
+  const handleProjectEditorKeyDown = (
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (isImeComposingKeyEvent(event)) return;
+    if (
+      !event.repeat &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === 's'
+    ) {
+      event.preventDefault();
+      commitProjectSave();
     }
   };
 
@@ -1125,30 +1156,32 @@ export function BotConfigMemorySection({
                     </span>
                   );
                 })()}
-                <button
-                  type="button"
-                  data-testid="topic-lock-toggle-btn"
-                  disabled={isTogglingLock}
-                  aria-busy={isTogglingLock || undefined}
-                  onClick={handleToggleLock}
-                  className={cn(
-                    'ello-press inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground',
-                    isTogglingLock
-                      ? 'cursor-not-allowed opacity-60'
-                      : 'cursor-pointer',
-                  )}
-                >
-                  {activeTopic.locked ? (
-                    <Lock aria-hidden="true" className="size-[11px]" />
-                  ) : (
-                    <Unlock aria-hidden="true" className="size-[11px]" />
-                  )}
-                  <span>
-                    {activeTopic.locked
-                      ? pick({ zh: '手动保护', en: 'Locked' })
-                      : pick({ zh: '自动维护', en: 'Auto-managed' })}
-                  </span>
-                </button>
+                {!isArchivedTopic ? (
+                  <button
+                    type="button"
+                    data-testid="topic-lock-toggle-btn"
+                    disabled={isTogglingLock}
+                    aria-busy={isTogglingLock || undefined}
+                    onClick={handleToggleLock}
+                    className={cn(
+                      'ello-press inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground',
+                      isTogglingLock
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer',
+                    )}
+                  >
+                    {activeTopic.locked ? (
+                      <Lock aria-hidden="true" className="size-[11px]" />
+                    ) : (
+                      <Unlock aria-hidden="true" className="size-[11px]" />
+                    )}
+                    <span>
+                      {activeTopic.locked
+                        ? pick({ zh: '手动保护', en: 'Locked' })
+                        : pick({ zh: '自动维护', en: 'Auto-managed' })}
+                    </span>
+                  </button>
+                ) : null}
                 {activeTopic.status === 'archived' ||
                 activeTopic.status === 'superseded' ? (
                   onRestoreTopicNote ? (
@@ -1201,84 +1234,88 @@ export function BotConfigMemorySection({
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                <div
-                  role="radiogroup"
-                  aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
-                  className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={topicMode === 'preview'}
-                    data-testid="topic-mode-preview"
-                    onClick={() => {
-                      setTopicMode('preview');
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      topicMode === 'preview'
-                        ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                        : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
+              {!isArchivedTopic ? (
+                <div className="flex shrink-0 items-center gap-2">
+                  <div
+                    role="radiogroup"
+                    aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
+                    className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
                   >
-                    {pick({ zh: '预览', en: 'Preview' })}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={topicMode === 'edit'}
-                    data-testid="topic-mode-edit"
-                    onClick={() => {
-                      setTopicMode('edit');
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      topicMode === 'edit'
-                        ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                        : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
-                  >
-                    {pick({ zh: '编辑', en: 'Edit' })}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={topicMode === 'preview'}
+                      data-testid="topic-mode-preview"
+                      onClick={() => {
+                        setTopicMode('preview');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        topicMode === 'preview'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '预览', en: 'Preview' })}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={topicMode === 'edit'}
+                      data-testid="topic-mode-edit"
+                      onClick={() => {
+                        setTopicMode('edit');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        topicMode === 'edit'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '编辑', en: 'Edit' })}
+                    </button>
+                  </div>
 
-                {topicMode === 'edit' || topicDirty ? (
-                  <button
-                    type="button"
-                    data-testid="topic-save-btn"
-                    disabled={
-                      isSavingTopic && inFlightTopicKey === currentTopicSaveKey
-                    }
-                    aria-busy={isSavingTopic || undefined}
-                    onClick={commitTopicSave}
-                    className={cn(
-                      'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      isSavingTopic && inFlightTopicKey === currentTopicSaveKey
-                        ? 'cursor-not-allowed opacity-60'
-                        : 'cursor-pointer',
-                      topicDirty
-                        ? 'bg-primary text-primary-foreground'
-                        : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
-                  >
-                    {topicDirty ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid="topic-dirty-dot"
-                        className="inline-block size-1.5 shrink-0 rounded-full bg-warning-dot"
-                      />
-                    ) : null}
-                    <span>{pick({ zh: '保存', en: 'Save' })}</span>
-                    <span aria-hidden="true" className="font-mono text-2xs">
-                      ⌘S
-                    </span>
-                  </button>
-                ) : null}
-              </div>
+                  {topicMode === 'edit' || topicDirty ? (
+                    <button
+                      type="button"
+                      data-testid="topic-save-btn"
+                      disabled={
+                        isSavingTopic &&
+                        inFlightTopicKey === currentTopicSaveKey
+                      }
+                      aria-busy={isSavingTopic || undefined}
+                      onClick={commitTopicSave}
+                      className={cn(
+                        'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        isSavingTopic &&
+                          inFlightTopicKey === currentTopicSaveKey
+                          ? 'cursor-not-allowed opacity-60'
+                          : 'cursor-pointer',
+                        topicDirty
+                          ? 'bg-primary text-primary-foreground'
+                          : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {topicDirty ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid="topic-dirty-dot"
+                          className="inline-block size-1.5 shrink-0 rounded-full bg-warning-dot"
+                        />
+                      ) : null}
+                      <span>{pick({ zh: '保存', en: 'Save' })}</span>
+                      <span aria-hidden="true" className="font-mono text-2xs">
+                        ⌘S
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
-            {topicMode === 'preview' ? (
+            {isArchivedTopic || topicMode === 'preview' ? (
               <div
                 tabIndex={0}
                 aria-label={pick({
@@ -1436,6 +1473,9 @@ export function BotConfigMemorySection({
                       )}
                     >
                       <span>{pick({ zh: '保存', en: 'Save' })}</span>
+                      <span aria-hidden="true" className="font-mono text-2xs">
+                        ⌘S
+                      </span>
                     </button>
                   ) : null}
                 </div>
@@ -1452,6 +1492,7 @@ export function BotConfigMemorySection({
                 })}
                 value={projectDraft}
                 spellCheck={false}
+                onKeyDown={handleProjectEditorKeyDown}
                 onChange={(event) => {
                   setProjectDraft(event.target.value);
                 }}

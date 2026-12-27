@@ -326,7 +326,7 @@ type RunExecRequest struct {
 	Inputs                  []RunInputItem
 	HandoffMarkdown         string
 	ContextDeltaMarkdown    string
-	RefreshSystemPrompt     func(ctx context.Context) (string, error)
+	RefreshSystemPrompt     func(ctx context.Context) (systemPrompt string, contextDelta string, err error)
 	EventBus                *sse.EventBus
 }
 

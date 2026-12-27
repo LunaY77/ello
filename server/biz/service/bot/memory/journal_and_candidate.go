@@ -429,6 +429,7 @@ func (s *Service) ApplyMemoryCandidateAcceptLocked(
 		}
 	}
 
+	s.notifyMemoryMutation(WriteCaller{}, scope, scopeID)
 	ev := dal.OutboxEvent{
 		Entity:   "memory",
 		Action:   dal.ChangeActionUpdated,

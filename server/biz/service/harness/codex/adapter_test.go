@@ -517,7 +517,8 @@ func TestCodexContextDeltaOnResumeAndPromptRefreshOnThreadRecreation(t *testing.
 	}
 
 	// 2. Expired thread fallback to thread/start: invokes RefreshSystemPrompt so the
-	// recreated thread starts with the refreshed SystemPrompt instead of stale frozen prompt.
+	// recreated thread starts with the refreshed SystemPrompt and carries any
+	// refreshed 48h active peer chat digest while clearing stale pre-rebuild deltas.
 	expiredRef := "thr_expired"
 	refreshedCalls := 0
 	h2, err := adapter.Start(ctx, core.RunRequest{
@@ -526,9 +527,9 @@ func TestCodexContextDeltaOnResumeAndPromptRefreshOnThreadRecreation(t *testing.
 		HarnessRef:           &expiredRef,
 		SystemPrompt:         "STALE_FROZEN_CODEX_PROMPT",
 		ContextDeltaMarkdown: "[Ello soul update]\n<<<\nRedundant delta before rebuild\n>>>",
-		RefreshSystemPrompt: func(context.Context) (string, error) {
+		RefreshSystemPrompt: func(context.Context) (string, string, error) {
 			refreshedCalls++
-			return "FRESH_REBUILT_CODEX_SYSTEM_PROMPT", nil
+			return "FRESH_REBUILT_CODEX_SYSTEM_PROMPT", "[Ello recent active chats (last 48h)]\n<<<\n- Peer Thread (5m ago): Verified WAL.\n>>>", nil
 		},
 		Inputs:   []scheduler.RunInputItem{{Text: "After thread expiry"}},
 		Boundary: core.ExecutionBoundary{CWD: tmp},
@@ -560,5 +561,8 @@ func TestCodexContextDeltaOnResumeAndPromptRefreshOnThreadRecreation(t *testing.
 	}
 	if strings.Contains(string(raw), "Redundant delta before rebuild") {
 		t.Fatalf("expected redundant pre-rebuild ContextDeltaMarkdown to be cleared after RefreshSystemPrompt:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "Peer Thread (5m ago): Verified WAL.") {
+		t.Fatalf("expected recreated turn/start to preserve 48h active peer chat digest:\n%s", string(raw))
 	}
 }

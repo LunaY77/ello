@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gorm.io/gorm/clause"
+
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -451,13 +453,17 @@ func (s *Service) RebuildBotMemoryIndex(ctx context.Context, botID string) (*Reb
 }
 
 func (s *Service) rebuildBotScopeLocked(ctx context.Context, botID, rootRel string) (*RebuildResult, error) {
-	activeTopics, _, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
+	activeTopics, activeProblems, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
 	if err != nil {
 		return nil, err
 	}
-	archivedTopics, _, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory/archive", true)
+	archivedTopics, archivedProblems, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory/archive", true)
 	if err != nil {
 		return nil, err
+	}
+	for _, p := range append(activeProblems, archivedProblems...) {
+		s.logger.WarnContext(ctx, "memory rebuild: skipped corrupted bot topic file",
+			"bot_id", botID, "file", p.File, "reason", p.Message)
 	}
 	journals, err := s.readJournalFilesLocked(rootRel + "/memory/journal")
 	if err != nil {
@@ -534,7 +540,7 @@ func (s *Service) rebuildBotScopeLocked(ctx context.Context, botID, rootRel stri
 		return nil, err
 	}
 
-	sessionsIndexed, sessionChunks, err := s.syncBotSessionChunksFull(ctx, botID)
+	sessionsIndexed, sessionChunks, err := s.syncBotSessionChunksLocked(ctx, botID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -568,13 +574,17 @@ func (s *Service) RebuildProjectMemoryIndex(ctx context.Context, projectID strin
 }
 
 func (s *Service) rebuildProjectScopeLocked(ctx context.Context, projectID, memRel string) (*RebuildResult, error) {
-	activeTopics, _, err := listTopicsInSandboxDir(s.sandbox, memRel, true)
+	activeTopics, activeProblems, err := listTopicsInSandboxDir(s.sandbox, memRel, true)
 	if err != nil {
 		return nil, err
 	}
-	archivedTopics, _, err := listTopicsInSandboxDir(s.sandbox, memRel+"/archive", true)
+	archivedTopics, archivedProblems, err := listTopicsInSandboxDir(s.sandbox, memRel+"/archive", true)
 	if err != nil {
 		return nil, err
+	}
+	for _, p := range append(activeProblems, archivedProblems...) {
+		s.logger.WarnContext(ctx, "memory rebuild: skipped corrupted project topic file",
+			"project_id", projectID, "file", p.File, "reason", p.Message)
 	}
 	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
 		return nil, err
@@ -672,7 +682,8 @@ func (s *Service) readJournalFilesLocked(relJournalDir string) ([]rawJournalFile
 }
 
 // ensureScopeIndexed guarantees that out-of-band or fixture Markdown files on
-// disk are indexed into FTS5 before executing a search query.
+// disk are indexed into FTS5 before executing a search query, while skipping
+// lock acquisition and write amplification when the scope has no indexable files.
 func (s *Service) ensureScopeIndexed(ctx context.Context, scopeKind, scopeID string) error {
 	cnt, err := s.db.ReaderQuery.MemoryIndexMeta.WithContext(ctx).
 		Where(
@@ -681,6 +692,10 @@ func (s *Service) ensureScopeIndexed(ctx context.Context, scopeKind, scopeID str
 		).
 		Count()
 	if err != nil || cnt > 0 {
+		return err
+	}
+	hasFiles, err := s.hasIndexableFilesOnDisk(scopeKind, scopeID)
+	if err != nil || !hasFiles {
 		return err
 	}
 	if scopeKind == "project" {
@@ -703,19 +718,69 @@ func (s *Service) ensureScopeIndexed(ctx context.Context, scopeKind, scopeID str
 	return err
 }
 
+func (s *Service) hasIndexableFilesOnDisk(scopeKind, scopeID string) (bool, error) {
+	if scopeKind == "project" {
+		memRel, err := projectMemRel(scopeID)
+		if err != nil {
+			return false, err
+		}
+		if ok, err := s.dirHasMarkdownFiles(memRel, MemoryIndexFilename, ArchiveLogFilename); err != nil || ok {
+			return ok, err
+		}
+		return s.dirHasMarkdownFiles(memRel + "/archive")
+	}
+	rootRel, err := botRootRel(scopeID)
+	if err != nil {
+		return false, err
+	}
+	if ok, err := s.dirHasMarkdownFiles(rootRel+"/memory", MemoryIndexFilename, ArchiveLogFilename); err != nil || ok {
+		return ok, err
+	}
+	if ok, err := s.dirHasMarkdownFiles(rootRel + "/memory/archive"); err != nil || ok {
+		return ok, err
+	}
+	return s.dirHasMarkdownFiles(rootRel + "/memory/journal")
+}
+
+func (s *Service) dirHasMarkdownFiles(relDir string, ignoreNames ...string) (bool, error) {
+	entries, err := s.sandbox.ListDirEntries(relDir)
+	if err != nil || len(entries) == 0 {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		ignored := false
+		for _, ig := range ignoreNames {
+			if strings.EqualFold(name, ig) {
+				ignored = true
+				break
+			}
+		}
+		if !ignored {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // SyncBotSessionChunks incrementally synchronizes active-branch transcript
-// turns from bots' .v4.jsonl journals into session_chunks / session_chunks_fts,
-// isolating rows strictly by bot_id.
+// turns from a Bot's .v4.jsonl journals into session_chunks / session_chunks_fts,
+// serializing on the per-Bot mutex and isolating rows strictly by bot_id.
 func (s *Service) SyncBotSessionChunks(ctx context.Context, botID string) error {
-	_, _, err := s.syncBotSessionChunksIncremental(ctx, botID, false)
+	unlock := s.locks.Lock("bot:" + botID)
+	defer unlock()
+	_, _, err := s.syncBotSessionChunksLocked(ctx, botID, false)
 	return err
 }
 
-func (s *Service) syncBotSessionChunksFull(ctx context.Context, botID string) (sessionsIndexed, chunksAdded int, err error) {
-	return s.syncBotSessionChunksIncremental(ctx, botID, true)
-}
-
-func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID string, full bool) (sessionsIndexed, chunksAdded int, err error) {
+// syncBotSessionChunksLocked requires the caller to hold s.locks.Lock("bot:" + botID).
+func (s *Service) syncBotSessionChunksLocked(ctx context.Context, botID string, full bool) (sessionsIndexed, chunksAdded int, err error) {
 	sq := s.db.ReaderQuery.Session
 	sessions, err := sq.WithContext(ctx).
 		Where(sq.BotID.Eq(botID), sq.Ephemeral.Eq(0)).
@@ -753,13 +818,25 @@ func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID str
 		}
 
 		agg, hasExisting := existingMax[sess.ID]
-		if !full && hasExisting && sess.LatestSeq > 0 && agg.MaxSeq >= sess.LatestSeq {
+		// Only short-circuit when indexed max_seq matches LatestSeq exactly;
+		// agg.MaxSeq > sess.LatestSeq indicates a rewind requiring reset.
+		if !full && hasExisting && sess.LatestSeq > 0 && agg.MaxSeq == sess.LatestSeq {
 			sessionsIndexed++
 			continue
 		}
 
 		turns := s.extractSessionTurnsForIndex(ctx, sess, raw, fileUpdatedAt)
 		if len(turns) == 0 {
+			if !full && hasExisting {
+				if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+					_, dErr := tx.SessionChunk.WithContext(ctx).
+						Where(tx.SessionChunk.SessionID.Eq(sess.ID), tx.SessionChunk.BotID.Eq(botID)).
+						Delete()
+					return nil, dErr
+				}); err != nil {
+					return sessionsIndexed, chunksAdded, err
+				}
+			}
 			continue
 		}
 		sessionsIndexed++
@@ -769,16 +846,18 @@ func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID str
 			isAuto = 1
 		}
 
-		var toInsert []*model.SessionChunk
 		needResetSession := full
 		if !full && hasExisting {
-			// Check if session rewound below previously indexed max_seq.
+			// Trigger full session chunk reset if the active branch rewound below
+			// previously indexed max_seq.
 			maxTurnSeq := turns[len(turns)-1].seq
-			if maxTurnSeq < agg.MaxSeq {
+			if maxTurnSeq < agg.MaxSeq || (sess.LatestSeq > 0 && agg.MaxSeq > sess.LatestSeq) {
 				needResetSession = true
 			}
 		}
 
+		var toInsert []*model.SessionChunk
+		seenSeq := make(map[int64]int, len(turns))
 		for _, turn := range turns {
 			if !full && !needResetSession && hasExisting && turn.seq <= agg.MaxSeq {
 				continue
@@ -792,7 +871,7 @@ func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID str
 			if tokens == "" {
 				continue
 			}
-			toInsert = append(toInsert, &model.SessionChunk{
+			chunk := &model.SessionChunk{
 				SessionID:    sess.ID,
 				BotID:        botID,
 				SessionKind:  sess.SessionKind,
@@ -802,7 +881,13 @@ func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID str
 				UpdatedAt:    turn.updatedAt,
 				RawText:      text,
 				SearchTokens: tokens,
-			})
+			}
+			if idx, dup := seenSeq[turn.seq]; dup {
+				toInsert[idx] = chunk
+			} else {
+				seenSeq[turn.seq] = len(toInsert)
+				toInsert = append(toInsert, chunk)
+			}
 		}
 
 		if len(toInsert) == 0 && !needResetSession {
@@ -817,7 +902,14 @@ func (s *Service) syncBotSessionChunksIncremental(ctx context.Context, botID str
 				}
 			}
 			if len(toInsert) > 0 {
-				if cErr := tx.SessionChunk.WithContext(ctx).Create(toInsert...); cErr != nil {
+				if cErr := tx.SessionChunk.WithContext(ctx).
+					Clauses(clause.OnConflict{
+						Columns: []clause.Column{{Name: "session_id"}, {Name: "node_seq"}},
+						DoUpdates: clause.AssignmentColumns([]string{
+							"bot_id", "session_kind", "is_automation", "role", "updated_at", "raw_text", "search_tokens",
+						}),
+					}).
+					Create(toInsert...); cErr != nil {
 					return nil, cErr
 				}
 			}
@@ -1078,7 +1170,10 @@ func (s *Service) SearchMemory(ctx context.Context, in SearchMemoryInput) (*Inte
 
 	items := make([]InternalSearchItem, 0, min(len(candidates), limit))
 	hits := make([]InternalSearchHit, 0, min(len(candidates), limit))
-	totalRunesUsed := 0
+	// Account for the serialized JSON envelope plus both items[] and hits[]
+	// payloads so the full JSON response never exceeds MaxSearchTotalResponseChars.
+	const searchEnvelopeOverheadRunes = 64
+	totalRunesUsed := searchEnvelopeOverheadRunes + len(scope)
 
 	for _, cand := range candidates {
 		if len(items) >= limit || totalRunesUsed >= MaxSearchTotalResponseChars {
@@ -1089,46 +1184,68 @@ func (s *Service) SearchMemory(ctx context.Context, in SearchMemoryInput) (*Inte
 		l1 := truncateRunesClean(cand.l1Outline, MaxSearchSnippetChars)
 		desc := truncateRunesClean(cand.description, MaxSearchSnippetChars)
 
+		buildPair := func(sn, l0Val, l1Val string) (InternalSearchItem, InternalSearchHit) {
+			return InternalSearchItem{
+				Topic:       cand.topic,
+				Description: desc,
+				Type:        cand.memType,
+				Revision:    cand.revision,
+				URI:         cand.uri,
+				Scope:       cand.scope,
+				Status:      cand.status,
+				Source:      cand.source,
+				L0Summary:   l0Val,
+				L1Outline:   l1Val,
+				Kind:        cand.kind,
+			}, InternalSearchHit{
+				Path:      cand.uri,
+				Snippet:   sn,
+				Score:     math.Round(cand.score*10000) / 10000,
+				Status:    cand.status,
+				Source:    cand.source,
+				L0Summary: l0Val,
+				L1Outline: l1Val,
+				Kind:      cand.kind,
+			}
+		}
+
 		remaining := MaxSearchTotalResponseChars - totalRunesUsed
-		entryRunes := utf8.RuneCountInString(snippet) + utf8.RuneCountInString(l0) + utf8.RuneCountInString(l1) + utf8.RuneCountInString(desc)
+		item, hit := buildPair(snippet, l0, l1)
+		entryRunes := measureSearchEntryJSONRunes(item, hit)
 		if entryRunes > remaining {
-			// Fit within remaining 8,000-rune total response budget by trimming L1, then snippet.
+			// First drop L1 outline from both items and hits to keep high-signal snippets.
 			l1 = ""
-			entryRunes = utf8.RuneCountInString(snippet) + utf8.RuneCountInString(l0) + utf8.RuneCountInString(desc)
-			if entryRunes > remaining {
-				allowSnippet := remaining - utf8.RuneCountInString(l0) - utf8.RuneCountInString(desc)
+			item, hit = buildPair(snippet, l0, l1)
+			entryRunes = measureSearchEntryJSONRunes(item, hit)
+		}
+		if entryRunes > remaining {
+			// Trim snippet to fit inside the remaining serialized JSON budget.
+			emptyItem, emptyHit := buildPair("", l0, "")
+			baseRunes := measureSearchEntryJSONRunes(emptyItem, emptyHit)
+			allowSnippet := remaining - baseRunes
+			if allowSnippet <= 16 {
+				break
+			}
+			snippet = truncateRunesClean(snippet, allowSnippet)
+			item, hit = buildPair(snippet, l0, "")
+			entryRunes = measureSearchEntryJSONRunes(item, hit)
+			for entryRunes > remaining && allowSnippet > 16 {
+				excess := entryRunes - remaining
+				allowSnippet -= max(excess, 8)
 				if allowSnippet <= 16 {
 					break
 				}
 				snippet = truncateRunesClean(snippet, allowSnippet)
-				entryRunes = utf8.RuneCountInString(snippet) + utf8.RuneCountInString(l0) + utf8.RuneCountInString(desc)
+				item, hit = buildPair(snippet, l0, "")
+				entryRunes = measureSearchEntryJSONRunes(item, hit)
+			}
+			if entryRunes > remaining {
+				break
 			}
 		}
 		totalRunesUsed += entryRunes
-
-		items = append(items, InternalSearchItem{
-			Topic:       cand.topic,
-			Description: desc,
-			Type:        cand.memType,
-			Revision:    cand.revision,
-			URI:         cand.uri,
-			Scope:       cand.scope,
-			Status:      cand.status,
-			Source:      cand.source,
-			L0Summary:   l0,
-			L1Outline:   l1,
-			Kind:        cand.kind,
-		})
-		hits = append(hits, InternalSearchHit{
-			Path:      cand.uri,
-			Snippet:   snippet,
-			Score:     math.Round(cand.score*10000) / 10000,
-			Status:    cand.status,
-			Source:    cand.source,
-			L0Summary: l0,
-			L1Outline: l1,
-			Kind:      cand.kind,
-		})
+		items = append(items, item)
+		hits = append(hits, hit)
 	}
 
 	return &InternalSearchResult{
@@ -1137,6 +1254,19 @@ func (s *Service) SearchMemory(ctx context.Context, in SearchMemoryInput) (*Inte
 		Items: items,
 		Hits:  hits,
 	}, nil
+}
+
+func measureSearchEntryJSONRunes(item InternalSearchItem, hit InternalSearchHit) int {
+	itemBytes, err1 := json.Marshal(item)
+	hitBytes, err2 := json.Marshal(hit)
+	if err1 != nil || err2 != nil {
+		return utf8.RuneCountInString(hit.Snippet) +
+			2*utf8.RuneCountInString(item.L0Summary) +
+			2*utf8.RuneCountInString(item.L1Outline) +
+			utf8.RuneCountInString(item.Description) + 256
+	}
+	// +2 accounts for array comma separators in items[] and hits[].
+	return utf8.RuneCount(itemBytes) + utf8.RuneCount(hitBytes) + 2
 }
 
 func (s *Service) queryMemoryChunkFTS(
@@ -1288,7 +1418,7 @@ FROM session_chunks_fts
 JOIN session_chunks sc ON sc.id = session_chunks_fts.rowid
 WHERE session_chunks_fts MATCH ?
   AND sc.bot_id = ?
-ORDER BY bm25_score DESC, sc.id ASC
+ORDER BY ((1.0 + MAX(0.0, -bm25(session_chunks_fts, 1.0))) * CASE WHEN sc.is_automation = 1 THEN 0.35 ELSE 1.0 END) DESC, sc.id ASC
 LIMIT ?`
 
 	var rows []sessFTSRow

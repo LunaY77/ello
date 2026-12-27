@@ -1538,6 +1538,13 @@ export function useLiveBotConfig(
             queryKey: ['project', projectId, 'memory'],
           });
         } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            await queryClient
+              .invalidateQueries({
+                queryKey: ['project', projectId, 'memory', 'topic', topicName],
+              })
+              .catch(() => undefined);
+          }
           if (mountedRef.current) {
             toast.error(describeError(err).text);
           }
@@ -1574,6 +1581,13 @@ export function useLiveBotConfig(
             queryKey: ['project', projectId, 'memory'],
           });
         } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            await queryClient
+              .invalidateQueries({
+                queryKey: ['project', projectId, 'memory', 'topic', topicName],
+              })
+              .catch(() => undefined);
+          }
           if (mountedRef.current) {
             toast.error(describeError(err).text);
           }

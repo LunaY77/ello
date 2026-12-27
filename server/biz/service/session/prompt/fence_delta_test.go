@@ -403,4 +403,242 @@ func TestContextSnapshotDeltaBuilderAndZeroEchoRefresh(t *testing.T) {
 	if utf8.RuneCountInString(hugeDelta) > MaxContextDeltaChars {
 		t.Fatalf("hugeDelta exceeded 4000-char hard cap: %d runes", utf8.RuneCountInString(hugeDelta))
 	}
+	assertBalancedFences(t, hugeDelta)
+
+	// NB3: Extreme multi-project overflow (20 changed bound projects + massive RULES/SOUL + active chats)
+	// must stay <= 4,000 runes AND keep every single fence delimiter cleanly closed.
+	prevMany := ContextSnapshot{
+		RulesETag:          "rules_old",
+		SoulETag:           "soul_old",
+		BotMemoryETag:      "bot_old",
+		ProjectMemoryETags: make(map[string]string),
+		ProjectMemoryLines: make(map[string][]string),
+		TopicFingerprints:  make(map[string]string),
+	}
+	currMany := ContextSnapshot{
+		RulesETag:          "rules_new",
+		RulesContent:       strings.Repeat("Massive global rule with >>> escape attempt. ", 120),
+		SoulETag:           "soul_new",
+		SoulContent:        strings.Repeat("Massive soul update paragraph content. ", 120),
+		BotMemoryETag:      "bot_new",
+		BotMemoryLines:     massiveMem,
+		ProjectMemoryETags: make(map[string]string),
+		ProjectMemoryLines: make(map[string][]string),
+		TopicFingerprints:  make(map[string]string),
+	}
+	for i := 1; i <= 20; i++ {
+		pid := fmt.Sprintf("proj_%02d", i)
+		prevMany.ProjectMemoryETags[pid] = "old"
+		currMany.ProjectMemoryETags[pid] = "new"
+		currMany.ProjectMemoryLines[pid] = []string{
+			fmt.Sprintf("- Shared invariant %02d %s", i, strings.Repeat("details ", 30)),
+		}
+		currMany.TopicFingerprints[fmt.Sprintf("project:%s/topic-%02d.md", pid, i)] = "100:200:abc"
+	}
+	extremeDelta, extremeChanged := BuildContextDelta(prevMany, currMany, []ActiveChatDigest{{
+		SessionID: "sess_peer_extreme",
+		Title:     "Peer Extreme",
+		Preview:   strings.Repeat("active peer summary ", 10),
+		UpdatedAt: time.Now().UTC(),
+	}})
+	if !extremeChanged {
+		t.Fatal("expected extremeChanged=true")
+	}
+	if utf8.RuneCountInString(extremeDelta) > MaxContextDeltaChars {
+		t.Fatalf("extremeDelta exceeded 4000-char cap: %d runes", utf8.RuneCountInString(extremeDelta))
+	}
+	assertBalancedFences(t, extremeDelta)
+
+	// NB1: RefreshMemoryBaselineScoped refreshes ONLY requested Bot/Project scopes.
+	scopedUpdated, scopedChanged := RefreshMemoryBaselineScoped(prevMany, currMany, false, map[string]struct{}{"proj_01": {}})
+	if !scopedChanged {
+		t.Fatal("expected scopedChanged=true")
+	}
+	if scopedUpdated.BotMemoryETag != "bot_old" {
+		t.Fatalf("BotMemoryETag must stay untouched when refreshBot=false, got %q", scopedUpdated.BotMemoryETag)
+	}
+	if scopedUpdated.ProjectMemoryETags["proj_01"] != "new" || scopedUpdated.ProjectMemoryETags["proj_02"] != "old" {
+		t.Fatalf("expected only proj_01 refreshed, got proj_01=%q proj_02=%q",
+			scopedUpdated.ProjectMemoryETags["proj_01"], scopedUpdated.ProjectMemoryETags["proj_02"])
+	}
+}
+
+func assertBalancedFences(t *testing.T, text string) {
+	t.Helper()
+	openLen := 0
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if openLen == 0 {
+			if len(trimmed) >= 3 && strings.Trim(trimmed, "<") == "" {
+				openLen = len(trimmed)
+			}
+		} else {
+			if len(trimmed) == openLen && strings.Trim(trimmed, ">") == "" {
+				openLen = 0
+			}
+		}
+	}
+	if openLen != 0 {
+		t.Fatalf("delta contains an unclosed fence delimiter of length %d:\n%s", openLen, text)
+	}
+}
+
+func TestFileClearedDeleted100TopicCapMultiProjectFairnessAndCRLFWithBOM(t *testing.T) {
+	home := setupTestElloHome(
+		t,
+		"bot_01CORNER",
+		"- Host rule alpha.\n",
+		"# Corner Bot\n\nPersona line.\n",
+		"- Bot fact alpha.\n",
+	)
+	projA := "proj_01ALPHA"
+	projB := "proj_01BETA"
+	for _, pid := range []string{projA, projB} {
+		dir := filepath.Join(home, "projects", pid, "memory")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	projAMem := filepath.Join(home, "projects", projA, "memory", "MEMORY.md")
+	projBMem := filepath.Join(home, "projects", projB, "memory", "MEMORY.md")
+	if err := os.WriteFile(projAMem, []byte("- Alpha shared rule.\n"), 0o600); err != nil {
+		t.Fatalf("write projA: %v", err)
+	}
+	if err := os.WriteFile(projBMem, []byte("- Beta shared rule.\n"), 0o600); err != nil {
+		t.Fatalf("write projB: %v", err)
+	}
+
+	// Seed 120 topic files (> MaxTopicFilesScan=100) to verify deterministic sorted cap at 100.
+	topicDir := filepath.Join(home, "bots", "bot_01CORNER", "memory")
+	if err := os.MkdirAll(topicDir, 0o700); err != nil {
+		t.Fatalf("mkdir topic dir: %v", err)
+	}
+	for i := 0; i < 120; i++ {
+		name := fmt.Sprintf("topic-%03d.md", i)
+		var content []byte
+		if i == 0 {
+			content = bytes.Repeat([]byte("L"), MaxTopicReadBytes+1024)
+		} else {
+			content = []byte(fmt.Sprintf("topic body %03d", i))
+		}
+		if err := os.WriteFile(filepath.Join(topicDir, name), content, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	asm := NewAssembler(Options{ElloHome: home, MaxMemoryTokens: 100000})
+	in := Input{
+		BotID:       "bot_01CORNER",
+		BotName:     "Corner Bot",
+		SessionID:   "sess_01CORNER",
+		SessionKind: "project",
+		HarnessID:   sse.HarnessNative,
+		BoundProjects: []BoundProject{
+			{ID: projA, Name: "Alpha"},
+			{ID: projB, Name: "Beta"},
+		},
+	}
+
+	snap1 := asm.CaptureContextSnapshot(in)
+	if len(snap1.TopicFingerprints) != MaxTopicFilesScan {
+		t.Fatalf("TopicFingerprints count = %d, want deterministic cap %d", len(snap1.TopicFingerprints), MaxTopicFilesScan)
+	}
+	if _, ok := snap1.TopicFingerprints["topic-000.md"]; !ok {
+		t.Fatal("expected deterministic sorted scan to retain topic-000.md")
+	}
+	if strings.Count(snap1.TopicFingerprints["topic-000.md"], ":") != 1 {
+		t.Fatalf("expected >20KiB topic-000.md to record only size:mtime_ns, got %q", snap1.TopicFingerprints["topic-000.md"])
+	}
+	if _, ok := snap1.TopicFingerprints["topic-105.md"]; ok {
+		t.Fatal("expected deterministic sorted scan to exclude topic-105.md beyond 100-file cap")
+	}
+
+	// 1. Emptying RULES.md, SOUL.md, Bot MEMORY.md, and Project MEMORY.md emits clean clear deltas.
+	for _, p := range []string{
+		filepath.Join(home, "RULES.md"),
+		filepath.Join(home, "bots", "bot_01CORNER", "SOUL.md"),
+		filepath.Join(home, "bots", "bot_01CORNER", "MEMORY.md"),
+		projAMem,
+	} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatalf("truncate %s: %v", p, err)
+		}
+	}
+	snapEmptied := asm.CaptureContextSnapshot(in)
+	emptyDelta, emptyChanged := BuildContextDelta(snap1, snapEmptied, nil)
+	if !emptyChanged {
+		t.Fatal("expected changed=true after emptying RULES/SOUL/MEMORY files")
+	}
+	for _, want := range []string{"[Ello rules update]", "[Ello soul update]", "[Ello memory update]", "(empty)"} {
+		if !strings.Contains(emptyDelta, want) {
+			t.Fatalf("emptyDelta missing %q:\n%s", want, emptyDelta)
+		}
+	}
+	assertBalancedFences(t, emptyDelta)
+
+	// 2. Re-populate then physically delete files from disk -> emits clean clear deltas without error.
+	_ = os.WriteFile(filepath.Join(home, "RULES.md"), []byte("- Restored rule.\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(home, "bots", "bot_01CORNER", "SOUL.md"), []byte("# Restored Soul\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(home, "bots", "bot_01CORNER", "MEMORY.md"), []byte("- Restored fact.\n"), 0o600)
+	snapRestored := asm.CaptureContextSnapshot(in)
+
+	for _, p := range []string{
+		filepath.Join(home, "RULES.md"),
+		filepath.Join(home, "bots", "bot_01CORNER", "SOUL.md"),
+		filepath.Join(home, "bots", "bot_01CORNER", "MEMORY.md"),
+		projBMem,
+	} {
+		if err := os.Remove(p); err != nil {
+			t.Fatalf("remove %s: %v", p, err)
+		}
+	}
+	snapDeleted := asm.CaptureContextSnapshot(in)
+	delDelta, delChanged := BuildContextDelta(snapRestored, snapDeleted, nil)
+	if !delChanged {
+		t.Fatal("expected changed=true after physically deleting RULES/SOUL/MEMORY files")
+	}
+	for _, want := range []string{"[Ello rules update]", "[Ello soul update]", "[Ello memory update]", "(empty)"} {
+		if !strings.Contains(delDelta, want) {
+			t.Fatalf("delDelta missing %q:\n%s", want, delDelta)
+		}
+	}
+	assertBalancedFences(t, delDelta)
+
+	// 3. Multi-project max-min fairness: large ProjA cannot starve ProjB or Bot memory under 200-line cap.
+	var manyBot, manyA, manyB []string
+	for i := 1; i <= 150; i++ {
+		manyBot = append(manyBot, fmt.Sprintf("- Bot line %03d", i))
+	}
+	for i := 1; i <= 120; i++ {
+		manyA = append(manyA, fmt.Sprintf("- ProjA line %03d", i))
+		manyB = append(manyB, fmt.Sprintf("- ProjB line %03d", i))
+	}
+	_ = os.WriteFile(filepath.Join(home, "bots", "bot_01CORNER", "MEMORY.md"), []byte(strings.Join(manyBot, "\n")+"\n"), 0o600)
+	_ = os.WriteFile(projAMem, []byte(strings.Join(manyA, "\n")+"\n"), 0o600)
+	_ = os.WriteFile(projBMem, []byte(strings.Join(manyB, "\n")+"\n"), 0o600)
+
+	assembled, err := asm.Assemble(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Assemble multi-project fair cap: %v", err)
+	}
+	var memLayer Layer
+	for _, l := range assembled.Layers {
+		if l.Category == CategoryMemory {
+			memLayer = l
+		}
+	}
+	for _, want := range []string{"### Bot Memory", "### Project Memory (Alpha", "ProjA line 001", "### Project Memory (Beta", "ProjB line 001"} {
+		if !strings.Contains(memLayer.Content, want) {
+			t.Fatalf("multi-project fair budget starved %q:\n%s", want, memLayer.Content)
+		}
+	}
+
+	// 4. Windows CRLF + UTF-8 BOM inside FenceQuotedText.
+	fencedCRLF := FenceQuotedText("\ufeffline1\r\n>>>escape\r\nline2\r\n")
+	if strings.Contains(fencedCRLF, "\r") || strings.Contains(fencedCRLF, "\ufeff") {
+		t.Fatalf("FenceQuotedText failed to normalize CRLF/BOM: %q", fencedCRLF)
+	}
+	if !strings.HasPrefix(fencedCRLF, "<<<<\n") || !strings.HasSuffix(fencedCRLF, "\n>>>>") {
+		t.Fatalf("FenceQuotedText delimiter upgrade failed on CRLF+BOM: %q", fencedCRLF)
+	}
 }

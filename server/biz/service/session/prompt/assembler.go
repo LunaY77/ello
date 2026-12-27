@@ -799,17 +799,50 @@ func renderMemoryLayer(
 		}
 	}
 
-	for _, pg := range projGroups {
+	for idx, pg := range projGroups {
 		groupLines := append([]string{pg.heading}, pg.lines...)
 		if (maxLines > 0 && remLines <= 1) || (maxBytes > 0 && remBytes <= len(pg.heading)+2) || (maxTokens > 0 && remTokens <= 4) {
 			totalTruncated += len(pg.lines)
 			continue
 		}
-		keptProj, truncProj, usedB, usedT := sliceLinesWithinBudget(groupLines, memoryBudgetCaps{
+
+		// Allocate max-min fair share across remaining bound projects so one
+		// large project MEMORY.md never starves subsequent bound projects while
+		// small projects still hand unused budget forward.
+		projCaps := memoryBudgetCaps{
 			maxLines:  remLines,
 			maxBytes:  remBytes,
 			maxTokens: remTokens,
-		})
+		}
+		if remainingAfter := len(projGroups) - idx - 1; remainingAfter > 0 {
+			laterLines := 0
+			laterBytes := 0
+			var laterTokens int64
+			for _, later := range projGroups[idx+1:] {
+				laterAll := append([]string{later.heading}, later.lines...)
+				laterJoined := strings.Join(laterAll, "\n")
+				laterLines += len(laterAll)
+				laterBytes += len(laterJoined) + 2
+				laterTokens += estimateTokens(laterJoined + "\n")
+			}
+			if remLines > 0 {
+				fairShare := max(2, remLines/(remainingAfter+1))
+				reserve := min(laterLines, max(0, remLines-fairShare))
+				projCaps.maxLines = max(2, remLines-reserve)
+			}
+			if remBytes > 0 {
+				fairShare := max(len(pg.heading)+32, remBytes/(remainingAfter+1))
+				reserve := min(laterBytes, max(0, remBytes-fairShare))
+				projCaps.maxBytes = max(len(pg.heading)+32, remBytes-reserve)
+			}
+			if remTokens > 0 {
+				fairShare := max(int64(16), remTokens/int64(remainingAfter+1))
+				reserve := min(laterTokens, max(int64(0), remTokens-fairShare))
+				projCaps.maxTokens = max(int64(16), remTokens-reserve)
+			}
+		}
+
+		keptProj, truncProj, usedB, usedT := sliceLinesWithinBudget(groupLines, projCaps)
 		totalTruncated += truncProj
 		if len(keptProj) > 0 {
 			sections = append(sections, strings.Join(keptProj, "\n"))

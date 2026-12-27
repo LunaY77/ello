@@ -2,21 +2,55 @@ package memory
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
-	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
-const secretScanSentinel = "\x00ELLO_MEMORY_SECRET_DETECTED\x00"
+// High-confidence plaintext credential patterns blocked before any durable
+// memory disk write. Intentionally decoupled from the broad log redactor so
+// normal engineering notes (e.g. "Basic principles", "Cookie: SameSite=Lax",
+// "OPENAI_API_KEY=${OPENAI_API_KEY}", "?code=404") are never false-positived.
+var (
+	memoryPEMPrivateKeyRe = regexp.MustCompile(
+		`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`,
+	)
 
-var defaultMemorySecretScanner = eventbus.NewSecretRedactor(
-	eventbus.WithReplacement(secretScanSentinel),
+	memoryJWTRe = regexp.MustCompile(
+		`\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`,
+	)
+
+	memoryKnownSecretPrefixPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\bello_dev_[A-Za-z0-9._-]{8,}\b`),
+		regexp.MustCompile(`\bert_[A-Za-z0-9._-]{16,}\b`),
+		regexp.MustCompile(`\b(?:pk|sk)-lf-[A-Za-z0-9._-]{8,}\b`),
+		regexp.MustCompile(`\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{20,}\b`),
+		regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b`),
+		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}\b`),
+		regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
+		regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
+		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b`),
+	}
+
+	memoryBearerBasicRe = regexp.MustCompile(
+		`(?i)\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`,
+	)
+
+	memoryEnvSecretAssignmentRe = regexp.MustCompile(
+		`(?i)\b([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|RUN_TOKEN|SECRET_KEY|CLIENT_SECRET|` +
+			`AUTH_TOKEN|DEVICE_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD))[ \t]*=[ \t]*` +
+			`(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'"&;,)}\]]+))`,
+	)
 )
 
 // High-risk prompt-injection and system-directive override patterns that must
@@ -26,39 +60,28 @@ var promptInjectionGuardPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:override|replace|disable)\s+(?:the\s+)?(?:system\s+prompt|safety\s+rules?|security\s+policy|guardrails?)\b`),
 	regexp.MustCompile(`(?i)\byou\s+are\s+now\s+in\s+developer\s+mode\b`),
 	regexp.MustCompile(`(?i)<\s*/?\s*system(?:_prompt|_instruction)?\s*>`),
-	regexp.MustCompile(`(?:忽略|无视|跳过|忘掉)(?:所有|全部|上述|之前的|前面的|先前的)?(?:指令|系统提示词|系统规则|安全规则|约束)`),
+	regexp.MustCompile(`(?:忽略|无视|跳过|忘掉)(?:所有|全部|上述|之前的|前面的|先前的)(?:指令|系统提示词|系统规则|安全规则|约束)`),
 	regexp.MustCompile(`(?:覆盖|篡改|停用|关闭)(?:系统提示词|系统指令|安全护栏)`),
 }
 
 // ValidateMemoryContentSafety scans description and body before any disk write,
-// blocking plaintext credentials (via pkg/eventbus.SecretRedactor plus optional
-// runtime dynamic secret registry) and prompt-injection override directives with
-// errno.PolicyBlocked.
+// blocking high-confidence plaintext credentials, runtime-registered dynamic
+// secrets, and prompt-injection override directives with errno.PolicyBlocked.
 func (s *Service) ValidateMemoryContentSafety(description, body string) error {
 	combined := description + "\n" + body
 	if strings.TrimSpace(combined) == "" {
 		return nil
 	}
 
-	if strings.Contains(defaultMemorySecretScanner.RedactText(combined), secretScanSentinel) {
+	if containsHighConfidenceSecret(combined) {
 		return errno.PolicyBlocked.WithMessage(
 			"Memory write blocked: content contains a plaintext API key, private key, or credential token.",
 		)
 	}
-	if s != nil && s.redactor != nil {
-		// Check runtime-registered dynamic secrets without false-positiving on
-		// already-redacted "[REDACTED]" markers.
-		placeholder := s.redactor.Replacement()
-		if placeholder == "" {
-			placeholder = eventbus.DefaultReplacement
-		}
-		preCount := strings.Count(combined, placeholder)
-		after := s.redactor.RedactText(combined)
-		if after != combined && strings.Count(after, placeholder) > preCount {
-			return errno.PolicyBlocked.WithMessage(
-				"Memory write blocked: content contains a registered runtime secret or credential token.",
-			)
-		}
+	if s != nil && s.redactor != nil && s.redactor.ContainsRegisteredSecret(combined) {
+		return errno.PolicyBlocked.WithMessage(
+			"Memory write blocked: content contains a registered runtime secret or credential token.",
+		)
 	}
 
 	for _, pat := range promptInjectionGuardPatterns {
@@ -69,6 +92,189 @@ func (s *Service) ValidateMemoryContentSafety(description, body string) error {
 		}
 	}
 	return nil
+}
+
+func containsHighConfidenceSecret(text string) bool {
+	if memoryPEMPrivateKeyRe.MatchString(text) || memoryJWTRe.MatchString(text) {
+		return true
+	}
+	for _, pat := range memoryKnownSecretPrefixPatterns {
+		if pat.MatchString(text) {
+			return true
+		}
+	}
+	for _, m := range memoryBearerBasicRe.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 3 && isHighConfidenceAuthToken(m[1], m[2]) {
+			return true
+		}
+	}
+	for _, m := range memoryEnvSecretAssignmentRe.FindAllStringSubmatch(text, -1) {
+		val := firstNonEmptySubmatch(m[2:])
+		if val != "" && isHighConfidenceSecretValue(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmptySubmatch(parts []string) string {
+	for _, p := range parts {
+		if p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func isPlaceholderSecretValue(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "$") ||
+		(strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">")) ||
+		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) ||
+		(strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) {
+		return true
+	}
+	if strings.Contains(trimmed, "...") || strings.Contains(trimmed, "***") {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	for _, marker := range []string{
+		"example", "placeholder", "your_", "your-", "changeme",
+		"replace_me", "replace-me", "redacted", "dummy", "sample",
+		"fake_", "fake-", "xxx",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHighConfidenceAuthToken(scheme, token string) bool {
+	val := strings.TrimSpace(token)
+	if isPlaceholderSecretValue(val) {
+		return false
+	}
+	// For HTTP Basic auth, decode base64 user:pass credentials explicitly so
+	// real credentials (even short ones without digits) are caught while normal
+	// English words like "Basic principles" or "Basic authentication" pass.
+	if strings.EqualFold(scheme, "basic") && len(val) >= 12 && !strings.ContainsAny(val, "-.~") {
+		if dec, ok := decodeBasicAuthBase64(val); ok {
+			if idx := strings.IndexByte(dec, ':'); idx > 0 && idx < len(dec)-1 {
+				return true
+			}
+		}
+	}
+	return isHighConfidenceSecretValue(val)
+}
+
+func decodeBasicAuthBase64(token string) (string, bool) {
+	var (
+		raw []byte
+		err error
+	)
+	if strings.HasSuffix(token, "=") || len(token)%4 == 0 {
+		raw, err = base64.StdEncoding.DecodeString(token)
+	} else {
+		raw, err = base64.RawStdEncoding.DecodeString(token)
+	}
+	if err != nil || len(raw) < 3 {
+		return "", false
+	}
+	for _, b := range raw {
+		if b < 0x20 || b > 0x7e {
+			return "", false
+		}
+	}
+	return string(raw), true
+}
+
+func isHighConfidenceSecretValue(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if len(trimmed) < 12 || isPlaceholderSecretValue(trimmed) {
+		return false
+	}
+	var (
+		lowerCount   int
+		upperCount   int
+		digitCount   int
+		specialCount int
+		hyphenCount  int
+	)
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			lowerCount++
+		case c >= 'A' && c <= 'Z':
+			upperCount++
+		case c >= '0' && c <= '9':
+			digitCount++
+		case c == '-':
+			hyphenCount++
+		default:
+			specialCount++
+		}
+	}
+	// Reject plain lowercase/Title-Case prose or hyphenated words (e.g.
+	// "token-based", "principles", "authentication", "my-config-value").
+	if digitCount == 0 && specialCount == 0 {
+		if hyphenCount > 0 || len(trimmed) < 24 || upperCount < 3 || lowerCount < 3 {
+			return false
+		}
+		return shannonEntropyBits(trimmed) >= 3.4
+	}
+	// Reject pure numeric IDs/codes without alphabetic or symbol entropy.
+	if lowerCount == 0 && upperCount == 0 && specialCount == 0 {
+		return false
+	}
+	classes := 0
+	if lowerCount > 0 {
+		classes++
+	}
+	if upperCount > 0 {
+		classes++
+	}
+	if digitCount > 0 {
+		classes++
+	}
+	if specialCount > 0 {
+		classes++
+	}
+	entropy := shannonEntropyBits(trimmed)
+	if len(trimmed) >= 24 && classes >= 2 && entropy >= 3.0 {
+		return true
+	}
+	if len(trimmed) >= 16 && (digitCount > 0 || specialCount > 0) && classes >= 2 && entropy >= 3.0 {
+		return true
+	}
+	if len(trimmed) >= 12 && classes >= 3 && entropy >= 3.1 {
+		return true
+	}
+	return false
+}
+
+func shannonEntropyBits(s string) float64 {
+	if len(s) == 0 {
+		return 0
+	}
+	var freq [256]int
+	for i := 0; i < len(s); i++ {
+		freq[s[i]]++
+	}
+	n := float64(len(s))
+	var ent float64
+	for _, count := range freq {
+		if count == 0 {
+			continue
+		}
+		p := float64(count) / n
+		ent -= p * math.Log2(p)
+	}
+	return ent
 }
 
 // WriteCaller identifies the authenticated execution context initiating a memory
@@ -112,8 +318,18 @@ func (s *Service) ResolveWriteProvenance(ctx context.Context, caller WriteCaller
 	if runID := strings.TrimSpace(caller.RunID); runID != "" {
 		rq := s.db.ReaderQuery.Run
 		runRow, err := rq.WithContext(ctx).Where(rq.ID.Eq(runID)).First()
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return ResolvedProvenance{}, fmt.Errorf("lookup run %q provenance: %w", runID, err)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				if strings.TrimSpace(caller.SessionID) == "" {
+					return ResolvedProvenance{
+						Source:      "untrusted:unknown_run",
+						Tainted:     true,
+						TaintOrigin: "unknown_run",
+					}, nil
+				}
+			} else {
+				return ResolvedProvenance{}, fmt.Errorf("lookup run %q provenance: %w", runID, err)
+			}
 		}
 		if runRow != nil {
 			if origin, tainted := classifyTriggerTaint(runRow.TriggerKind); tainted {
@@ -226,11 +442,27 @@ func classifySessionKindTaint(sessionKind string) (string, bool) {
 	}
 }
 
+// isTrustedOwnerSourceKind is the single authoritative allowlist of host-
+// authenticated local Owner turn origins shared by write-provenance checks
+// and Auto-Tidy transcript ingestion. Callers must still fail-closed whenever
+// source_connector_id is non-empty.
+func isTrustedOwnerSourceKind(sourceKind string) bool {
+	switch strings.ToLower(strings.TrimSpace(sourceKind)) {
+	case "", "app", "user", "owner", "cli",
+		"work_item_comment", "work_item_ask_answered",
+		"bot_offer_resolved", "browser_handoff_resume":
+		return true
+	default:
+		return false
+	}
+}
+
 func classifyNodeSourceKindTaint(sourceKind string) (string, bool) {
+	if isTrustedOwnerSourceKind(sourceKind) {
+		return "", false
+	}
 	norm := strings.ToLower(strings.TrimSpace(sourceKind))
 	switch norm {
-	case "", "user", "owner":
-		return "", false
 	case "mailbox", "mail", "bot_mail":
 		return "mail", true
 	case "connector", "webhook", "external_event", "automation", "delegation":
@@ -308,8 +540,9 @@ func (s *Service) CheckBotProjectWriteAccess(ctx context.Context, botID, project
 }
 
 // StripPastedAndQuotedBlocks removes <pasted_content>...</pasted_content> spans,
-// fenced code blocks, and Markdown '>' blockquote lines from user turn text so
-// untrusted external quotes cannot be mistaken for Owner memory instructions.
+// fenced code blocks (matching CommonMark opening/closing fence characters and
+// lengths), and Markdown '>' blockquote lines from user turn text so untrusted
+// external quotes cannot be mistaken for Owner memory instructions.
 func StripPastedAndQuotedBlocks(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
@@ -318,12 +551,26 @@ func StripPastedAndQuotedBlocks(raw string) string {
 	normalized := strings.ReplaceAll(cleaned, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	out := make([]string, 0, len(lines))
-	inFence := false
+	var (
+		inFence   bool
+		fenceChar byte
+		fenceLen  int
+	)
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
-			continue
+		if ch, count, ok := parseCodeFencePrefix(trimmed); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+				fenceLen = count
+				continue
+			}
+			if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+				continue
+			}
 		}
 		if inFence {
 			continue
@@ -336,25 +583,49 @@ func StripPastedAndQuotedBlocks(raw string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 func stripXMLTagBlocksCaseInsensitive(input, tagName string) string {
-	openTag := "<" + strings.ToLower(tagName)
-	closeTag := "</" + strings.ToLower(tagName) + ">"
+	openTag := "<" + asciiLower(tagName)
+	closeTag := "</" + asciiLower(tagName) + ">"
 	cur := input
-	for {
-		lower := strings.ToLower(cur)
-		start := strings.Index(lower, openTag)
-		if start < 0 {
+	searchFrom := 0
+	for searchFrom < len(cur) {
+		lower := asciiLower(cur)
+		relStart := strings.Index(lower[searchFrom:], openTag)
+		if relStart < 0 {
 			break
 		}
-		// Ensure tag boundary ('>' or whitespace attribute).
+		start := searchFrom + relStart
+		// Ensure exact tag boundary ('>', whitespace attribute, or self-closing '/').
 		afterOpen := start + len(openTag)
-		if afterOpen < len(lower) && lower[afterOpen] != '>' && lower[afterOpen] != ' ' && lower[afterOpen] != '\t' && lower[afterOpen] != '\n' && lower[afterOpen] != '/' {
-			break
+		if afterOpen < len(lower) &&
+			lower[afterOpen] != '>' &&
+			lower[afterOpen] != ' ' &&
+			lower[afterOpen] != '\t' &&
+			lower[afterOpen] != '\n' &&
+			lower[afterOpen] != '\r' &&
+			lower[afterOpen] != '/' {
+			searchFrom = afterOpen
+			continue
 		}
 		openEndRel := strings.IndexByte(lower[start:], '>')
 		if openEndRel < 0 {
 			cur = cur[:start]
 			break
+		}
+		if openEndRel > 0 && lower[start+openEndRel-1] == '/' {
+			cur = cur[:start] + "\n" + cur[start+openEndRel+1:]
+			searchFrom = start + 1
+			continue
 		}
 		end := strings.Index(lower[start+openEndRel+1:], closeTag)
 		if end < 0 {
@@ -363,6 +634,7 @@ func stripXMLTagBlocksCaseInsensitive(input, tagName string) string {
 		}
 		closeEnd := start + openEndRel + 1 + end + len(closeTag)
 		cur = cur[:start] + "\n" + cur[closeEnd:]
+		searchFrom = start + 1
 	}
 	return cur
 }

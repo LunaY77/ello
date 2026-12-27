@@ -318,16 +318,25 @@ type InferredCandidate struct {
 	Confidence      float64 `json:"confidence"`
 }
 
+// TidyRetireMeta carries optional supersession and audit reason metadata for a
+// topic retired during Memory Tidy.
+type TidyRetireMeta struct {
+	SupersededBy string `json:"superseded_by,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 // TidyPlan specifies structured memory mutations to apply during Memory Tidy.
 type TidyPlan struct {
-	SessionsScanned    int                 `json:"sessions_scanned"`
-	BaseGeneration     *int64              `json:"base_generation,omitempty"`
-	Adds               []TopicDraft        `json:"adds,omitempty"`
-	Updates            []TopicDraft        `json:"updates,omitempty"`
-	Retires            []string            `json:"retires,omitempty"`
-	Deletes            []string            `json:"deletes,omitempty"`
-	InferredCandidates []InferredCandidate `json:"inferred_candidates,omitempty"`
-	MemoryMDOverride   *string             `json:"memory_md_override,omitempty"`
+	SessionsScanned    int                       `json:"sessions_scanned"`
+	BaseGeneration     *int64                    `json:"base_generation,omitempty"`
+	Adds               []TopicDraft              `json:"adds,omitempty"`
+	Updates            []TopicDraft              `json:"updates,omitempty"`
+	Retires            []string                  `json:"retires,omitempty"`
+	RetireMeta         map[string]TidyRetireMeta `json:"retire_meta,omitempty"`
+	PreSkipped         []TidySkippedEntry        `json:"pre_skipped,omitempty"`
+	Deletes            []string                  `json:"deletes,omitempty"`
+	InferredCandidates []InferredCandidate       `json:"inferred_candidates,omitempty"`
+	MemoryMDOverride   *string                   `json:"memory_md_override,omitempty"`
 }
 
 // TidyUpdateEntry records before/after revisions for a topic updated by Memory Tidy.

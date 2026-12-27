@@ -71,22 +71,26 @@ type RunSchedulerOptions struct {
 }
 
 type activeRunState struct {
-	mu                   sync.Mutex
-	runID                string
-	sessionID            string
-	botID                string
-	harnessID            sse.HarnessID
-	dispatchID           *string
-	traceparent          string
-	tracestate           string
-	traceID              string
-	startBotSeq          uint64
-	hadPeerBotRunAtStart bool
-	cancelFunc           context.CancelFunc
-	handle               RunHandle
-	cancelRequested      bool
-	drainQueueOnExit     bool
-	done                 chan struct{}
+	mu                       sync.Mutex
+	runID                    string
+	sessionID                string
+	botID                    string
+	harnessID                sse.HarnessID
+	dispatchID               *string
+	traceparent              string
+	tracestate               string
+	traceID                  string
+	startBotSeq              uint64
+	hadPeerBotRunAtStart     bool
+	selfWroteBotMemory       bool
+	externalTouchedBotMemory bool
+	selfWroteProjects        map[string]struct{}
+	externalTouchedProjects  map[string]struct{}
+	cancelFunc               context.CancelFunc
+	handle                   RunHandle
+	cancelRequested          bool
+	drainQueueOnExit         bool
+	done                     chan struct{}
 }
 
 // RunScheduler coordinates single-session serial run execution, multi-axis
@@ -224,6 +228,56 @@ func (s *RunScheduler) ActivityTracker() *RunActivityTracker {
 		return nil
 	}
 	return s.activity
+}
+
+// RecordMemoryMutation records an active Bot or Project memory disk mutation
+// against all currently active runs. A non-empty runID attributes the write to
+// that specific Run (enabling scoped zero-echo baseline refresh on completion);
+// every other active Run touching the same Bot or Project marks that scope as
+// externally modified so concurrent Owner UI/CLI edits, Inbox approvals, or
+// peer-Bot project writes are never silently swallowed.
+func (s *RunScheduler) RecordMemoryMutation(runID, scopeKind, scopeID string) {
+	if s == nil {
+		return
+	}
+	cleanScope := strings.ToLower(strings.TrimSpace(scopeKind))
+	cleanScopeID := strings.TrimSpace(scopeID)
+	cleanRunID := strings.TrimSpace(runID)
+	if cleanScopeID == "" || (cleanScope != "bot" && cleanScope != "project") {
+		return
+	}
+
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	for _, st := range s.activeByRun {
+		if st == nil {
+			continue
+		}
+		st.mu.Lock()
+		switch cleanScope {
+		case "bot":
+			if st.botID == cleanScopeID {
+				if cleanRunID != "" && st.runID == cleanRunID {
+					st.selfWroteBotMemory = true
+				} else {
+					st.externalTouchedBotMemory = true
+				}
+			}
+		case "project":
+			if cleanRunID != "" && st.runID == cleanRunID {
+				if st.selfWroteProjects == nil {
+					st.selfWroteProjects = make(map[string]struct{})
+				}
+				st.selfWroteProjects[cleanScopeID] = struct{}{}
+			} else {
+				if st.externalTouchedProjects == nil {
+					st.externalTouchedProjects = make(map[string]struct{})
+				}
+				st.externalTouchedProjects[cleanScopeID] = struct{}{}
+			}
+		}
+		st.mu.Unlock()
+	}
 }
 
 // SetPromptAssembler configures the Bot Host System Prompt assembler used by

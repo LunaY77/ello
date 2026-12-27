@@ -337,6 +337,9 @@ func initBotAndSessionAndHarness(
 		return fmt.Errorf("init session service: %w", err)
 	}
 	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
+	if b.memorySvc != nil && sessSvc.Scheduler() != nil {
+		b.memorySvc.SetOnMemoryMutation(sessSvc.Scheduler().RecordMemoryMutation)
+	}
 	b.sessionSvc = sessSvc
 	if b.inboxSvc != nil {
 		b.inboxSvc.SetNoticeEmitter(sessSvc.EmitSystemNotice)

@@ -482,6 +482,13 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 	}); !errors.Is(err, gorm.ErrDuplicatedKey) {
 		t.Fatalf("expected gorm.ErrDuplicatedKey from uq_connectors_singleton_github, got: %v", err)
 	}
+	if err := q.SessionChunk.WithContext(ctx).Create(&model.SessionChunk{
+		SessionID: sessID, BotID: botID, SessionKind: "home", IsAutomation: 0,
+		NodeSeq: 1, Role: "user", UpdatedAt: now, RawText: "duplicate seq",
+		SearchTokens: "duplicate seq",
+	}); !errors.Is(err, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected gorm.ErrDuplicatedKey from session_chunks UNIQUE(session_id, node_seq), got: %v", err)
+	}
 
 	// Verify active partial unique indexes allow reusing archived bot name_key and archived project root_path.
 	archivedAt := now
@@ -631,7 +638,6 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		"idx_memory_chunks_doc_key",
 		"idx_memory_chunks_scope_status",
 		"idx_session_chunks_bot_automation",
-		"idx_session_chunks_session_seq",
 	}
 	for _, idx := range requiredIndexes {
 		if _, ok := gotIndexes[idx]; !ok {

@@ -14,6 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -421,5 +422,44 @@ func TestGetMemoryStatsFrontmatterOnlyWithLargeBodies(t *testing.T) {
 	}
 	if stats.TopicCount != 2 || stats.ManualTopicCount != 1 {
 		t.Fatalf("unexpected GetMemoryStats: %+v (want topic_count=2, manual_topic_count=1)", stats)
+	}
+}
+
+func TestNewWorkItemJournalHookSurvivesCanceledRequestContext(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	memSvc, err := memory.NewService(db, home, nil)
+	if err != nil {
+		t.Fatalf("NewService memory: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("NewService bot: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "DetachedHookBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	hook := NewWorkItemJournalHook(memSvc)
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	closedAt := "2026-12-27T12:00:00Z"
+	hook(canceledCtx, workitem.View{
+		ID:         "wi_detached_001",
+		OwnerBotID: b.ID,
+		Status:     workitem.StatusDone,
+		Title:      "Survived client disconnect",
+		ClosedAt:   &closedAt,
+		UpdatedAt:  closedAt,
+	})
+
+	res, err := memSvc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope: "bot", BotID: b.ID, Query: "disconnect", Limit: 5,
+	})
+	if err != nil || len(res.Items) == 0 || res.Items[0].Kind != "journal" {
+		t.Fatalf("expected detached journal hook to write & index despite canceled request ctx, got %+v err=%v", res, err)
 	}
 }

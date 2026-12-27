@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
@@ -116,8 +117,10 @@ func NewWorkItemJournalHook(memSvc *memory.Service) workitem.TerminalHook {
 		if v.ClosedAt != nil && *v.ClosedAt != "" {
 			closedAt = *v.ClosedAt
 		}
-		if err := memSvc.AppendWorkItemJournal(ctx, v.OwnerBotID, v.ID, string(v.Status), v.Title, closedAt); err != nil {
-			logger.WarnErr(ctx, "bot: failed to append work item closure journal", err,
+		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := memSvc.AppendWorkItemJournal(hookCtx, v.OwnerBotID, v.ID, string(v.Status), v.Title, closedAt); err != nil {
+			logger.WarnErr(hookCtx, "bot: failed to append work item closure journal", err,
 				"owner_bot_id", v.OwnerBotID, "item_id", v.ID, "status", v.Status)
 		}
 	}

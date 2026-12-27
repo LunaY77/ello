@@ -75,14 +75,30 @@ func TokenizeForIndex(text string) string {
 	return strings.Join(out, " ")
 }
 
+const maxFTSQueryClauses = 32
+
 // BuildFTSMatchQuery compiles a user search query into a safe SQLite FTS5 MATCH
 // boolean expression aligned with TokenizeForIndex. Returns "" when rawQuery
-// contains no searchable tokens.
+// contains no searchable tokens, and bounds clause count so oversized queries
+// never overflow the SQLite FTS5 expression parser.
 func BuildFTSMatchQuery(rawQuery string) string {
 	if strings.TrimSpace(rawQuery) == "" {
 		return ""
 	}
 	var clauses []string
+	seen := make(map[string]struct{}, 16)
+	addClause := func(clause string) bool {
+		if clause == "" {
+			return false
+		}
+		if _, dup := seen[clause]; dup {
+			return false
+		}
+		seen[clause] = struct{}{}
+		clauses = append(clauses, clause)
+		return len(clauses) >= maxFTSQueryClauses
+	}
+
 	runes := []rune(rawQuery)
 	n := len(runes)
 	i := 0
@@ -94,8 +110,8 @@ func BuildFTSMatchQuery(rawQuery string) string {
 			for i < n && isCJKRune(runes[i]) {
 				i++
 			}
-			if clause := buildCJKQueryClause(runes[start:i]); clause != "" {
-				clauses = append(clauses, clause)
+			if addClause(buildCJKQueryClause(runes[start:i])) {
+				return strings.Join(clauses, " AND ")
 			}
 
 		case isCodeIdentRune(r):
@@ -107,7 +123,9 @@ func BuildFTSMatchQuery(rawQuery string) string {
 			if rawTok == "" {
 				continue
 			}
-			clauses = append(clauses, quoteFTSToken(strings.ToLower(rawTok)))
+			if addClause(quoteFTSToken(strings.ToLower(rawTok))) {
+				return strings.Join(clauses, " AND ")
+			}
 
 		default:
 			i++

@@ -24,7 +24,10 @@ import (
 const (
 	maxAutoTidySessionsScanned = 25
 	// MaxTidySingleRunRetireRatio caps net topic retirements/deletions in a single
-	// tidy run at 25% of active topics.
+	// tidy run at floor(active_topics * 0.25). For small libraries (1-3 topics)
+	// the auto-retire budget is conservatively 0 so automated tidy never retires
+	// 33%-100% of a Bot's memory without Owner approval (drifted topics instead
+	// fall back to memory_candidate approval cards).
 	MaxTidySingleRunRetireRatio = 0.25
 )
 
@@ -203,17 +206,33 @@ func deduplicateTopicMarkdownLines(body string) (string, int) {
 	lines := strings.Split(normalized, "\n")
 	seen := make(map[string]struct{}, len(lines))
 	out := make([]string, 0, len(lines))
-	inFence := false
+	var (
+		inFence   bool
+		fenceChar byte
+		fenceLen  int
+	)
 	removed := 0
 	prevBlank := false
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
-			out = append(out, line)
-			prevBlank = false
-			continue
+		if ch, count, ok := parseCodeFencePrefix(trimmed); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+				fenceLen = count
+				out = append(out, line)
+				prevBlank = false
+				continue
+			}
+			if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+				out = append(out, line)
+				prevBlank = false
+				continue
+			}
 		}
 		if inFence {
 			out = append(out, line)
@@ -352,11 +371,12 @@ func (s *Service) BuildAutoTidyPlan(
 		return TidyPlan{}, err
 	}
 
-	plan := compileGuardedTidyOps(existingTopics, pendingCandTopics, ops, len(sessionsToScan), baseGen)
+	plan := compileGuardedTidyOps(botID, existingTopics, pendingCandTopics, ops, len(sessionsToScan), baseGen)
 	return plan, nil
 }
 
 func compileGuardedTidyOps(
+	botID string,
 	existingTopics []*parsedTopicFile,
 	pendingCandTopics map[string]struct{},
 	ops []TidyOp,
@@ -379,15 +399,36 @@ func compileGuardedTidyOps(
 	maxRetires := int(float64(len(existingTopics)) * MaxTidySingleRunRetireRatio)
 	retireCount := 0
 	retiredSeen := make(map[string]struct{})
+	preSkippedSeen := make(map[string]struct{})
 	updatedByName := make(map[string]int)
+
+	recordPreSkip := func(topic, reasonCode string) {
+		if topic == "" || reasonCode == "" {
+			return
+		}
+		uri := BotURI(botID, topic)
+		key := uri + "|" + reasonCode
+		if _, dup := preSkippedSeen[key]; dup {
+			return
+		}
+		preSkippedSeen[key] = struct{}{}
+		plan.PreSkipped = append(plan.PreSkipped, TidySkippedEntry{
+			URI:        uri,
+			ReasonCode: reasonCode,
+		})
+	}
 
 	isProtectedDocName := func(raw string) bool {
 		low := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(raw, ".md")))
 		return low == "soul" || low == "rules" || low == "memory" || low == "index"
 	}
 
-	queueRetire := func(topic string) bool {
-		if isProtectedDocName(topic) || ValidateTopicName(topic) != nil {
+	queueRetire := func(topic, supersededBy, reason string) bool {
+		if isProtectedDocName(topic) {
+			recordPreSkip(topic, ReasonProtectedDocument)
+			return false
+		}
+		if ValidateTopicName(topic) != nil {
 			return false
 		}
 		ex, ok := existingByName[topic]
@@ -398,17 +439,30 @@ func compileGuardedTidyOps(
 			return true
 		}
 		if retireCount >= maxRetires {
+			recordPreSkip(topic, ReasonRetireCapExceeded)
 			return false
 		}
 		retiredSeen[topic] = struct{}{}
 		retireCount++
 		plan.Retires = append(plan.Retires, topic)
+		cleanSuper := strings.TrimSpace(supersededBy)
+		cleanReason := strings.TrimSpace(reason)
+		if cleanSuper != "" || cleanReason != "" {
+			if plan.RetireMeta == nil {
+				plan.RetireMeta = make(map[string]TidyRetireMeta)
+			}
+			plan.RetireMeta[topic] = TidyRetireMeta{
+				SupersededBy: cleanSuper,
+				Reason:       cleanReason,
+			}
+		}
 		return true
 	}
 
 	for _, op := range ops {
 		target := strings.TrimSpace(op.TargetTopic)
 		if isProtectedDocName(target) {
+			recordPreSkip(target, ReasonProtectedDocument)
 			continue
 		}
 		switch op.Op {
@@ -450,19 +504,19 @@ func compileGuardedTidyOps(
 			for _, srcTopic := range op.SourceTopics {
 				srcClean := strings.TrimSpace(srcTopic)
 				if srcClean != "" && srcClean != target {
-					_ = queueRetire(srcClean)
+					_ = queueRetire(srcClean, target, op.Reason)
 				}
 			}
 
 		case TidyOpRetire:
-			_ = queueRetire(target)
+			_ = queueRetire(target, op.SupersededBy, op.Reason)
 
 		case TidyOpDemote:
 			ex, exists := existingByName[target]
 			if !exists || ex.Maintenance == MaintenanceManual {
 				continue
 			}
-			if queueRetire(target) {
+			if queueRetire(target, "", op.Reason) {
 				candSlug := sanitizeCandidateSlug("review-" + target)
 				if _, existsActive := existingByName[candSlug]; !existsActive {
 					if _, pending := pendingCandTopics[candSlug]; !pending {
@@ -731,10 +785,10 @@ func (s *Service) sessionJournalExists(sessionID string) bool {
 // readSessionUserTurnTexts extracts strictly pure-Owner user messages from
 // sessionID:
 //   - Rejects automation and delegation sessions completely.
-//   - Filters session_nodes to source_kind == "" || source_kind == "user" with
-//     empty source_connector_id, and NEVER falls back to raw .v4.jsonl scanning
-//     when session_nodes exist (preventing connector/webhook/mail turns from
-//     bypassing node provenance filters).
+//   - Filters session_nodes using isTrustedOwnerSourceKind with empty
+//     source_connector_id, and NEVER falls back to raw .v4.jsonl scanning when
+//     any session_nodes row exists for sessionID (preventing full-rewind or
+//     connector/webhook/mail turns from bypassing node provenance filters).
 //   - Strips <pasted_content>...</pasted_content>, fenced code blocks, and '>'
 //     Markdown blockquotes before returning text.
 func (s *Service) readSessionUserTurnTexts(ctx context.Context, sessionID string) []string {
@@ -754,30 +808,31 @@ func (s *Service) readSessionUserTurnTexts(ctx context.Context, sessionID string
 	}
 
 	sn := s.db.ReaderQuery.SessionNode
-	allNodes, nErr := sn.WithContext(ctx).
-		Where(
-			sn.SessionID.Eq(sessionID),
-			sn.IsOnActiveBranch.Eq(1),
-			sn.Kind.Eq(daljournal.KindItem),
-		).
-		Order(sn.Seq.Asc()).
-		Find()
-	if nErr != nil {
+	totalNodesCnt, cntErr := sn.WithContext(ctx).Where(sn.SessionID.Eq(sessionID)).Count()
+	if cntErr != nil {
 		return nil
 	}
 
 	var lines [][]byte
-	if len(allNodes) > 0 {
+	if totalNodesCnt > 0 {
+		allNodes, nErr := sn.WithContext(ctx).
+			Where(
+				sn.SessionID.Eq(sessionID),
+				sn.IsOnActiveBranch.Eq(1),
+				sn.Kind.Eq(daljournal.KindItem),
+			).
+			Order(sn.Seq.Asc()).
+			Find()
+		if nErr != nil {
+			return nil
+		}
 		fileLen := int64(len(raw))
 		for _, node := range allNodes {
 			if node.SourceConnectorID != nil && strings.TrimSpace(*node.SourceConnectorID) != "" {
 				continue
 			}
-			if node.SourceKind != nil {
-				sk := strings.ToLower(strings.TrimSpace(*node.SourceKind))
-				if sk != "" && sk != "user" {
-					continue
-				}
+			if node.SourceKind != nil && !isTrustedOwnerSourceKind(*node.SourceKind) {
+				continue
 			}
 			if node.ByteOffset < 0 || node.ByteLength <= 0 || node.ByteOffset+node.ByteLength > fileLen {
 				continue
@@ -827,8 +882,7 @@ func hasExternalRecordMetaSource(data json.RawMessage) bool {
 	if strings.TrimSpace(wrapper.Meta.SourceConnectorID) != "" || strings.TrimSpace(wrapper.Meta.ConnectorID) != "" {
 		return true
 	}
-	sk := strings.ToLower(strings.TrimSpace(wrapper.Meta.SourceKind))
-	return sk != "" && sk != "user"
+	return !isTrustedOwnerSourceKind(wrapper.Meta.SourceKind)
 }
 
 func extractUserTextFromItemData(data json.RawMessage) string {

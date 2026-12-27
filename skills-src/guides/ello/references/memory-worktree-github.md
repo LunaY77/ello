@@ -36,7 +36,7 @@ ello memory delete 'stale-notes' --expected-revision 2
 - **Monthly Closure Journals**: When a Work Item reaches `done` or `cancelled`, `ello-server` appends a one-line record to `bots/<owner_bot_id>/memory/journal/YYYY-MM.md` (excluded from `MEMORY.md`, searchable via `ello memory search`).
 - **Provenance & Anti-Poisoning Guardrails**:
   - Store only verified durable facts (owner preferences, architecture decisions, lessons learned). Live task status belongs in `ello items`, never in memory.
-  - The server stamps each topic's `source` from run provenance and blocks raw secrets or prompt-override strings before writing to disk (`policy.blocked`).
+  - The server stamps each topic's `source` from run provenance and blocks raw secrets or prompt-override strings before writing to disk (`common.policy_blocked`).
   - Runs tainted by untrusted external inputs (`connector`, `webhook`, `mail`, `automation`, `delegation`, `external_event`) cannot write directly to shared `project` memory or `type=feedback` Bot rules: writes are staged under `inferred/` and published as `memory_candidate` Inbox approvals for Owner review (`accept`, `edit_accept`, or `reject`).
   - Outside Agent Runs, pass `--bot <name|id>` for `--scope bot` or `--project <name|id>` for `--scope project`.
   - Do not pass both positional `<topic>`/`<query>` and `-t`/`-q` flags together (exit `2`).

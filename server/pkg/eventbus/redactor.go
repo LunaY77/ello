@@ -113,6 +113,26 @@ func (r *SecretRedactor) Redact(input string) string {
 	return r.RedactText(input)
 }
 
+// ContainsRegisteredSecret reports whether text contains any secret currently
+// registered in the dynamic SecretRegistry (including percent-encoded variants),
+// without evaluating broad static log-redaction heuristics.
+func (r *SecretRedactor) ContainsRegisteredSecret(text string) bool {
+	if r == nil || text == "" {
+		return false
+	}
+	variants := r.resolveDynamicVariants(nil)
+	for _, v := range variants {
+		if v.re == nil {
+			if strings.Contains(text, v.literal) {
+				return true
+			}
+		} else if v.re.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactText scrubs all static secret patterns and registered/extra dynamic
 // secrets in fixed deterministic order.
 func (r *SecretRedactor) RedactText(text string, extraSecrets ...string) string {

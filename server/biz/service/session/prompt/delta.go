@@ -35,18 +35,20 @@ const (
 // chat digest signatures. It is serialized into `sessions.frozen_prompt_meta_json`
 // and `sessions.last_synced_context_meta_json`.
 type ContextSnapshot struct {
-	RulesETag            string              `json:"rules_etag"`
-	RulesContent         string              `json:"rules_content,omitempty"`
-	SoulETag             string              `json:"soul_etag"`
-	SoulContent          string              `json:"soul_content,omitempty"`
-	BotMemoryETag        string              `json:"bot_memory_etag"`
-	BotMemoryLines       []string            `json:"bot_memory_lines,omitempty"`
-	ProjectMemoryETags   map[string]string   `json:"project_memory_etags,omitempty"`
-	ProjectMemoryLines   map[string][]string `json:"project_memory_lines,omitempty"`
-	TopicFingerprints    map[string]string   `json:"topic_fingerprints,omitempty"`
-	RuntimeSig           string              `json:"runtime_sig,omitempty"`
-	RuntimeSummary       string              `json:"runtime_summary,omitempty"`
-	ActiveChatsDigestSig string              `json:"active_chats_digest_sig,omitempty"`
+	RulesETag              string              `json:"rules_etag"`
+	RulesContent           string              `json:"rules_content,omitempty"`
+	SoulETag               string              `json:"soul_etag"`
+	SoulContent            string              `json:"soul_content,omitempty"`
+	BotMemoryETag          string              `json:"bot_memory_etag"`
+	BotMemoryLines         []string            `json:"bot_memory_lines,omitempty"`
+	ProjectMemoryETags     map[string]string   `json:"project_memory_etags,omitempty"`
+	ProjectMemoryLines     map[string][]string `json:"project_memory_lines,omitempty"`
+	TopicFingerprints      map[string]string   `json:"topic_fingerprints,omitempty"`
+	RuntimeSig             string              `json:"runtime_sig,omitempty"`
+	RuntimeSummary         string              `json:"runtime_summary,omitempty"`
+	ActiveChatsDigestSig   string              `json:"active_chats_digest_sig,omitempty"`
+	SyncedCompactionNodeID string              `json:"synced_compaction_node_id,omitempty"`
+	SyncedAnchorNodeID     string              `json:"synced_anchor_node_id,omitempty"`
 }
 
 // IsZero reports whether s has not yet captured an authoritative baseline.
@@ -288,41 +290,155 @@ func buildRuntimeBindingSummary(botName, botID string, in Input, botWorkspaceDir
 	return fmt.Sprintf("- Bot: %s (`%s`)\n- Workspace: %s\n- Execution policy: permission mode `%s`.", botName, botID, ws, permMode)
 }
 
-// RefreshMemoryBaseline updates only the memory-related fields (`BotMemoryETag`,
+// RefreshMemoryBaseline updates all memory-related fields (`BotMemoryETag`,
 // `BotMemoryLines`, `ProjectMemoryETags`, `ProjectMemoryLines`, and
 // `TopicFingerprints`) of prev from latest, leaving `RULES.md`, `SOUL.md`,
-// runtime binding, and active-chat baselines intact. Schedulers invoke this
-// after a session completes a solo turn in which the session itself modified
-// memory files so its own memory writes are not echoed back on the next turn.
+// runtime binding, and active-chat baselines intact.
 func RefreshMemoryBaseline(prev, latest ContextSnapshot) (ContextSnapshot, bool) {
-	changed := prev.BotMemoryETag != latest.BotMemoryETag ||
-		!maps.Equal(prev.ProjectMemoryETags, latest.ProjectMemoryETags) ||
-		!maps.Equal(prev.TopicFingerprints, latest.TopicFingerprints)
-	if !changed {
+	allProjects := make(map[string]struct{}, len(prev.ProjectMemoryETags)+len(latest.ProjectMemoryETags))
+	for pid := range prev.ProjectMemoryETags {
+		allProjects[pid] = struct{}{}
+	}
+	for pid := range latest.ProjectMemoryETags {
+		allProjects[pid] = struct{}{}
+	}
+	return RefreshMemoryBaselineScoped(prev, latest, true, allProjects)
+}
+
+// RefreshMemoryBaselineScoped selectively refreshes only the memory scopes
+// actually modified by the completed Run itself (Bot memory when refreshBot is
+// true, and/or each project ID listed in refreshProjectIDs), ensuring external
+// Owner UI/CLI edits, Inbox candidate approvals, or peer-Bot project writes
+// occurring during the Run are never silently swallowed.
+func RefreshMemoryBaselineScoped(
+	prev, latest ContextSnapshot,
+	refreshBot bool,
+	refreshProjectIDs map[string]struct{},
+) (ContextSnapshot, bool) {
+	if !refreshBot && len(refreshProjectIDs) == 0 {
 		return prev, false
 	}
+
 	out := prev
-	out.BotMemoryETag = latest.BotMemoryETag
-	out.BotMemoryLines = slices.Clone(latest.BotMemoryLines)
-	if len(latest.ProjectMemoryETags) > 0 {
-		out.ProjectMemoryETags = maps.Clone(latest.ProjectMemoryETags)
+	out.BotMemoryLines = slices.Clone(prev.BotMemoryLines)
+	if len(prev.ProjectMemoryETags) > 0 {
+		out.ProjectMemoryETags = maps.Clone(prev.ProjectMemoryETags)
 	} else {
 		out.ProjectMemoryETags = nil
 	}
-	if len(latest.ProjectMemoryLines) > 0 {
-		out.ProjectMemoryLines = make(map[string][]string, len(latest.ProjectMemoryLines))
-		for k, v := range latest.ProjectMemoryLines {
+	if len(prev.ProjectMemoryLines) > 0 {
+		out.ProjectMemoryLines = make(map[string][]string, len(prev.ProjectMemoryLines))
+		for k, v := range prev.ProjectMemoryLines {
 			out.ProjectMemoryLines[k] = slices.Clone(v)
 		}
 	} else {
 		out.ProjectMemoryLines = nil
 	}
-	if len(latest.TopicFingerprints) > 0 {
-		out.TopicFingerprints = maps.Clone(latest.TopicFingerprints)
+	if len(prev.TopicFingerprints) > 0 {
+		out.TopicFingerprints = maps.Clone(prev.TopicFingerprints)
 	} else {
 		out.TopicFingerprints = nil
 	}
+
+	changed := false
+
+	if refreshBot {
+		if out.BotMemoryETag != latest.BotMemoryETag {
+			out.BotMemoryETag = latest.BotMemoryETag
+			changed = true
+		}
+		if !slices.Equal(out.BotMemoryLines, latest.BotMemoryLines) {
+			out.BotMemoryLines = slices.Clone(latest.BotMemoryLines)
+			changed = true
+		}
+		if syncTopicFingerprintScope(&out, latest.TopicFingerprints, func(k string) bool {
+			return !strings.HasPrefix(k, "project:")
+		}) {
+			changed = true
+		}
+	}
+
+	for pid := range refreshProjectIDs {
+		if strings.TrimSpace(pid) == "" {
+			continue
+		}
+		latestETag, hasLatestETag := latest.ProjectMemoryETags[pid]
+		prevETag, hasPrevETag := out.ProjectMemoryETags[pid]
+		if hasLatestETag != hasPrevETag || prevETag != latestETag {
+			if hasLatestETag {
+				if out.ProjectMemoryETags == nil {
+					out.ProjectMemoryETags = make(map[string]string)
+				}
+				out.ProjectMemoryETags[pid] = latestETag
+			} else if out.ProjectMemoryETags != nil {
+				delete(out.ProjectMemoryETags, pid)
+			}
+			changed = true
+		}
+		latestLines, hasLatestLines := latest.ProjectMemoryLines[pid]
+		prevLines, hasPrevLines := out.ProjectMemoryLines[pid]
+		if hasLatestLines != hasPrevLines || !slices.Equal(prevLines, latestLines) {
+			if len(latestLines) > 0 {
+				if out.ProjectMemoryLines == nil {
+					out.ProjectMemoryLines = make(map[string][]string)
+				}
+				out.ProjectMemoryLines[pid] = slices.Clone(latestLines)
+			} else if out.ProjectMemoryLines != nil {
+				delete(out.ProjectMemoryLines, pid)
+			}
+			changed = true
+		}
+		prefix := "project:" + pid + "/"
+		if syncTopicFingerprintScope(&out, latest.TopicFingerprints, func(k string) bool {
+			return strings.HasPrefix(k, prefix)
+		}) {
+			changed = true
+		}
+	}
+
+	if len(out.ProjectMemoryETags) == 0 {
+		out.ProjectMemoryETags = nil
+	}
+	if len(out.ProjectMemoryLines) == 0 {
+		out.ProjectMemoryLines = nil
+	}
+	if len(out.TopicFingerprints) == 0 {
+		out.TopicFingerprints = nil
+	}
+	if !changed {
+		return prev, false
+	}
 	return out, true
+}
+
+func syncTopicFingerprintScope(
+	out *ContextSnapshot,
+	latest map[string]string,
+	match func(key string) bool,
+) bool {
+	changed := false
+	for k := range out.TopicFingerprints {
+		if !match(k) {
+			continue
+		}
+		if _, ok := latest[k]; !ok {
+			delete(out.TopicFingerprints, k)
+			changed = true
+		}
+	}
+	for k, v := range latest {
+		if !match(k) {
+			continue
+		}
+		if cur, ok := out.TopicFingerprints[k]; !ok || cur != v {
+			if out.TopicFingerprints == nil {
+				out.TopicFingerprints = make(map[string]string)
+			}
+			out.TopicFingerprints[k] = v
+			changed = true
+		}
+	}
+	return changed
 }
 
 // BuildContextDelta compares prev and curr snapshots (plus optional 48h active
@@ -410,14 +526,56 @@ func BuildContextDelta(prev, curr ContextSnapshot, activeChats []ActiveChatDiges
 			}
 		}
 		if chatsChanged {
-			blocks = append(blocks, truncateActiveChatsDigestBlock(activeChats, 600))
+			if chatBlock := truncateActiveChatsDigestBlock(activeChats, 600); chatBlock != "" {
+				blocks = append(blocks, chatBlock)
+			}
 		}
-		joined = strings.Join(blocks, "\n\n")
-		if utf8.RuneCountInString(joined) > MaxContextDeltaChars {
-			joined = truncateRunesWithEllipsis(joined, MaxContextDeltaChars)
+		joined = fitDeltaBlocksPreservingFences(blocks, MaxContextDeltaChars)
+		if joined == "" {
+			// Extreme fallback: emit one compact, guaranteed-closed fenced summary.
+			joined = renderMinimalFencedDeltaFallback(rulesChanged || runtimeChanged, soulChanged, botMemChanged || projMemChanged || topicsChanged, chatsChanged)
 		}
 	}
 	return joined, true
+}
+
+// fitDeltaBlocksPreservingFences joins as many high-priority complete blocks as
+// fit strictly within maxRunes without ever slicing across a fenced block.
+func fitDeltaBlocksPreservingFences(blocks []string, maxRunes int) string {
+	var kept []string
+	used := 0
+	for _, blk := range blocks {
+		if blk == "" {
+			continue
+		}
+		blkRunes := utf8.RuneCountInString(blk)
+		sep := 0
+		if len(kept) > 0 {
+			sep = 2 // "\n\n"
+		}
+		if used+sep+blkRunes <= maxRunes {
+			kept = append(kept, blk)
+			used += sep + blkRunes
+		}
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+func renderMinimalFencedDeltaFallback(rules, soul, memory, chats bool) string {
+	var changed []string
+	if rules {
+		changed = append(changed, "RULES.md / runtime bindings")
+	}
+	if soul {
+		changed = append(changed, "SOUL.md")
+	}
+	if memory {
+		changed = append(changed, "MEMORY.md / memory topics (run `ello memory search`)")
+	}
+	if chats {
+		changed = append(changed, "recent active peer chats")
+	}
+	return "[Ello context update]\n" + FenceQuotedText("Updated externally: "+strings.Join(changed, "; ")+".")
 }
 
 func renderRulesDeltaBlock(curr ContextSnapshot, rulesChanged, runtimeChanged bool, maxRunes int) string {
@@ -511,12 +669,26 @@ func renderMemoryDeltaBlock(
 
 	if projMemChanged {
 		projIDs := collectSortedMapKeys2(prev.ProjectMemoryETags, curr.ProjectMemoryETags)
+		changedProjIDs := make([]string, 0, len(projIDs))
 		for _, pid := range projIDs {
-			if prev.ProjectMemoryETags[pid] == curr.ProjectMemoryETags[pid] {
-				continue
+			if prev.ProjectMemoryETags[pid] != curr.ProjectMemoryETags[pid] {
+				changedProjIDs = append(changedProjIDs, pid)
 			}
-			label := fmt.Sprintf("Project `MEMORY.md` (`%s`)", pid)
-			parts = append(parts, formatMemoryIndexDiff(label, prev.ProjectMemoryLines[pid], curr.ProjectMemoryLines[pid], max(140, itemBudget/max(1, len(projIDs)))))
+		}
+		const maxExpandedProjects = 4
+		if len(changedProjIDs) <= maxExpandedProjects {
+			for _, pid := range changedProjIDs {
+				label := fmt.Sprintf("Project `MEMORY.md` (`%s`)", pid)
+				parts = append(parts, formatMemoryIndexDiff(label, prev.ProjectMemoryLines[pid], curr.ProjectMemoryLines[pid], max(120, itemBudget/max(1, len(changedProjIDs)))))
+			}
+		} else {
+			for _, pid := range changedProjIDs[:maxExpandedProjects] {
+				label := fmt.Sprintf("Project `MEMORY.md` (`%s`)", pid)
+				parts = append(parts, formatMemoryIndexDiff(label, prev.ProjectMemoryLines[pid], curr.ProjectMemoryLines[pid], max(96, itemBudget/maxExpandedProjects)))
+			}
+			overflow := changedProjIDs[maxExpandedProjects:]
+			parts = append(parts, "Additional project `MEMORY.md` updates (use `ello memory search --scope project`):\n"+
+				FenceQuotedText(formatBoundedNameList(overflow, 12)))
 		}
 	}
 

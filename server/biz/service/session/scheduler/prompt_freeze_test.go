@@ -286,6 +286,7 @@ func TestFourHarnessesPrefixFreezeDeltaInjectionActiveChatsZeroEchoAndRebuild(t 
 					0o600,
 				)
 				_ = os.WriteFile(filepath.Join(botDir, "memory", "self-note.md"), []byte("Written by self"), 0o600)
+				sched.RecordMemoryMutation(req.RunID, "bot", req.BotID)
 				var ref *string
 				if req.HarnessID != sse.HarnessNative {
 					v := fmt.Sprintf("ref_%s_%s", req.HarnessID, req.SessionID)
@@ -376,11 +377,12 @@ func TestFourHarnessesPrefixFreezeDeltaInjectionActiveChatsZeroEchoAndRebuild(t 
 				}
 			}
 
-			// 6. External thread silent recreation refreshes frozen prompt snapshot in SQLite.
+			// 6. External thread silent recreation refreshes frozen prompt snapshot in SQLite
+			//    and preserves the 48h active peer chats digest for the recreated first turn.
 			if reqs[3].RefreshSystemPrompt == nil {
 				t.Fatal("expected RefreshSystemPrompt callback to be wired")
 			}
-			refreshedPrompt, err := reqs[3].RefreshSystemPrompt(ctx)
+			refreshedPrompt, refreshedDelta, err := reqs[3].RefreshSystemPrompt(ctx)
 			if err != nil {
 				t.Fatalf("RefreshSystemPrompt: %v", err)
 			}
@@ -388,6 +390,9 @@ func TestFourHarnessesPrefixFreezeDeltaInjectionActiveChatsZeroEchoAndRebuild(t 
 				if !strings.Contains(refreshedPrompt, want) {
 					t.Fatalf("refreshed SystemPrompt missing %q:\n%s", want, refreshedPrompt)
 				}
+			}
+			if !strings.Contains(refreshedDelta, "WAL Pool Investigation") {
+				t.Fatalf("expected RefreshSystemPrompt to preserve 48h active peer chat digest for rebuilt turn, got:\n%s", refreshedDelta)
 			}
 			freezeAfterRebuild, err := sched.loadSessionPromptFreezeState(ctx, sessID)
 			if err != nil || freezeAfterRebuild.FrozenPromptText != refreshedPrompt {
@@ -490,6 +495,8 @@ func TestZeroEchoWithMemoryServiceWritePatchArchiveAndExternalArchiveDelta(t *te
 		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp}),
 		Clock:           func() time.Time { return fixedNow },
 	})
+	defer sched.Close()
+	memSvc.SetOnMemoryMutation(sched.RecordMemoryMutation)
 
 	// Turn 1: establish frozen prompt prefix and baseline.
 	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "in_me_1", Text: "Turn 1"}, DeliveryAuto, "user", nil); err != nil {
@@ -594,5 +601,389 @@ func TestZeroEchoWithMemoryServiceWritePatchArchiveAndExternalArchiveDelta(t *te
 	}
 	if strings.Contains(reqs[3].ContextDeltaMarkdown, "archive.md") {
 		t.Fatalf("Turn 4 delta must not report reserved archive.md as a readable memory topic:\n%s", reqs[3].ContextDeltaMarkdown)
+	}
+}
+
+func TestZeroEchoDoesNotSwallowConcurrentOwnerOrPeerProjectEdits(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	fixedNow := time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC)
+	pair, err := dal.Open(ctx, dal.Options{
+		Path:  filepath.Join(tmp, "ello.sqlite"),
+		Clock: func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	memSvc, err := memory.NewService(pair, tmp, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(pair, store)
+
+	botID := "bot_01NB1"
+	projID := "proj_01NB1"
+	sessID := "sess_01NB1"
+	nowISO := dal.FormatISO(fixedNow)
+
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "ScopedEchoBot", NameKey: "scopedechobot",
+			DefaultHarnessID: string(sse.HarnessNative), DefaultPermissionMode: "smart_auto",
+			CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projID, Name: "ello", RootPath: tmp, DefaultBotID: &botID,
+			CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, SessionKind: "project", BotID: botID, ProjectID: &projID,
+			HarnessID: string(sse.HarnessNative), Title: "Scoped Zero Echo",
+			CreatedAt: nowISO, UpdatedAt: nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+	_, _ = memSvc.EnsureBotLayout(ctx, botID, "# ScopedEchoBot\n")
+
+	runner := &freezeLifecycleRunner{}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:              pair,
+		Journal:         jCoord,
+		Runner:          runner,
+		Bus:             sse.NewEventBus(sse.BusOptions{}),
+		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp}),
+		Clock:           func() time.Time { return fixedNow },
+	})
+	defer sched.Close()
+	memSvc.SetOnMemoryMutation(sched.RecordMemoryMutation)
+
+	// Turn 1: establish initial freeze baseline.
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "nb1_1", Text: "Turn 1"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("wait turn 1: %v", err)
+	}
+
+	// Turn 2: solo Run does NOT write memory, while Owner edits Bot memory & Project memory concurrently.
+	runner.setOnWait(func(_ RunExecRequest) (RunOutcome, error) {
+		_, _ = memSvc.PutBotTopic(ctx, botID, "owner-mid-run", memory.PutTopicInput{
+			Description: "Owner UI edit during solo run",
+			Type:        memory.TypeReference,
+			Body:        "Owner wrote this while run was active.",
+		})
+		_, _ = memSvc.PutProjectTopic(ctx, projID, "peer-mid-run", memory.PutTopicInput{
+			Description: "Peer bot project edit during solo run",
+			Type:        memory.TypeProject,
+			Body:        "Another bot updated project rules.",
+		})
+		return RunOutcome{Status: RunStatusCompleted, AssistantText: "Done without writing memory."}, nil
+	})
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "nb1_2", Text: "Turn 2"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("wait turn 2: %v", err)
+	}
+
+	// Turn 3: MUST deliver BOTH concurrent external memory edits (zero swallowing!).
+	// During Turn 3, this Run writes ONLY Bot memory while Owner edits Project memory concurrently.
+	runner.setOnWait(func(req RunExecRequest) (RunOutcome, error) {
+		caller := memory.WriteCaller{IsAgentRun: true, BotID: req.BotID, SessionID: req.SessionID, RunID: req.RunID}
+		_, _ = memSvc.PutBotTopic(ctx, botID, "self-only-bot", memory.PutTopicInput{
+			Description: "Self bot memory",
+			Type:        memory.TypeReference,
+			Body:        "Self-written bot fact.",
+			Caller:      caller,
+		})
+		_, _ = memSvc.PutProjectTopic(ctx, projID, "external-proj-concurrent", memory.PutTopicInput{
+			Description: "External concurrent project edit",
+			Type:        memory.TypeProject,
+			Body:        "External owner project update.",
+		})
+		return RunOutcome{Status: RunStatusCompleted, AssistantText: "Wrote bot memory only."}, nil
+	})
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "nb1_3", Text: "Turn 3"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("wait turn 3: %v", err)
+	}
+
+	// Turn 4: Bot self-write has ZERO echo, while concurrent external Project edit IS delivered!
+	runner.setOnWait(nil)
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "nb1_4", Text: "Turn 4"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("turn 4: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("wait turn 4: %v", err)
+	}
+
+	reqs := runner.captured()
+	if len(reqs) != 4 {
+		t.Fatalf("captured %d requests, want 4", len(reqs))
+	}
+	for _, want := range []string{"owner-mid-run", "peer-mid-run"} {
+		if !strings.Contains(reqs[2].ContextDeltaMarkdown, want) {
+			t.Fatalf("Turn 3 swallowed concurrent external edit %q:\n%s", want, reqs[2].ContextDeltaMarkdown)
+		}
+	}
+	if strings.Contains(reqs[3].ContextDeltaMarkdown, "self-only-bot") {
+		t.Fatalf("Turn 4 echoed self-written bot memory:\n%s", reqs[3].ContextDeltaMarkdown)
+	}
+	if !strings.Contains(reqs[3].ContextDeltaMarkdown, "external-proj-concurrent") {
+		t.Fatalf("Turn 4 swallowed concurrent external project edit:\n%s", reqs[3].ContextDeltaMarkdown)
+	}
+}
+
+func TestCompactionAndRewindPreserveMidSessionPromptDeltasAndReadonlyProjectFairness(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	fixedNow := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	pair, err := dal.Open(ctx, dal.Options{
+		Path:  filepath.Join(tmp, "ello.sqlite"),
+		Clock: func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(pair, store)
+
+	nowISO := dal.FormatISO(fixedNow)
+	emptyBotID := "bot_01EMPTY"
+	emptySessID := "sess_01EMPTY"
+	mainBotID := "bot_01COMPREW"
+	mainSessID := "sess_01COMPREW"
+	memberProjID := "proj_01MEMBER"
+	roProjID := "proj_01READONLY"
+
+	botDir := filepath.Join(tmp, "bots", mainBotID)
+	memberMemDir := filepath.Join(tmp, "projects", memberProjID, "memory")
+	roMemDir := filepath.Join(tmp, "projects", roProjID, "memory")
+	for _, dir := range []string{
+		filepath.Join(botDir, "memory"),
+		filepath.Join(botDir, "workspace"),
+		filepath.Join(tmp, "bots", emptyBotID, "workspace"),
+		memberMemDir,
+		roMemDir,
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("# CompRew Bot\n\nSoul V1.\n"), 0o600); err != nil {
+		t.Fatalf("write SOUL V1: %v", err)
+	}
+	var botLines, memberLines, roLines []string
+	for i := 1; i <= 140; i++ {
+		botLines = append(botLines, fmt.Sprintf("- Bot memory fact %03d", i))
+	}
+	for i := 1; i <= 120; i++ {
+		memberLines = append(memberLines, fmt.Sprintf("- Member project fact %03d", i))
+	}
+	for i := 1; i <= 60; i++ {
+		roLines = append(roLines, fmt.Sprintf("- Readonly project fact %03d", i))
+	}
+	if err := os.WriteFile(filepath.Join(botDir, "MEMORY.md"), []byte(strings.Join(botLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write bot MEMORY.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memberMemDir, "MEMORY.md"), []byte(strings.Join(memberLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write member project MEMORY.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(roMemDir, "MEMORY.md"), []byte(strings.Join(roLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write readonly project MEMORY.md: %v", err)
+	}
+
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, b := range []*model.Bot{
+			{ID: emptyBotID, Name: "EmptyBot", NameKey: "emptybot", DefaultHarnessID: string(sse.HarnessNative), DefaultPermissionMode: "smart_auto", CreatedAt: nowISO, UpdatedAt: nowISO},
+			{ID: mainBotID, Name: "CompRewBot", NameKey: "comprewbot", DefaultHarnessID: string(sse.HarnessNative), DefaultPermissionMode: "smart_auto", CreatedAt: nowISO, UpdatedAt: nowISO},
+		} {
+			if err := tx.Bot.WithContext(ctx).Create(b); err != nil {
+				return nil, err
+			}
+		}
+		for _, p := range []*model.Project{
+			{ID: memberProjID, Name: "MemberRepo", RootPath: filepath.Join(tmp, "repo-member"), CreatedAt: nowISO, UpdatedAt: nowISO},
+			{ID: roProjID, Name: "ReadonlyRepo", RootPath: filepath.Join(tmp, "repo-readonly"), CreatedAt: nowISO, UpdatedAt: nowISO},
+		} {
+			if err := tx.Project.WithContext(ctx).Create(p); err != nil {
+				return nil, err
+			}
+		}
+		for _, bp := range []*model.BotProject{
+			{BotID: mainBotID, ProjectID: memberProjID, AccessRole: "member", CreatedAt: nowISO},
+			{BotID: mainBotID, ProjectID: roProjID, AccessRole: "readonly", CreatedAt: nowISO},
+		} {
+			if err := tx.BotProject.WithContext(ctx).Create(bp); err != nil {
+				return nil, err
+			}
+		}
+		for _, s := range []*model.Session{
+			{ID: emptySessID, SessionKind: "home", BotID: emptyBotID, HarnessID: string(sse.HarnessNative), Title: "Empty", CreatedAt: nowISO, UpdatedAt: nowISO},
+			{ID: mainSessID, SessionKind: "home", BotID: mainBotID, HarnessID: string(sse.HarnessNative), Title: "CompRew", CreatedAt: nowISO, UpdatedAt: nowISO},
+		} {
+			if err := tx.Session.WithContext(ctx).Create(s); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	runner := &freezeLifecycleRunner{}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:              pair,
+		Journal:         jCoord,
+		Runner:          runner,
+		Bus:             sse.NewEventBus(sse.BusOptions{}),
+		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp, MaxMemoryTokens: 100000}),
+		Clock:           func() time.Time { return fixedNow },
+	})
+	defer sched.Close()
+
+	// 1. Brand new empty Bot with zero memory and zero 48h active peer chats -> zero delta noise.
+	if _, err := sched.SubmitMessage(ctx, emptySessID, RunInputItem{InputID: "emp_1", Text: "Hello"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("empty turn 1: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, emptySessID); err != nil {
+		t.Fatalf("wait empty turn 1: %v", err)
+	}
+	if _, err := sched.SubmitMessage(ctx, emptySessID, RunInputItem{InputID: "emp_2", Text: "Follow up"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("empty turn 2: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, emptySessID); err != nil {
+		t.Fatalf("wait empty turn 2: %v", err)
+	}
+
+	// 2. Multi-project (member + readonly) fair injection on Turn 1.
+	if _, err := sched.SubmitMessage(ctx, mainSessID, RunInputItem{InputID: "cr_1", Text: "Turn 1"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("main turn 1: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, mainSessID); err != nil {
+		t.Fatalf("wait main turn 1: %v", err)
+	}
+
+	// 3. Mid-session edit to SOUL.md and Bot MEMORY.md -> synced on Turn 2.
+	if err := os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("# CompRew Bot\n\nSoul V2 critical persona update.\n"), 0o600); err != nil {
+		t.Fatalf("write SOUL V2: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(botDir, "MEMORY.md"), []byte(strings.Join(append(botLines[:2], "- 2026-12-27 Mid-session critical memory V2."), "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write MEMORY V2: %v", err)
+	}
+	if _, err := sched.SubmitMessage(ctx, mainSessID, RunInputItem{InputID: "cr_2", Text: "Turn 2"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("main turn 2: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, mainSessID); err != nil {
+		t.Fatalf("wait main turn 2: %v", err)
+	}
+
+	// Capture Turn 2's synced anchor node before compaction/rewind.
+	freezeAfterT2, err := sched.loadSessionPromptFreezeState(ctx, mainSessID)
+	if err != nil {
+		t.Fatalf("load freeze state after T2: %v", err)
+	}
+	snapAfterT2, ok := parseContextSnapshotJSON(freezeAfterT2.LastSyncedContextMetaJSON)
+	if !ok || snapAfterT2.SyncedAnchorNodeID == "" {
+		t.Fatalf("expected SyncedAnchorNodeID recorded after Turn 2 delta sync, got %+v", snapAfterT2)
+	}
+
+	// 4. Compaction happens -> Turn 3 MUST re-emit V2 diff against frozen V1 without losing SOUL/MEMORY V2!
+	if _, err := jCoord.AppendCompaction(ctx, mainSessID, "Compacted turns 1-2.", snapAfterT2.SyncedAnchorNodeID, 5000); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+	if _, err := sched.SubmitMessage(ctx, mainSessID, RunInputItem{InputID: "cr_3", Text: "Turn 3 after compaction"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("main turn 3: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, mainSessID); err != nil {
+		t.Fatalf("wait main turn 3: %v", err)
+	}
+
+	// Turn 4 (no further compaction or edits) must have ZERO redundant re-injection.
+	if _, err := sched.SubmitMessage(ctx, mainSessID, RunInputItem{InputID: "cr_4", Text: "Turn 4 steady"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("main turn 4: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, mainSessID); err != nil {
+		t.Fatalf("wait main turn 4: %v", err)
+	}
+
+	// 5. Rewind invalidates the synced anchor node (is_on_active_branch = 0) -> Turn 5 MUST re-emit V2 diff!
+	freezeAfterT3, err := sched.loadSessionPromptFreezeState(ctx, mainSessID)
+	if err != nil {
+		t.Fatalf("load freeze state after T3: %v", err)
+	}
+	snapAfterT3, _ := parseContextSnapshotJSON(freezeAfterT3.LastSyncedContextMetaJSON)
+	if _, err := pair.WriterQuery.SessionNode.WithContext(ctx).
+		Where(pair.WriterQuery.SessionNode.SessionID.Eq(mainSessID), pair.WriterQuery.SessionNode.NodeID.Eq(snapAfterT3.SyncedAnchorNodeID)).
+		Update(pair.WriterQuery.SessionNode.IsOnActiveBranch, 0); err != nil {
+		t.Fatalf("simulate rewind on synced anchor: %v", err)
+	}
+	if _, err := sched.SubmitMessage(ctx, mainSessID, RunInputItem{InputID: "cr_5", Text: "Turn 5 after rewind"}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("main turn 5: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, mainSessID); err != nil {
+		t.Fatalf("wait main turn 5: %v", err)
+	}
+
+	reqs := runner.captured()
+	if len(reqs) != 7 {
+		t.Fatalf("captured %d requests, want 7 (2 empty + 5 main)", len(reqs))
+	}
+	// Empty bot turns 1 & 2 have zero delta noise.
+	if reqs[0].ContextDeltaMarkdown != "" || reqs[1].ContextDeltaMarkdown != "" {
+		t.Fatalf("expected zero delta noise on empty bot, got t1=%q t2=%q", reqs[0].ContextDeltaMarkdown, reqs[1].ContextDeltaMarkdown)
+	}
+	// Main Turn 1 includes Bot Memory + Member project + Readonly project fairly.
+	mainFrozen := reqs[2].SystemPrompt
+	for _, want := range []string{"### Bot Memory", "MemberRepo", "Member project fact 001", "ReadonlyRepo", "Readonly project fact 001"} {
+		if !strings.Contains(mainFrozen, want) {
+			t.Fatalf("Turn 1 SystemPrompt missing %q (readonly/multi-project fair injection):\n%s", want, mainFrozen)
+		}
+	}
+	// All 5 main turns preserve frozen SystemPrompt byte-for-byte.
+	for i := 3; i < 7; i++ {
+		if reqs[i].SystemPrompt != mainFrozen {
+			t.Fatalf("main turn %d SystemPrompt drifted from frozen prefix", i-1)
+		}
+	}
+	// Turn 3 (index 4, after compaction) MUST re-emit V2 SOUL & MEMORY updates.
+	for _, want := range []string{"[Ello soul update]", "Soul V2 critical persona update.", "[Ello memory update]", "Mid-session critical memory V2."} {
+		if !strings.Contains(reqs[4].ContextDeltaMarkdown, want) {
+			t.Fatalf("post-compaction Turn 3 missing %q:\n%s", want, reqs[4].ContextDeltaMarkdown)
+		}
+	}
+	// Turn 4 (index 5, steady state after post-compaction re-sync) MUST be empty.
+	if reqs[5].ContextDeltaMarkdown != "" {
+		t.Fatalf("Turn 4 expected empty delta after post-compaction sync, got:\n%s", reqs[5].ContextDeltaMarkdown)
+	}
+	// Turn 5 (index 6, after rewind) MUST re-emit V2 SOUL & MEMORY updates.
+	for _, want := range []string{"[Ello soul update]", "Soul V2 critical persona update.", "[Ello memory update]", "Mid-session critical memory V2."} {
+		if !strings.Contains(reqs[6].ContextDeltaMarkdown, want) {
+			t.Fatalf("post-rewind Turn 5 missing %q:\n%s", want, reqs[6].ContextDeltaMarkdown)
+		}
 	}
 }

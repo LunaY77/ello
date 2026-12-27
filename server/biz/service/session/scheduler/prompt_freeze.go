@@ -29,14 +29,54 @@ type sessionPromptFreezeState struct {
 // advancement, external thread-recreation refreshes, and post-run solo memory
 // zero-echo baseline updates across a single Run lifecycle.
 type runPromptSyncPlan struct {
-	mu                sync.Mutex
-	sessionID         string
-	isBtw             bool
-	promptInput       sessionprompt.Input
-	initialFreeze     bool
-	rebuilt           bool
-	committedSnap     sessionprompt.ContextSnapshot
-	pendingSyncedSnap *sessionprompt.ContextSnapshot
+	mu                   sync.Mutex
+	sessionID            string
+	isBtw                bool
+	promptInput          sessionprompt.Input
+	turnCompactionNodeID string
+	turnAnchorNodeID     string
+	initialFreeze        bool
+	rebuilt              bool
+	committedSnap        sessionprompt.ContextSnapshot
+	pendingSyncedSnap    *sessionprompt.ContextSnapshot
+}
+
+func (s *RunScheduler) latestActiveCompactionNodeID(ctx context.Context, sessionID string) string {
+	if s == nil || s.db == nil || s.db.ReaderDB == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	var nodeID string
+	row := s.db.ReaderDB.WithContext(ctx).Raw(
+		`SELECT node_id FROM session_nodes WHERE session_id = ? AND is_on_active_branch = 1 AND kind = 'compaction' ORDER BY seq DESC LIMIT 1`,
+		sessionID,
+	).Row()
+	if err := row.Scan(&nodeID); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(nodeID)
+}
+
+func (s *RunScheduler) isSessionNodeOnActiveBranch(ctx context.Context, sessionID, nodeID string) bool {
+	if s == nil || s.db == nil || s.db.ReaderDB == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(nodeID) == "" {
+		return true
+	}
+	var active int
+	row := s.db.ReaderDB.WithContext(ctx).Raw(
+		`SELECT is_on_active_branch FROM session_nodes WHERE session_id = ? AND node_id = ? LIMIT 1`,
+		sessionID,
+		strings.TrimSpace(nodeID),
+	).Row()
+	if err := row.Scan(&active); err != nil {
+		return false
+	}
+	return active == 1
+}
+
+func resolveSessionAnchorNodeID(sessRow *model.Session) string {
+	if sessRow == nil || sessRow.ActiveHeadNodeID == nil {
+		return ""
+	}
+	return strings.TrimSpace(*sessRow.ActiveHeadNodeID)
 }
 
 func (s *RunScheduler) loadSessionPromptFreezeState(ctx context.Context, sessionID string) (sessionPromptFreezeState, error) {
@@ -287,13 +327,18 @@ func (s *RunScheduler) resolvePromptAndDelta(
 			"session_id", sessRow.ID, "run_id", active.runID, "error", fErr)
 	}
 	prevSnap, hasValidSynced := parseContextSnapshotJSON(freezeState.LastSyncedContextMetaJSON)
+	frozenSnap, hasValidFrozen := parseContextSnapshotJSON(freezeState.FrozenPromptMetaJSON)
 	activeChats := s.queryRecentActiveBotChats(ctx, sessRow.BotID, sessRow.ID)
 	activeSig := sessionprompt.ActiveChatsSignature(activeChats)
+	latestCompactionID := s.latestActiveCompactionNodeID(ctx, sessRow.ID)
+	turnAnchorID := resolveSessionAnchorNodeID(sessRow)
 
 	plan = &runPromptSyncPlan{
-		sessionID:   sessRow.ID,
-		isBtw:       sessRow.SessionKind == "btw",
-		promptInput: promptIn,
+		sessionID:            sessRow.ID,
+		isBtw:                sessRow.SessionKind == "btw",
+		promptInput:          promptIn,
+		turnCompactionNodeID: latestCompactionID,
+		turnAnchorNodeID:     turnAnchorID,
 	}
 
 	if shouldFreezeFreshPrompt(sessRow, active.harnessID, harnessRef, freezeState, hasValidSynced) {
@@ -305,6 +350,8 @@ func (s *RunScheduler) resolvePromptAndDelta(
 		}
 		currSnap := asm.CaptureContextSnapshot(promptIn)
 		currSnap.ActiveChatsDigestSig = activeSig
+		currSnap.SyncedCompactionNodeID = latestCompactionID
+		currSnap.SyncedAnchorNodeID = turnAnchorID
 
 		systemPrompt = assembled.PersistentText
 		firstRunPrompt = assembled.FirstRunText
@@ -324,10 +371,31 @@ func (s *RunScheduler) resolvePromptAndDelta(
 	// Continuation turn: preserve frozen SystemPrompt byte-for-byte for 100% KV cache stability.
 	systemPrompt = freezeState.FrozenPromptText
 	currSnap := asm.CaptureContextSnapshot(promptIn)
-	delta, changed := sessionprompt.BuildContextDelta(prevSnap, currSnap, activeChats)
+	currSnap.SyncedCompactionNodeID = latestCompactionID
+	currSnap.SyncedAnchorNodeID = turnAnchorID
+
+	// Detect history compaction or DAG rewind since the last synced delta.
+	// When earlier wire-only [Ello ... update] blocks were compacted or rewound
+	// away, diff against frozenSnap (the exact prompt baked into SystemPrompt)
+	// so mid-session SOUL/RULES/MEMORY updates are re-emitted cleanly on this turn.
+	compactionAdvanced := latestCompactionID != "" && latestCompactionID != prevSnap.SyncedCompactionNodeID
+	anchorRewound := prevSnap.SyncedAnchorNodeID != "" && !s.isSessionNodeOnActiveBranch(ctx, sessRow.ID, prevSnap.SyncedAnchorNodeID)
+
+	diffBaseline := prevSnap
+	if (compactionAdvanced || anchorRewound) && hasValidFrozen {
+		diffBaseline = frozenSnap
+		diffBaseline.ActiveChatsDigestSig = ""
+	}
+
+	delta, changed := sessionprompt.BuildContextDelta(diffBaseline, currSnap, activeChats)
 	currSnap.ActiveChatsDigestSig = activeSig
 	if changed {
 		contextDeltaMD = delta
+		snapCopy := currSnap
+		plan.pendingSyncedSnap = &snapCopy
+	} else if compactionAdvanced || anchorRewound {
+		// History reconciled cleanly against frozenSnap with zero delta; advance
+		// compaction/anchor cursors so subsequent turns stay fast-path clean.
 		snapCopy := currSnap
 		plan.pendingSyncedSnap = &snapCopy
 	}
@@ -335,24 +403,32 @@ func (s *RunScheduler) resolvePromptAndDelta(
 	return systemPrompt, "", contextDeltaMD, plan
 }
 
-func (s *RunScheduler) makePromptRebuildRefresher(plan *runPromptSyncPlan) func(ctx context.Context) (string, error) {
+func (s *RunScheduler) makePromptRebuildRefresher(plan *runPromptSyncPlan) func(ctx context.Context) (string, string, error) {
 	if s == nil || plan == nil {
 		return nil
 	}
-	return func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, string, error) {
 		asm := s.getPromptAssembler()
 		if asm == nil {
-			return "", nil
+			return "", "", nil
 		}
 		refreshIn := plan.promptInput
 		refreshIn.FirstRun = false
 		assembled, err := asm.Assemble(ctx, refreshIn)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		freshSnap := asm.CaptureContextSnapshot(refreshIn)
+		freshSnap.SyncedCompactionNodeID = s.latestActiveCompactionNodeID(ctx, plan.sessionID)
+		freshSnap.SyncedAnchorNodeID = plan.turnAnchorNodeID
 		activeChats := s.queryRecentActiveBotChats(ctx, refreshIn.BotID, plan.sessionID)
-		freshSnap.ActiveChatsDigestSig = sessionprompt.ActiveChatsSignature(activeChats)
+		activeChatsDelta := sessionprompt.FormatActiveChatsDigest(activeChats)
+		// Only advance ActiveChatsDigestSig when returning the digest to ride
+		// along with the recreated thread's first turn; otherwise keep it empty
+		// so the next turn still delivers active peer chats if any appear.
+		if activeChatsDelta != "" {
+			freshSnap.ActiveChatsDigestSig = sessionprompt.ActiveChatsSignature(activeChats)
+		}
 
 		plan.mu.Lock()
 		plan.rebuilt = true
@@ -364,7 +440,7 @@ func (s *RunScheduler) makePromptRebuildRefresher(plan *runPromptSyncPlan) func(
 			s.logger.WarnContext(ctx, "failed to update frozen prompt on thread recreation",
 				"session_id", plan.sessionID, "error", sErr)
 		}
-		return assembled.PersistentText, nil
+		return assembled.PersistentText, activeChatsDelta, nil
 	}
 }
 
@@ -406,10 +482,24 @@ func (s *RunScheduler) refreshPostRunSelfMemoryBaseline(
 	plan *runPromptSyncPlan,
 	outcome RunOutcome,
 ) {
-	if s == nil || plan == nil || plan.isBtw || outcome.Status != RunStatusCompleted {
+	if s == nil || active == nil || plan == nil || plan.isBtw || outcome.Status != RunStatusCompleted {
 		return
 	}
-	if !s.wasSoloBotRun(active) {
+	active.mu.Lock()
+	wroteBot := active.selfWroteBotMemory && !active.externalTouchedBotMemory
+	var refreshProjects map[string]struct{}
+	for pid := range active.selfWroteProjects {
+		if _, ext := active.externalTouchedProjects[pid]; !ext {
+			if refreshProjects == nil {
+				refreshProjects = make(map[string]struct{})
+			}
+			refreshProjects[pid] = struct{}{}
+		}
+	}
+	active.mu.Unlock()
+
+	refreshBot := wroteBot && s.wasSoloBotRun(active)
+	if !refreshBot && len(refreshProjects) == 0 {
 		return
 	}
 	asm := s.getPromptAssembler()
@@ -419,8 +509,14 @@ func (s *RunScheduler) refreshPostRunSelfMemoryBaseline(
 	postSnap := asm.CaptureContextSnapshot(plan.promptInput)
 
 	plan.mu.Lock()
-	updated, changed := sessionprompt.RefreshMemoryBaseline(plan.committedSnap, postSnap)
+	updated, changed := sessionprompt.RefreshMemoryBaselineScoped(plan.committedSnap, postSnap, refreshBot, refreshProjects)
 	if changed {
+		if plan.turnAnchorNodeID != "" {
+			updated.SyncedAnchorNodeID = plan.turnAnchorNodeID
+		}
+		if latestComp := s.latestActiveCompactionNodeID(context.WithoutCancel(ctx), plan.sessionID); latestComp != "" {
+			updated.SyncedCompactionNodeID = latestComp
+		}
 		plan.committedSnap = updated
 	}
 	plan.mu.Unlock()

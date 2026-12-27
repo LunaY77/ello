@@ -192,7 +192,7 @@ func (h *codexHandle) refreshPromptForRecreatedThread(ctx context.Context) {
 	if h.req.RefreshSystemPrompt == nil {
 		return
 	}
-	freshSP, err := h.req.RefreshSystemPrompt(ctx)
+	freshSP, freshDelta, err := h.req.RefreshSystemPrompt(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "codex failed to refresh frozen system prompt on thread recreation",
 			"session_id", h.req.SessionID,
@@ -203,7 +203,7 @@ func (h *codexHandle) refreshPromptForRecreatedThread(ctx context.Context) {
 	}
 	if trimmed := strings.TrimSpace(freshSP); trimmed != "" {
 		h.req.SystemPrompt = trimmed
-		h.req.ContextDeltaMarkdown = ""
+		h.req.ContextDeltaMarkdown = strings.TrimSpace(freshDelta)
 	}
 }
 

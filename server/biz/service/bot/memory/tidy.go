@@ -196,6 +196,15 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	started := time.Now()
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
+		if ctx.Err() != nil {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if fallbackRow, fErr := s.db.ReaderQuery.MemoryTidyRun.WithContext(cleanCtx).
+				Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First(); fErr == nil && fallbackRow.Status == string(TidyStatusRunning) {
+				_ = s.finishTidyRunTx(cleanCtx, tidyRunID, fallbackRow.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, 0)
+			}
+			return nil, err
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
@@ -230,6 +239,11 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	if plan.BaseGeneration != nil {
 		botRow, bErr := s.requireBot(ctx, fresh.BotID)
 		if bErr != nil {
+			durationMS := max(int64(0), time.Since(started).Milliseconds())
+			if failErr := s.finishTidyRunTx(ctx, tidyRunID, fresh.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS); failErr != nil {
+				s.logger.ErrorContext(ctx, "memory tidy: failed to persist failed status after bot lookup error",
+					"tidy_run_id", tidyRunID, "bot_id", fresh.BotID, "lookup_error", bErr, "persist_error", failErr)
+			}
 			return nil, bErr
 		}
 		if botRow.MemoryGeneration != *plan.BaseGeneration {
@@ -277,6 +291,9 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 		durationMS,
 	); err != nil {
 		return nil, err
+	}
+	if changesCount > 0 {
+		s.notifyMemoryMutation(WriteCaller{}, "bot", fresh.BotID)
 	}
 	return s.GetTidyRun(ctx, fresh.BotID, tidyRunID)
 }
@@ -422,6 +439,7 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 		return nil, err
 	}
 
+	s.notifyMemoryMutation(WriteCaller{}, "bot", botID)
 	return &UndoTidyResult{
 		TidyRunID:             tidyRunID,
 		BotID:                 botID,
@@ -536,6 +554,14 @@ func buildGenerationDriftedSummary(botID string, topicsBefore []*parsedTopicFile
 	for _, name := range plan.Deletes {
 		addSkip(name, ReasonMemoryGenerationChanged)
 	}
+	for _, pre := range plan.PreSkipped {
+		key := pre.URI + "|" + pre.ReasonCode
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		summary.Skipped = append(summary.Skipped, pre)
+	}
 	return summary
 }
 
@@ -605,6 +631,14 @@ func (s *Service) applyTidyMutations(
 		if t.Maintenance == MaintenanceManual {
 			skip(t.Name, ReasonManualMaintenance)
 		}
+	}
+	for _, pre := range plan.PreSkipped {
+		key := pre.URI + "|" + pre.ReasonCode
+		if _, exists := skippedSeen[key]; exists {
+			continue
+		}
+		skippedSeen[key] = struct{}{}
+		summary.Skipped = append(summary.Skipped, pre)
 	}
 
 	nowISO := s.db.NowISO()
@@ -696,7 +730,16 @@ func (s *Service) applyTidyMutations(
 			continue
 		}
 		beforeRev := existing.Revision
-		if _, err := archiveTopicInSandboxDir(s.sandbox, memRel, name, &beforeRev, "", "retired by memory tidy", nowISO, true); err != nil {
+		meta := plan.RetireMeta[name]
+		supersededBy := strings.TrimSpace(meta.SupersededBy)
+		if supersededBy == name || (supersededBy != "" && ValidateTopicName(supersededBy) != nil) {
+			supersededBy = ""
+		}
+		reason := strings.TrimSpace(meta.Reason)
+		if reason == "" {
+			reason = "retired by memory tidy"
+		}
+		if _, err := archiveTopicInSandboxDir(s.sandbox, memRel, name, &beforeRev, supersededBy, reason, nowISO, true); err != nil {
 			if errors.Is(err, errno.RevisionConflict) {
 				skip(name, "concurrent_modification")
 				continue

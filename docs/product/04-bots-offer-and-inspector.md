@@ -188,7 +188,7 @@ erDiagram
   - `GET /v1/bots/:bot_id/projects` / `PUT /v1/bots/:bot_id/projects/:project_id` / `DELETE /v1/bots/:bot_id/projects/:project_id`：多工作目录读写/只读授权管理。
   - GitHub 策略与飞书 ACL：`GET/PUT /v1/connectors/github/policy`、`GET/POST /v1/connectors/:cid/bot-acl`、`PUT/DELETE /v1/connectors/:cid/bot-acl/:bot_id`。
   - `GET /v1/bots/:bot_id/soul` / `PUT /v1/bots/:bot_id/soul`：基于强 `expected_etag` 读写 `$ELLO_HOME/bots/<bot_id>/SOUL.md`。
-  - `GET/PUT /v1/bots/:bot_id/memory-index`、`GET /v1/bots/:bot_id/memory`、`GET/PUT/DELETE /v1/bots/:bot_id/memory/:topic`、`POST /v1/bots/:bot_id/memory/tidy`、`GET /v1/projects/:project_id/memory`：双层记忆与项目记忆读写。
+  - `GET /v1/bots/:bot_id/memory-index`（只读派生索引）、`GET /v1/bots/:bot_id/memory`、`GET/PUT/DELETE /v1/bots/:bot_id/memory/:topic`、`POST /v1/bots/:bot_id/memory/tidy`、`GET /v1/projects/:project_id/memory`：双层记忆与项目记忆读写。
   - `POST /v1/sessions/:sid/bot-offers/:offer_id`：请求 `{ action: "accept" | "approve" | "reject" | "dismiss", expected_revision?, expected_args_hash?, override_proposal? }`，服务端在同一 `WriteTx` 内以 `inbox_items` CAS 原子完成建 Bot、授连接器、落盘终态、发 Global SSE 与发起方空闲唤醒；已取消或已终态直接返回 `409 collab.already_resolved`。
 
 ### 5.2 Agent Run 作用域接口（统一 `/v1/*` + `RoleAgentRun` 回环鉴权）
