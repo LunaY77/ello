@@ -153,7 +153,9 @@ func ValidateRunRequest(req core.RunRequest) error {
 			return err
 		}
 	}
-	if strings.ContainsRune(req.SystemPrompt, '\x00') || strings.ContainsRune(req.FirstRunPrompt, '\x00') {
+	if strings.ContainsRune(req.SystemPrompt, '\x00') ||
+		strings.ContainsRune(req.FirstRunPrompt, '\x00') ||
+		strings.ContainsRune(req.ContextDeltaMarkdown, '\x00') {
 		return errno.InvalidRequest.WithMessage("Claude system prompt must not contain NUL bytes.")
 	}
 	return nil
@@ -201,7 +203,9 @@ func (a *Adapter) BuildArgv(req core.RunRequest) []string {
 	if req.PromptSuggestions {
 		argv = append(argv, "--prompt-suggestions=true")
 	}
-	if sp := combineClaudeSystemPrompt(req.SystemPrompt, req.FirstRunPrompt); sp != "" && !strings.ContainsRune(sp, '\x00') {
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !strings.ContainsRune(sp, '\x00') {
+		// Always pass strictly the frozen req.SystemPrompt across both initial
+		// and --resume invocations so Claude's system prompt prefix never drifts.
 		// Single-token `--flag=value` ensures Markdown bullets (`- item`) are never parsed as flags.
 		argv = append(argv, "--append-system-prompt="+sp)
 	}
@@ -214,17 +218,29 @@ func (a *Adapter) BuildArgv(req core.RunRequest) []string {
 	return argv
 }
 
-func combineClaudeSystemPrompt(persistent, firstRun string) string {
-	p := strings.TrimSpace(persistent)
-	fr := strings.TrimSpace(firstRun)
-	switch {
-	case p != "" && fr != "":
-		return p + "\n\n" + fr
-	case p != "":
-		return p
-	default:
-		return fr
+func formatClaudeInitialTurnText(req core.RunRequest, images []core.ResolvedImageInput) string {
+	isResume := req.HarnessRef != nil && strings.TrimSpace(*req.HarnessRef) != ""
+	promptText := core.RenderRunInputs(req.Inputs)
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		promptText = strings.TrimSpace(promptText + "\n\n" + imgPaths)
 	}
+	if hm := strings.TrimSpace(req.HandoffMarkdown); hm != "" {
+		promptText = strings.TrimSpace(hm + "\n\n" + promptText)
+	}
+	if cd := strings.TrimSpace(req.ContextDeltaMarkdown); cd != "" {
+		promptText = strings.TrimSpace(cd + "\n\n" + promptText)
+	}
+	if !isResume {
+		if fr := strings.TrimSpace(req.FirstRunPrompt); fr != "" {
+			prefix := "<ello_first_run>\n" + fr + "\n</ello_first_run>"
+			if promptText == "" {
+				promptText = prefix
+			} else {
+				promptText = prefix + "\n\n" + promptText
+			}
+		}
+	}
+	return promptText
 }
 
 // Start spawns the Claude CLI child process bound to proc.TreeGuard, sends
@@ -246,13 +262,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	}
 
 	images := core.ExtractRunInputImages(req.Inputs, req.ScratchDir)
-	promptText := core.RenderRunInputs(req.Inputs)
-	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
-		promptText = strings.TrimSpace(promptText + "\n\n" + imgPaths)
-	}
-	if req.HandoffMarkdown != "" {
-		promptText = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + promptText)
-	}
+	promptText := formatClaudeInitialTurnText(req, images)
 	frameBytes, mErr := formatClaudeUserFrame(promptText, images)
 	if mErr != nil {
 		_ = mp.ForceKill()

@@ -132,6 +132,7 @@ func (a *Adapter) launchHandle(
 		Model:           modelName,
 		MaxOutputTokens: maxOut,
 		ReasoningEffort: req.Effort,
+		CacheControl:    &agent.CacheControl{Type: "ephemeral"},
 		Tools:           reg,
 		Approval:        approvalHook,
 		Compactor:       compactor,
@@ -310,38 +311,29 @@ func isSafeSingleSegment(id string) bool {
 	return trimmed != "" && trimmed != "." && trimmed != ".." && !strings.ContainsAny(trimmed, `/\:`)
 }
 
+// buildSystemMessages emits strictly the frozen host SystemPrompt so upstream
+// LLM prefix KV caches remain 100% stable across turns. Turn-scoped payloads
+// (`FirstRunPrompt`, `ContextDeltaMarkdown`, and `HandoffMarkdown`) are never
+// concatenated into the system message; they ride along on the inbound user
+// message constructed by prepareNativeTurnInput.
 func (a *Adapter) buildSystemMessages(ctx context.Context, req core.RunRequest, redactor *eventbus.SecretRedactor) []agent.Message {
-	var parts []string
-	hasHostPrompt := false
 	if s := strings.TrimSpace(req.SystemPrompt); s != "" {
-		parts = append(parts, s)
-		hasHostPrompt = true
+		return []agent.Message{agent.NewSystemMessage(s)}
 	}
-	if fr := strings.TrimSpace(req.FirstRunPrompt); fr != "" {
-		parts = append(parts, fr)
-	}
-	// When PromptAssembler already populated req.SystemPrompt, SOUL.md is
-	// already included and secret-redacted; never re-read or duplicate raw
-	// SOUL.md. Only standalone callers without a host prompt fall back to
-	// reading SOUL.md (always scrubbed via redactor).
-	if !hasHostPrompt && a.domain.Memory != nil && req.BotID != "" {
+	// When no host SystemPrompt was assembled (e.g. standalone unit callers),
+	// fall back to reading redacted SOUL.md once.
+	if a.domain.Memory != nil && req.BotID != "" {
 		if soul, err := a.domain.Memory.ReadSoul(ctx, req.BotID); err == nil && soul != nil {
 			soulText := strings.TrimSpace(soul.Content)
 			if redactor != nil {
 				soulText = strings.TrimSpace(redactor.RedactText(soulText))
 			}
 			if soulText != "" {
-				parts = append(parts, soulText)
+				return []agent.Message{agent.NewSystemMessage(soulText)}
 			}
 		}
 	}
-	if h := strings.TrimSpace(req.HandoffMarkdown); h != "" {
-		parts = append(parts, h)
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	return []agent.Message{agent.NewSystemMessage(strings.Join(parts, "\n\n"))}
+	return nil
 }
 
 // RunID returns the active run identifier.
@@ -523,10 +515,12 @@ func detectChangedFiles(messages []agent.Message) bool {
 
 // prepareNativeTurnInput constructs either a multimodal agent.Message (when
 // req.Inputs contains `input_image` attachments) or a merged plain-text prompt
-// string for loop.Engine.Run.
+// string for loop.Engine.Run, prepending transient turn-scoped blocks
+// (`FirstRunPrompt`, `ContextDeltaMarkdown`, `HandoffMarkdown`) to the inbound
+// user message without mutating persisted `.v4.jsonl` user turns.
 func prepareNativeTurnInput(req core.RunRequest) (*agent.Message, string) {
 	images := core.ExtractRunInputImages(req.Inputs, req.ScratchDir)
-	text := mergeNativeInputs(req)
+	text := buildNativeTurnPromptText(req)
 	if len(images) == 0 {
 		return nil, text
 	}
@@ -548,6 +542,23 @@ func prepareNativeTurnInput(req core.RunRequest) (*agent.Message, string) {
 		RunID: req.RunID,
 	}
 	return &msg, ""
+}
+
+func buildNativeTurnPromptText(req core.RunRequest) string {
+	blocks := make([]string, 0, 4)
+	if fr := strings.TrimSpace(req.FirstRunPrompt); fr != "" {
+		blocks = append(blocks, "<ello_first_run>\n"+fr+"\n</ello_first_run>")
+	}
+	if cd := strings.TrimSpace(req.ContextDeltaMarkdown); cd != "" {
+		blocks = append(blocks, cd)
+	}
+	if hm := strings.TrimSpace(req.HandoffMarkdown); hm != "" {
+		blocks = append(blocks, hm)
+	}
+	if userText := mergeNativeInputs(req); userText != "" {
+		blocks = append(blocks, userText)
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 func mergeNativeInputs(req core.RunRequest) string {
@@ -1560,12 +1571,13 @@ func (r *nativeSubagentRunner) RunSubagent(ctx context.Context, subReq builtin.S
 	})
 	state := loop.NewRunState(subID, []agent.Message{sysMsg}, nil, maxTurns, 0, sink)
 	eng, err := loop.NewEngine(loop.Config{
-		Provider: r.provider,
-		Model:    r.model,
-		Tools:    childReg,
-		Approval: r.approval,
-		WorkDir:  r.workDir,
-		Guard:    loop.GuardConfig{MaxTurns: maxTurns},
+		Provider:     r.provider,
+		Model:        r.model,
+		CacheControl: &agent.CacheControl{Type: "ephemeral"},
+		Tools:        childReg,
+		Approval:     r.approval,
+		WorkDir:      r.workDir,
+		Guard:        loop.GuardConfig{MaxTurns: maxTurns},
 	})
 	if err != nil {
 		return builtin.SubagentResponse{}, err

@@ -320,6 +320,63 @@ type botMemoryBridge struct {
 	projectID string
 }
 
+// Search queries Bot or bound Project memory topics through memory.Service.InternalSearch.
+func (m *botMemoryBridge) Search(ctx context.Context, input builtin.MemorySearchInput) (builtin.MemorySearchResult, error) {
+	if m.svc == nil || m.botID == "" {
+		return builtin.MemorySearchResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	scope, err := builtin.NormalizeMemoryScope(input.Scope)
+	if err != nil {
+		return builtin.MemorySearchResult{}, err
+	}
+	var projPtr *string
+	if trimmedProj := strings.TrimSpace(m.projectID); trimmedProj != "" {
+		projPtr = &trimmedProj
+	}
+	if scope == builtin.MemoryScopeProject && projPtr == nil {
+		return builtin.MemorySearchResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
+	}
+	// IncludeArchive and IncludeSessions are accepted on builtin.MemorySearchInput
+	// and forwarded once extended archive/session search options are active.
+	res, err := m.svc.InternalSearch(ctx, m.botID, projPtr, input.Query, input.Limit, scope)
+	if err != nil {
+		return builtin.MemorySearchResult{}, err
+	}
+	if res == nil {
+		return builtin.MemorySearchResult{Scope: scope}, nil
+	}
+	count := max(len(res.Items), len(res.Hits))
+	hits := make([]builtin.MemorySearchHit, 0, count)
+	for i := range count {
+		var h builtin.MemorySearchHit
+		h.Scope = res.Scope
+		if i < len(res.Items) {
+			it := res.Items[i]
+			h.Topic = it.Topic
+			h.Description = it.Description
+			h.Type = it.Type
+			h.Revision = it.Revision
+			h.Path = it.URI
+			if it.Scope != "" {
+				h.Scope = it.Scope
+			}
+		}
+		if i < len(res.Hits) {
+			sh := res.Hits[i]
+			if sh.Path != "" {
+				h.Path = sh.Path
+			}
+			h.Snippet = sh.Snippet
+			h.Score = sh.Score
+		}
+		hits = append(hits, h)
+	}
+	return builtin.MemorySearchResult{
+		Scope: res.Scope,
+		Hits:  hits,
+	}, nil
+}
+
 // List returns visible Bot memory topic summaries and, when projectID is bound,
 // shared project memory topic summaries tagged with Scope="project".
 func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, error) {
@@ -337,7 +394,7 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 			Type:        string(it.Type),
 			Description: it.Description,
 			Revision:    it.Revision,
-			Scope:       "global",
+			Scope:       builtin.MemoryScopeBot,
 			UpdatedAt:   it.UpdatedAt,
 		})
 	}
@@ -349,7 +406,7 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 					Type:        string(it.Type),
 					Description: it.Description,
 					Revision:    it.Revision,
-					Scope:       "project",
+					Scope:       builtin.MemoryScopeProject,
 					UpdatedAt:   it.UpdatedAt,
 				})
 			}
@@ -371,15 +428,15 @@ func (m *botMemoryBridge) Read(ctx context.Context, name string) (builtin.Memory
 		if err != nil {
 			return builtin.MemoryEntry{}, err
 		}
-		return toBuiltinMemoryEntry(detail, "project"), nil
+		return toBuiltinMemoryEntry(detail, builtin.MemoryScopeProject), nil
 	}
 	detail, err := m.svc.GetBotTopic(ctx, m.botID, trimmed)
 	if err == nil && detail != nil {
-		return toBuiltinMemoryEntry(detail, "global"), nil
+		return toBuiltinMemoryEntry(detail, builtin.MemoryScopeBot), nil
 	}
 	if strings.TrimSpace(m.projectID) != "" && errors.Is(err, errno.NotFound) {
 		if projDetail, pErr := m.svc.GetProjectTopic(ctx, m.projectID, trimmed); pErr == nil && projDetail != nil {
-			return toBuiltinMemoryEntry(projDetail, "project"), nil
+			return toBuiltinMemoryEntry(projDetail, builtin.MemoryScopeProject), nil
 		}
 	}
 	return builtin.MemoryEntry{}, err
@@ -415,7 +472,11 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 		detail *memory.TopicDetail
 		err    error
 	)
-	if input.Scope == "project" {
+	scope, sErr := builtin.NormalizeMemoryScope(input.Scope)
+	if sErr != nil {
+		return builtin.MemoryWriteResult{}, sErr
+	}
+	if scope == builtin.MemoryScopeProject {
 		if strings.TrimSpace(m.projectID) == "" {
 			return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
 		}

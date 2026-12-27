@@ -54,8 +54,8 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 	if cfg.HTTPClient != nil {
 		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))
 	}
-	for k, v := range cfg.ExtraHeaders {
-		opts = append(opts, option.WithHeader(k, v))
+	for _, k := range sortedHeaderKeys(cfg.ExtraHeaders) {
+		opts = append(opts, option.WithHeader(k, cfg.ExtraHeaders[k]))
 	}
 	return &OpenAIProvider{
 		client:          openai.NewClient(opts...),
@@ -84,9 +84,13 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req agent.StreamRequest) (<
 }
 
 func (p *OpenAIProvider) requestOptions(req agent.StreamRequest) []option.RequestOption {
-	var opts []option.RequestOption
-	for k, v := range req.ExtraHeaders {
-		opts = append(opts, option.WithHeader(k, v))
+	keys := sortedHeaderKeys(req.ExtraHeaders)
+	if len(keys) == 0 {
+		return nil
+	}
+	opts := make([]option.RequestOption, 0, len(keys))
+	for _, k := range keys {
+		opts = append(opts, option.WithHeader(k, req.ExtraHeaders[k]))
 	}
 	return opts
 }

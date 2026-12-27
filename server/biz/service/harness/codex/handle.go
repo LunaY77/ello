@@ -137,6 +137,7 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 					h.mu.Lock()
 					h.useFallbackHandoff = true
 					h.mu.Unlock()
+					h.refreshPromptForRecreatedThread(ctx)
 					core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
 						Code:    "HARNESS_REWIND_RECREATED",
 						Message: "Codex thread rollback was unavailable; started a fresh thread with pre-rewind context summary.",
@@ -152,6 +153,7 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 			h.mu.Lock()
 			h.useFallbackHandoff = true
 			h.mu.Unlock()
+			h.refreshPromptForRecreatedThread(ctx)
 			slog.WarnContext(ctx, "codex thread not found during resume; starting fresh thread",
 				"session_id", h.req.SessionID,
 				"run_id", h.runID,
@@ -186,6 +188,25 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 	return tid, true, nil
 }
 
+func (h *codexHandle) refreshPromptForRecreatedThread(ctx context.Context) {
+	if h.req.RefreshSystemPrompt == nil {
+		return
+	}
+	freshSP, err := h.req.RefreshSystemPrompt(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "codex failed to refresh frozen system prompt on thread recreation",
+			"session_id", h.req.SessionID,
+			"run_id", h.runID,
+			"error", err,
+		)
+		return
+	}
+	if trimmed := strings.TrimSpace(freshSP); trimmed != "" {
+		h.req.SystemPrompt = trimmed
+		h.req.ContextDeltaMarkdown = ""
+	}
+}
+
 // formatCodexTurnPrompt builds the wire text for `turn/start`, attaching the
 // one-shot FirstRunPrompt only on a newly started thread without writing it to
 // `.v4.jsonl` or persisting it in thread-level `developerInstructions`.
@@ -205,6 +226,9 @@ func formatCodexTurnPrompt(
 	handoff := mergeCodexHandoffMarkdown(req.HandoffMarkdown, req.FallbackHandoffMarkdown, useFallbackHandoff)
 	if handoff != "" {
 		prompt = strings.TrimSpace(handoff + "\n\n" + prompt)
+	}
+	if cd := strings.TrimSpace(req.ContextDeltaMarkdown); cd != "" {
+		prompt = strings.TrimSpace(cd + "\n\n" + prompt)
 	}
 	if !isNewThread {
 		return prompt

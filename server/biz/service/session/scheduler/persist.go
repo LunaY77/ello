@@ -348,6 +348,8 @@ func buildPostRunSessionAssigns(tx *query.Query, sessRow *model.Session, outcome
 			s.HarnessRef.Value(*outcome.HarnessRef),
 			s.HarnessRefStale.Value(0),
 		)
+	} else if sessRow.HarnessRefStale != 0 && outcome.Status == RunStatusCompleted {
+		assigns = append(assigns, s.HarnessRefStale.Value(0))
 	}
 	if outcome.ContextTokens > 0 {
 		assigns = append(assigns,

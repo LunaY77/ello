@@ -198,6 +198,60 @@ type fakeCallbacks struct {
 	entries map[string]MemoryEntry
 }
 
+type fakeMemoryStoreAdapter struct {
+	cb         *fakeCallbacks
+	lastSearch MemorySearchInput
+}
+
+func (m *fakeMemoryStoreAdapter) Search(_ context.Context, in MemorySearchInput) (MemorySearchResult, error) {
+	m.lastSearch = in
+	var hits []MemorySearchHit
+	needle := strings.ToLower(strings.TrimSpace(in.Query))
+	for _, e := range m.cb.entries {
+		entryScope := e.Scope
+		if entryScope == "" || entryScope == "global" {
+			entryScope = MemoryScopeBot
+		}
+		if entryScope != in.Scope {
+			continue
+		}
+		if strings.Contains(strings.ToLower(e.Name), needle) ||
+			strings.Contains(strings.ToLower(e.Description), needle) ||
+			strings.Contains(strings.ToLower(e.Body), needle) {
+			hits = append(hits, MemorySearchHit{
+				Topic:       e.Name,
+				Description: e.Description,
+				Type:        e.Type,
+				Revision:    e.Revision,
+				Path:        "ello://" + in.Scope + "/memory/" + e.Name,
+				Scope:       in.Scope,
+				Snippet:     e.Body,
+				Score:       1.0,
+			})
+		}
+		if in.Limit > 0 && len(hits) >= in.Limit {
+			break
+		}
+	}
+	return MemorySearchResult{Scope: in.Scope, Hits: hits}, nil
+}
+
+func (m *fakeMemoryStoreAdapter) List(ctx context.Context) ([]MemoryEntry, error) {
+	return m.cb.List(ctx)
+}
+
+func (m *fakeMemoryStoreAdapter) Read(ctx context.Context, name string) (MemoryEntry, error) {
+	return m.cb.Read(ctx, name)
+}
+
+func (m *fakeMemoryStoreAdapter) Write(ctx context.Context, in MemoryWriteInput) (MemoryWriteResult, error) {
+	return m.cb.Write(ctx, in)
+}
+
+func (m *fakeMemoryStoreAdapter) Delete(ctx context.Context, name, expectedRev string) (MemoryWriteResult, error) {
+	return m.cb.Delete(ctx, name, expectedRev)
+}
+
 func (f *fakeCallbacks) List(_ context.Context) ([]MemoryEntry, error) {
 	out := make([]MemoryEntry, 0, len(f.entries))
 	for _, e := range f.entries {
@@ -215,7 +269,18 @@ func (f *fakeCallbacks) Read(_ context.Context, name string) (MemoryEntry, error
 }
 
 func (f *fakeCallbacks) Write(_ context.Context, in MemoryWriteInput) (MemoryWriteResult, error) {
-	f.entries[in.Name] = MemoryEntry{Name: in.Name, Type: in.Type, Description: in.Description, Body: in.Body, Revision: "r1"}
+	key := in.Name
+	if in.Scope == MemoryScopeProject {
+		key = "project:" + in.Name
+	}
+	f.entries[key] = MemoryEntry{
+		Name:        in.Name,
+		Type:        in.Type,
+		Description: in.Description,
+		Body:        in.Body,
+		Scope:       in.Scope,
+		Revision:    "r1",
+	}
 	return MemoryWriteResult{Name: in.Name, Operation: "created", Revision: "r1"}, nil
 }
 
@@ -259,6 +324,7 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(skillDir, "demo", skill.SkillFileName), []byte("---\nname: demo\ndescription: Demo skill\n---\nSteps here"), 0o644)
 
 	cb := &fakeCallbacks{entries: make(map[string]MemoryEntry)}
+	memStore := &fakeMemoryStoreAdapter{cb: cb}
 	ledger := compaction.NewWorkingLedger(nil, nil)
 	reg, err := tool.NewRegistry()
 	if err != nil {
@@ -266,7 +332,7 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 	}
 	err = RegisterAll(reg, Dependencies{
 		WorkDir:        dir,
-		Memory:         cb,
+		Memory:         memStore,
 		Plan:           ledger,
 		Skills:         skill.NewLoader([]skill.SourceDir{{Level: skill.LevelProject, Dir: skillDir}}, nil),
 		SubagentRunner: cb,
@@ -276,8 +342,8 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterAll failed: %v", err)
 	}
-	if len(reg.Names()) != 17 {
-		t.Fatalf("expected 17 registered builtin tools when all deps set, got %d: %v", len(reg.Names()), reg.Names())
+	if len(reg.Names()) != 18 {
+		t.Fatalf("expected 18 registered builtin tools when all deps set, got %d: %v", len(reg.Names()), reg.Names())
 	}
 
 	// Verify nil optional capabilities (SubagentRunner, Tasks, WebSearcher) are omitted.
@@ -288,8 +354,8 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 	if err := RegisterAll(minimalReg, Dependencies{WorkDir: dir}); err != nil {
 		t.Fatalf("RegisterAll minimal failed: %v", err)
 	}
-	if len(minimalReg.Names()) != 12 {
-		t.Fatalf("expected 12 core builtin tools without optional deps, got %d: %v", len(minimalReg.Names()), minimalReg.Names())
+	if len(minimalReg.Names()) != 13 {
+		t.Fatalf("expected 13 core builtin tools without optional deps, got %d: %v", len(minimalReg.Names()), minimalReg.Names())
 	}
 	for _, omitted := range []string{"spawn_subagent", "task_status", "task_wait", "task_cancel", "web_search"} {
 		if _, ok := minimalReg.Get(omitted); ok {
@@ -297,14 +363,61 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 		}
 	}
 
-	// Memory round-trip.
+	// Memory round-trip (bot + project scopes, memory_search, and global -> bot alias).
 	mw, _ := reg.Get("memory_write")
-	if _, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"rule","description":"d","type":"feedback","body":"b"}`)); err != nil {
-		t.Fatalf("memory_write failed: %v", err)
+	if _, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"rule","description":"d","type":"feedback","body":"prefer synctest"}`)); err != nil {
+		t.Fatalf("memory_write default bot scope failed: %v", err)
+	}
+	if _, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"global_alias","description":"d2","type":"user","body":"mapped to bot","scope":"global"}`)); err != nil {
+		t.Fatalf("memory_write global->bot alias failed: %v", err)
+	}
+	if cb.entries["global_alias"].Scope != "bot" {
+		t.Fatalf("expected global scope to map to bot, got %q", cb.entries["global_alias"].Scope)
+	}
+	if _, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"arch","description":"proj arch","type":"project","body":"dual pool sqlite","scope":"project"}`)); err != nil {
+		t.Fatalf("memory_write project scope failed: %v", err)
 	}
 	mr, _ := reg.Get("memory_read")
 	if res, err := mr.Execute(context.Background(), json.RawMessage(`{"name":"rule"}`)); err != nil || !strings.Contains(res.Content, "rev r1") {
-		t.Fatalf("memory_read failed: %v %s", err, res.Content)
+		t.Fatalf("memory_read bot scope failed: %v %s", err, res.Content)
+	}
+	if res, err := mr.Execute(context.Background(), json.RawMessage(`{"name":"arch","scope":"project"}`)); err != nil || !strings.Contains(res.Content, "dual pool sqlite") {
+		t.Fatalf("memory_read project scope failed: %v %s", err, res.Content)
+	}
+	ms, ok := reg.Get("memory_search")
+	if !ok {
+		t.Fatal("expected memory_search tool to be registered")
+	}
+	for _, toolName := range []string{"memory_search", "memory_read", "memory_write", "memory_delete"} {
+		tl, exists := reg.Get(toolName)
+		if !exists {
+			t.Fatalf("missing tool %s", toolName)
+		}
+		schemaStr := string(tl.Schema())
+		if !strings.Contains(schemaStr, `["bot", "project"]`) && !strings.Contains(schemaStr, `["bot","project"]`) {
+			t.Fatalf("tool %s schema must advertise [\"bot\", \"project\"] enum: %s", toolName, schemaStr)
+		}
+		if strings.Contains(schemaStr, `"global"`) {
+			t.Fatalf("tool %s schema must not advertise non-canonical \"global\" enum: %s", toolName, schemaStr)
+		}
+	}
+	searchRes, err := ms.Execute(context.Background(), json.RawMessage(`{"query":"synctest","scope":"bot","limit":5,"include_archive":true,"include_sessions":true}`))
+	if err != nil || !strings.Contains(searchRes.Content, "rule") {
+		t.Fatalf("memory_search bot scope failed: err=%v content=%q", err, searchRes.Content)
+	}
+	if !memStore.lastSearch.IncludeArchive || !memStore.lastSearch.IncludeSessions || memStore.lastSearch.Limit != 5 || memStore.lastSearch.Scope != "bot" {
+		t.Fatalf("memory_search options not forwarded: %+v", memStore.lastSearch)
+	}
+	projSearchRes, err := ms.Execute(context.Background(), json.RawMessage(`{"query":"sqlite","scope":"project"}`))
+	if err != nil || !strings.Contains(projSearchRes.Content, "arch") {
+		t.Fatalf("memory_search project scope failed: err=%v content=%q", err, projSearchRes.Content)
+	}
+	md, _ := reg.Get("memory_delete")
+	if _, err := md.Execute(context.Background(), json.RawMessage(`{"name":"arch","expected_revision":"r1","scope":"project"}`)); err != nil {
+		t.Fatalf("memory_delete project scope failed: %v", err)
+	}
+	if _, stillThere := cb.entries["project:arch"]; stillThere {
+		t.Fatal("expected project:arch to be deleted")
 	}
 
 	// Plan update writes to WorkingLedger.
@@ -518,6 +631,9 @@ type staticMemoryStore struct {
 	res MemoryWriteResult
 }
 
+func (s staticMemoryStore) Search(context.Context, MemorySearchInput) (MemorySearchResult, error) {
+	return MemorySearchResult{}, nil
+}
 func (s staticMemoryStore) List(context.Context) ([]MemoryEntry, error) { return nil, nil }
 func (s staticMemoryStore) Read(context.Context, string) (MemoryEntry, error) {
 	return MemoryEntry{}, nil

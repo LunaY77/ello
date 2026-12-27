@@ -696,3 +696,122 @@ func TestMultimodalImagePartsAcrossAllProviders(t *testing.T) {
 		t.Fatalf("OpenAI Responses payload missing input_image: %s", respRaw)
 	}
 }
+
+func TestProviderPayloadByteDeterminismAcross20Iterations(t *testing.T) {
+	t.Parallel()
+
+	tools := []agent.ToolDefinition{
+		{
+			Name:        "memory_search",
+			Description: "Search memory",
+			Parameters: json.RawMessage(`{
+				"additionalProperties": false,
+				"required": ["query"],
+				"type": "object",
+				"properties": {
+					"scope": {"type": "string", "enum": ["bot", "project"]},
+					"query": {"type": "string", "minLength": 1},
+					"limit": {"type": "integer", "minimum": 1, "maximum": 50},
+					"include_archive": {"type": "boolean"}
+				}
+			}`),
+		},
+		{
+			Name:        "edit",
+			Description: "Edit file",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"replace_all": {"type": "boolean"},
+					"new_string": {"type": "string"},
+					"old_string": {"type": "string"},
+					"file_path": {"type": "string"}
+				},
+				"required": ["file_path", "old_string", "new_string"],
+				"additionalProperties": false
+			}`),
+		},
+	}
+	msgs := []agent.Message{
+		agent.NewSystemMessage("Frozen host system prompt prefix."),
+		agent.NewUserMessage("Inspect memory."),
+		agent.NewAssistantMessage("", agent.ToolCall{
+			ID:        "call_det_1",
+			Name:      "memory_search",
+			Arguments: `{"query":"sqlite","scope":"bot","limit":5}`,
+		}),
+		agent.NewToolMessage("call_det_1", "memory_search", "1 match", agent.OutcomeSuccess, nil),
+		agent.NewUserMessage("[Ello memory update]\n<<<\nAdded:\n- fact\n>>>\n\nNext question"),
+	}
+	req := agent.StreamRequest{
+		Model:           "claude-sonnet-4-5",
+		Messages:        msgs,
+		Tools:           tools,
+		MaxOutputTokens: 4096,
+		ReasoningEffort: "medium",
+		CacheControl:    &agent.CacheControl{Type: "ephemeral"},
+		ExtraHeaders: map[string]string{
+			"X-Zeta":  "3",
+			"X-Alpha": "1",
+			"X-Mid":   "2",
+		},
+	}
+
+	var (
+		refAnt    string
+		refChat   string
+		refResp   string
+		refGemini string
+		refHdrs   string
+	)
+	for iter := range 20 {
+		antBytes, err := json.Marshal(buildAnthropicParams(req.Model, 4096, req))
+		if err != nil {
+			t.Fatalf("iter %d marshal anthropic: %v", iter, err)
+		}
+		chatBytes, err := json.Marshal(buildOpenAIChatParams("gpt-5", req))
+		if err != nil {
+			t.Fatalf("iter %d marshal openai chat: %v", iter, err)
+		}
+		respBytes, err := json.Marshal(buildOpenAIResponsesParams("gpt-5", req))
+		if err != nil {
+			t.Fatalf("iter %d marshal openai responses: %v", iter, err)
+		}
+		gemContents, gemCfg := buildGeminiRequest(req)
+		gemBytes, err := json.Marshal(struct {
+			Contents []*genai.Content             `json:"contents"`
+			Config   *genai.GenerateContentConfig `json:"config"`
+		}{Contents: gemContents, Config: gemCfg})
+		if err != nil {
+			t.Fatalf("iter %d marshal gemini: %v", iter, err)
+		}
+		hdrKeys := strings.Join(sortedHeaderKeys(req.ExtraHeaders), ",")
+
+		if iter == 0 {
+			refAnt = string(antBytes)
+			refChat = string(chatBytes)
+			refResp = string(respBytes)
+			refGemini = string(gemBytes)
+			refHdrs = hdrKeys
+			if !strings.Contains(refAnt, `"cache_control":{"type":"ephemeral"}`) {
+				t.Fatalf("expected ephemeral cache_control in Anthropic payload: %s", refAnt)
+			}
+			continue
+		}
+		if string(antBytes) != refAnt {
+			t.Fatalf("Anthropic payload drifted at iter %d:\ngot:  %s\nwant: %s", iter, antBytes, refAnt)
+		}
+		if string(chatBytes) != refChat {
+			t.Fatalf("OpenAI Chat payload drifted at iter %d:\ngot:  %s\nwant: %s", iter, chatBytes, refChat)
+		}
+		if string(respBytes) != refResp {
+			t.Fatalf("OpenAI Responses payload drifted at iter %d:\ngot:  %s\nwant: %s", iter, respBytes, refResp)
+		}
+		if string(gemBytes) != refGemini {
+			t.Fatalf("Gemini payload drifted at iter %d:\ngot:  %s\nwant: %s", iter, gemBytes, refGemini)
+		}
+		if hdrKeys != refHdrs || hdrKeys != "X-Alpha,X-Mid,X-Zeta" {
+			t.Fatalf("Header key order drifted at iter %d: %q", iter, hdrKeys)
+		}
+	}
+}
