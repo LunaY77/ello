@@ -49,7 +49,7 @@ sequenceDiagram
     Note over Server,DB: 检测到 CI 完成 / PR 冲突 / 新评审 / 合并关闭等状态跃迁
     Server->>DB: WriteTx 更新 github_object_snapshots + ResolveMatchingInTx 结算 event_waits
     Server->>Server: 服务端核验触发者身份生成栅栏外 [Ello trust: actor_level=...]
-    Server->>Server: 截断字段至 8192 字符并用随机 16-hex Nonce <untrusted_event_xxxx> 包裹载荷
+    Server->>Server: 截断字段至 8192 字符并用随机 16-hex Nonce untrusted_event_xxxx 标签包裹载荷
     Server->>Target: 入队单次唤醒回合 (陌生人评论严禁触发改码或合并动作)
 ```
 
@@ -74,7 +74,7 @@ stateDiagram-v2
         queued --> prechecking : 配置了 precheck_cmd
         queued --> running : 未配置 precheck_cmd
         prechecking --> skipped_precheck : precheck 退出码 != 0 (零 LLM 消耗结束)
-        prechecking --> running : precheck 退出码 == 0 (注入 <precheck_output>)
+        prechecking --> running : precheck 退出码 == 0 (注入 precheck_output)
         running --> completed : 会话 Run 正常完成 -> 按 delivery_policy 结算投递
         running --> failed : 会话 Run 失败或预检超时报错
     }
@@ -163,7 +163,7 @@ erDiagram
         INTEGER enabled
         TEXT transport_mode "NULL|forward|reverse|websocket|polling"
         TEXT app_id
-        TEXT secret_ref "keyring:<k> | env:<V>"
+        TEXT secret_ref "keyring:{k} | env:{V}"
         TEXT config_json "严禁存明文密钥"
         TEXT default_bot_id FK
         TEXT connection_state "connected|connecting|disconnected|error"

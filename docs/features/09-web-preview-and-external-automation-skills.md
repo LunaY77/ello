@@ -132,7 +132,7 @@ erDiagram
         TEXT name
         TEXT scope_kind "global | project | bot"
         TEXT owner_id
-        TEXT partition_key UK "映射 Electron persist:<key>"
+        TEXT partition_key UK "映射 Electron persist:{key}"
         TEXT created_at
     }
 

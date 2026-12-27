@@ -47,7 +47,7 @@ ErrorBoundary (MainErrorFallback)
 ```mermaid
 flowchart TD
   App["src/app/* (路由拼装 Root / SessionWorkbench / 全局快捷键)"]
-  Features["src/features/<name>/index.ts (14 个独立业务域包 · 唯一公开出口)"]
+  Features["src/features/{name}/index.ts (14 个独立业务域包 · 唯一公开出口)"]
   SharedUI["src/components/* & src/hooks/* (无业务耦合的壳层与通用组件)"]
   Core["src/store/* (8 个全局 Zustand Store + 纯函数分屏引擎)"]
   Infra["src/lib/* & src/utils/* & src/config/* (API 客户端 / 桌面桥 / 双语 / 主题 / 键位)"]

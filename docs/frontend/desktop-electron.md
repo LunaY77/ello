@@ -160,7 +160,7 @@ sequenceDiagram
   Tab->>IPC: "invoke('ello:desktop:browser:capture-freeze-frame', browserTabId)"
   IPC->>IPC: "250ms 硬预算直调 wc.capturePage() (优先 JPEG 85，不等加载、不回退 CDP)"
   IPC-->>Tab: "返回静态帧 dataUrl (超时或空帧安全返回 null)"
-  Tab->>Tab: "绘入 DOM 占位 <img> 并等待一帧 requestAnimationFrame 合成"
+  Tab->>Tab: "绘入 DOM 图片占位元素并等待一帧 requestAnimationFrame 合成"
   Tab->>IPC: "setBrowserTabBounds({ visible: false }) -> removeChildView"
   Overlay->>Count: "浮层关闭或拖拽结束，计数归 0"
   Count-->>Tab: "清空静态占位图，addChildView + setBounds 贴回实时原生视口"

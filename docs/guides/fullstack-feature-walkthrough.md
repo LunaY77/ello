@@ -19,7 +19,7 @@ sequenceDiagram
   participant UI as "SessionComposer / Transcript (@ello/app)"
   participant MW as "Hertz 中间件链 & pack.Bind (biz/middleware & pack)"
   participant Svc as "session/scheduler & service (biz/service/session)"
-  participant Store as "SQLite WriterDB(1) + <sid>.v4.jsonl (biz/dal)"
+  participant Store as "SQLite WriterDB(1) + {sid}.v4.jsonl (biz/dal)"
   participant Harness as "四引擎运行时 (native / claude / codex / agy)"
   participant GSSE as "Global Delta SSE (/v1/events/stream)"
   participant SSSE as "Per-Session SSE (/v1/sessions/:sid/stream)"

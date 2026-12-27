@@ -119,10 +119,10 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Begin["在会话 S 上使用目标引擎 H 启动新 Run"] --> Same{"连续使用同一引擎 H\n且 harness_ref_stale == 0?"}
+    Begin["在会话 S 上使用目标引擎 H 启动新 Run"] --> Same{"连续使用同一引擎 H 且 harness_ref_stale == 0?"}
     Same -- "是" --> NativeCont["直接传 sessions.harness_ref 原生续接 · 100% 命中上游前缀缓存"]
 
-    Same -- "否 (发生跨引擎切换)" --> QueryAnchor{"session_harness_threads 存在 (S, H)\n且 synced_up_to_node_id 仍在当前活跃分支上?"}
+    Same -- "否 (发生跨引擎切换)" --> QueryAnchor{"session_harness_threads 存在 (S, H) 且 synced_up_to_node_id 仍在当前活跃分支上?"}
     QueryAnchor -- "否 (首次切入 H 或 期间发生过非原生 Rewind / Compaction)" --> BuildFull["CompileHandoffPack 编译活跃分支全量交接包 (剥离异构厂商 encrypted_content)"]
     BuildFull --> StartFresh["不传旧 native_ref · 在 H 中建立全新原生线程"]
 

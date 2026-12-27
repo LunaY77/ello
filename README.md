@@ -17,7 +17,7 @@ flowchart LR
     API["统一 /v1/* 控制面 (214 路径 / 267 操作 + Global/Session SSE + WS)"]
     Collab["多 Bot 协作运行时 (扁平 WorkItem · Mail · Delegate · EventWaits)"]
     Perm["三层权限引擎 + 9 类 Inbox 审批 + 5 级 Skills"]
-    Storage["SQLite WAL 双池 (41 张表) + <sid>.v4.jsonl 会话日志"]
+    Storage["SQLite WAL 双池 (41 张表) + {sid}.v4.jsonl 会话日志"]
     API --> Collab
     API --> Perm
     Collab --> Storage

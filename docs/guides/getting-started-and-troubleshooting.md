@@ -54,7 +54,7 @@ sequenceDiagram
   participant Server as "ello-server serve (:18421)"
 
   Client->>RunFile: "读取 { url, pid, started_at } (校验非符号链接、<= 64 KiB)"
-  alt PID 存活且 GET <url>/healthz 1,500ms 内返回健康
+  alt PID 存活且 GET {url}/healthz 1,500ms 内返回健康
     Client->>Token: "防符号链接读取本机 api.token"
     Client->>Server: "复用存活实例直连 (自动兼容非 18421 动态端口)"
   else 未运行或旧 PID 已退出 (仅 Electron 主进程自动托管拉起)
@@ -184,8 +184,8 @@ flowchart TD
   ReqErr -- "Electron 报 app is undefined" --> FixEnv["父终端残留 ELECTRON_RUN_AS_NODE=1，执行 unset 或走 pnpm --dir client desktop:dev"]
   ReqErr -- "401 auth.unauthenticated" --> FixAuth["检查地址末尾是否误加了 /v1，核对客户端与服务端是否指向同一 ELLO_HOME"]
   ReqErr -- "403 auth.host_token_required" --> FixScope["当前处于单次运行 agent_run (ert_*) 令牌下，该管理命令仅限宿主机 api.token 调用"]
-  ReqErr -- "422 common.validation_error" --> FixBindDTO["StrictBinder 拦截了未知 JSON 字段，执行 ello schema <关键词> 对照公开契约"]
-  ReqErr -- "5xx / 上游引擎 502" --> FixTrace["复制报错中的 trace_id 执行 ello logs --trace-id <id> 查看边界栈帧与上游输出"]
+  ReqErr -- "422 common.validation_error" --> FixBindDTO["StrictBinder 拦截了未知 JSON 字段，执行 ello schema {关键词} 对照公开契约"]
+  ReqErr -- "5xx / 上游引擎 502" --> FixTrace["复制报错中的 trace_id 执行 ello logs --trace-id {id} 查看边界栈帧与上游输出"]
 ```
 
 ### 高频报错与根因速查表

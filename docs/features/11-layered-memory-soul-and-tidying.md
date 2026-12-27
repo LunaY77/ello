@@ -54,7 +54,7 @@ sequenceDiagram
     Note over Agent,UI: 链路 B：异步记忆整理 (Memory Tidy) 与一键安全撤回 (Undo)
     UI->>Server: POST /v1/bots/:bot_id/memory/tidy
     Server->>DB: 创建 memory_tidy_runs (status="running") -> 返回 202 Accepted
-    Server->>FS: 扫描近期会话 + 将当前 MEMORY.md 与全部 topic 备份至 snapshots/<mtr_id>/ (限留 14 份)
+    Server->>FS: 扫描近期会话 + 将当前 MEMORY.md 与全部 topic 备份至 snapshots/{mtr_id}/ (限留 14 份)
     Server->>FS: 跳过 maintenance="manual" 主题，原子写入新增/更新主题并重建 MEMORY.md
     Server->>DB: 低把握推断条目发布为 inbox_items(kind="memory_candidate")，更新 status="completed"
     UI->>Server: POST /v1/bots/:bot_id/memory/tidy-runs/:run_id/undo (scope="full")

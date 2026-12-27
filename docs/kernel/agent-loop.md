@@ -151,16 +151,16 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Req["调用 Provider.Stream(ctx, req)"] --> Watch{"异常发生前是否已收到\n有效正文/思考/工具分片?"}
+    Req["调用 Provider.Stream(ctx, req)"] --> Watch{"异常发生前是否已收到有效正文/思考/工具分片?"}
     Watch -- "正常收齐 Done" --> Done["组装完整 StreamTurn 返回"]
     Watch -- "发生异常 -> ClassifyError 脱敏分类" --> Route{"判定 RuntimeError 类别"}
 
     Route -- "401/403 鉴权失败 · 4xx 参数非法 · ctx 已取消" --> Fail["立即中止并返回脱敏 RuntimeError"]
-    Route -- "400/413/422 命中窗口溢出特征\n(ErrKindContextOverflow)" --> Compact["不走网络重试 -> 交还 loop 触发紧急被动压缩"]
-    Route -- "408 / 409 / 429 / 5xx / 网络超时 /\n未收齐完成帧提前断流" --> Budget{"按阶段扣减独立预算\n首帧前 <= 5 次 | 已出流 <= 3 次"}
+    Route -- "400/413/422 命中窗口溢出特征 (ErrKindContextOverflow)" --> Compact["不走网络重试 -> 交还 loop 触发紧急被动压缩"]
+    Route -- "408 / 409 / 429 / 5xx / 网络超时 / 未收齐完成帧提前断流" --> Budget{"按阶段扣减独立预算 · 首帧前 <= 5 次 | 已出流 <= 3 次"}
 
     Budget -- "对应预算耗尽 或 Retry-After > 75s" --> Fail
-    Budget -- "预算充足" --> Sleep["发射 model.retrying 事件\n按 Retry-After 或 [0.5, 1.0] 随机抖动指数退避"]
+    Budget -- "预算充足" --> Sleep["发射 model.retrying 事件 · 按 Retry-After 或 [0.5, 1.0] 随机抖动指数退避"]
     Sleep --> Req
 ```
 
