@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -267,6 +268,33 @@ fun ElloSecondaryButton(
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Slender `5.dp` rounded progress track bar used in `12-hosts-usage-settings` multi-engine usage rows.
+ */
+@Composable
+fun ProgressTrackBar(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+    fillColor: Color = MaterialTheme.colorScheme.primary,
+) {
+    val elloColors = ElloTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(elloColors.translucentFill),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(fraction = fraction.coerceIn(0f, 1f))
+                .clip(RoundedCornerShape(3.dp))
+                .background(fillColor),
         )
     }
 }

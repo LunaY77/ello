@@ -19,8 +19,8 @@ import ai.ello.android.core.model.CalmConnectionState
 import ai.ello.android.data.ActiveHostCoordinator
 import ai.ello.android.ui.bots.BotsDirectoryScreen
 import ai.ello.android.ui.chats.ChatSessionScreen
-import ai.ello.android.ui.hosts.HostsDashboardScreen
-import ai.ello.android.ui.inbox.InboxHubScreen
+import ai.ello.android.ui.deck.MobileDeckScreen
+import ai.ello.android.ui.hosts.HostsSettingsScreen
 import ai.ello.android.ui.now.NowHomeScreen
 import ai.ello.android.ui.onboarding.OnboardingScreen
 import ai.ello.android.ui.scanner.QrScannerScreen
@@ -150,6 +150,7 @@ fun ElloRootApp(
 
     val isScannerRoute = currentRoute?.startsWith("scanner") == true
     val isOnboardingRoute = currentRoute == Routes.ONBOARDING
+    val isDeckRoute = currentRoute == Routes.DECK
     val isPrimaryTabRoute = currentRoute == Routes.NOW ||
         currentRoute == Routes.BOTS ||
         currentRoute?.startsWith("tab_tasks") == true
@@ -198,7 +199,7 @@ fun ElloRootApp(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (isScannerRoute || isOnboardingRoute) {
+                    if (isScannerRoute || isOnboardingRoute || isDeckRoute) {
                         Modifier
                     } else {
                         Modifier.statusBarsPadding()
@@ -329,13 +330,22 @@ fun ElloRootApp(
             }
 
             composable(Routes.DECK) {
-                InboxHubScreen(
+                MobileDeckScreen(
                     onBack = { navController.popBackStack() },
+                    onOpenSourceChat = { botId, botName, sessionId ->
+                        navController.navigate(
+                            Routes.chatSession(
+                                botId = botId,
+                                botName = botName,
+                                sessionId = sessionId,
+                            ),
+                        )
+                    },
                 )
             }
 
             composable(Routes.HOSTS_SETTINGS) {
-                HostsDashboardScreen(
+                HostsSettingsScreen(
                     onBack = { navController.popBackStack() },
                     onOpenScanner = { navController.navigate(Routes.scanner(openPaste = false)) },
                 )
@@ -477,10 +487,13 @@ fun ElloRootApp(
             },
         )
 
-        // Single-host HTTP 401 isolation modal covering the floating Dock
-        val authHost = activeHost
+        // Single-host HTTP 401 isolation modal (`14-auth-401-modal`) covering the floating Dock
+        val auth401State = calmState as? CalmConnectionState.Unauthorized401
+        val authHost = auth401State?.let { err401 ->
+            hosts.firstOrNull { it.id == err401.hostProfileId }
+        } ?: activeHost
         if (
-            calmState is CalmConnectionState.Unauthorized401 &&
+            auth401State != null &&
             authHost != null &&
             dismissedOffline401HostId != authHost.id &&
             !isScannerRoute

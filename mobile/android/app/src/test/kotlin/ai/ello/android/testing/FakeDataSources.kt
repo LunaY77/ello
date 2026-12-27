@@ -8,20 +8,29 @@ import ai.ello.android.core.database.SessionEntity
 import ai.ello.android.core.database.SessionRecordEntity
 import ai.ello.android.core.database.WorkItemArtifactEntity
 import ai.ello.android.core.database.WorkItemEntity
+import ai.ello.android.core.model.AgyQuotaSnapshotView
 import ai.ello.android.core.model.CalmConnectionState
+import ai.ello.android.core.model.DeviceView
 import ai.ello.android.core.model.GlobalRunActivityPayload
+import ai.ello.android.core.model.HostInfo
 import ai.ello.android.core.model.HostProfile
 import ai.ello.android.core.model.InboxItemView
 import ai.ello.android.core.model.InboxResolveRequest
+import ai.ello.android.core.model.PairingUriParser
+import ai.ello.android.core.model.ParsedPairingUri
 import ai.ello.android.core.model.SessionDelegationView
+import ai.ello.android.core.model.ThemeMode
+import ai.ello.android.core.model.UsageReportResponse
 import ai.ello.android.core.model.WorkItemAttachmentView
 import ai.ello.android.core.model.WorkItemCommentView
 import ai.ello.android.core.model.WorkItemDetailView
 import ai.ello.android.data.ChatDataSource
+import ai.ello.android.data.HostSettingsSource
 import ai.ello.android.data.HostStateSource
 import ai.ello.android.data.InboxActionResult
 import ai.ello.android.data.InboxActionSource
 import ai.ello.android.data.OutgoingChatImage
+import ai.ello.android.data.PairingDataSource
 import ai.ello.android.data.RecordSyncResult
 import ai.ello.android.data.SessionStreamUpdate
 import ai.ello.android.data.WorkItemDataSource
@@ -193,17 +202,35 @@ class FakeChatDataSource(
     ): Flow<SessionStreamUpdate> = streamEvents
 }
 
-/** Deterministic in-memory [InboxActionSource] for floating approval card tests. */
+/** Deterministic in-memory [InboxActionSource] for Mobile Deck & floating approval card tests. */
 class FakeInboxActionSource : InboxActionSource {
+    private val _skipped = MutableStateFlow<List<String>>(emptyList())
     private val _deferred = MutableStateFlow<Set<String>>(emptySet())
     private val _needsRefresh = MutableStateFlow<Set<String>>(emptySet())
 
+    override val skippedToTailIds: StateFlow<List<String>> = _skipped.asStateFlow()
     override val deferredChatCardIds: StateFlow<Set<String>> = _deferred.asStateFlow()
     override val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefresh.asStateFlow()
 
     var nextResolveResult: InboxActionResult = InboxActionResult.AlreadyResolvedElsewhere
+    var nextRefreshItem: InboxItemView? = null
     val resolvedRequests = mutableListOf<Pair<String, InboxResolveRequest>>()
+    val receivedIdempotencyKeys = mutableListOf<String?>()
     var refreshedItemIds = mutableListOf<String>()
+
+    override fun skipCardToTail(itemId: String) {
+        _skipped.update { current -> (current - itemId) + itemId }
+    }
+
+    override fun applyDeckQueueOrdering(items: List<InboxItemView>): List<InboxItemView> {
+        val tailOrder = _skipped.value
+        if (tailOrder.isEmpty()) return items
+        val tailIndex = tailOrder.withIndex().associate { it.value to it.index }
+        val unskipped = items.filterNot { tailIndex.containsKey(it.id) }
+        val skipped = items.filter { tailIndex.containsKey(it.id) }
+            .sortedBy { tailIndex[it.id] ?: Int.MAX_VALUE }
+        return unskipped + skipped
+    }
 
     override fun deferChatApproval(itemId: String) {
         _deferred.update { it + itemId }
@@ -216,23 +243,119 @@ class FakeInboxActionSource : InboxActionSource {
     override suspend fun refreshSingleItem(host: HostProfile, itemId: String): Result<InboxItemView?> {
         refreshedItemIds += itemId
         _needsRefresh.update { it - itemId }
-        return Result.success(null)
+        return Result.success(nextRefreshItem)
     }
 
     override suspend fun resolve(
         host: HostProfile,
         itemId: String,
         request: InboxResolveRequest,
+        idempotencyKey: String?,
     ): InboxActionResult {
         resolvedRequests += itemId to request
+        receivedIdempotencyKeys += idempotencyKey
         val result = nextResolveResult
         if (result is InboxActionResult.ParameterChangedNeedsRefresh) {
             _needsRefresh.update { it + itemId }
         } else if (result is InboxActionResult.Resolved || result is InboxActionResult.AlreadyResolvedElsewhere) {
+            _skipped.update { it - itemId }
             _deferred.update { it - itemId }
             _needsRefresh.update { it - itemId }
         }
         return result
+    }
+}
+
+/** Deterministic in-memory [HostSettingsSource] for `HostsSettingsViewModel` unit tests. */
+class FakeHostSettingsSource(
+    initialHosts: List<HostProfile> = listOf(sampleHostProfile()),
+    initialActiveHost: HostProfile? = initialHosts.firstOrNull(),
+    initialCalmState: CalmConnectionState = CalmConnectionState.Connected,
+) : HostSettingsSource {
+    val hostsFlow = MutableStateFlow(initialHosts)
+    val activeHostFlow = MutableStateFlow(initialActiveHost)
+    val calmFlow = MutableStateFlow(initialCalmState)
+    val onlineNodesFlow = MutableStateFlow<List<HostInfo>>(emptyList())
+    val pairedDevicesFlow = MutableStateFlow<List<DeviceView>>(emptyList())
+    val agyQuotaFlow = MutableStateFlow<AgyQuotaSnapshotView?>(null)
+    val usageReportFlow = MutableStateFlow<UsageReportResponse?>(null)
+    val themeModeFlow = MutableStateFlow(ThemeMode.SYSTEM)
+    val bgAlertsFlow = MutableStateFlow(false)
+
+    val revokedDeviceIds = mutableListOf<String>()
+    val removedHostIds = mutableListOf<String>()
+    var refreshUsageCalls: Int = 0
+    var nextRevokeResult: Result<Unit> = Result.success(Unit)
+
+    override val hosts: StateFlow<List<HostProfile>> = hostsFlow.asStateFlow()
+    override val activeHost: StateFlow<HostProfile?> = activeHostFlow.asStateFlow()
+    override val calmConnectionState: StateFlow<CalmConnectionState> = calmFlow.asStateFlow()
+    override val onlineNodes: StateFlow<List<HostInfo>> = onlineNodesFlow.asStateFlow()
+    override val pairedDevices: StateFlow<List<DeviceView>> = pairedDevicesFlow.asStateFlow()
+    override val agyQuota: StateFlow<AgyQuotaSnapshotView?> = agyQuotaFlow.asStateFlow()
+    override val usageReport: StateFlow<UsageReportResponse?> = usageReportFlow.asStateFlow()
+    override val themeMode: StateFlow<ThemeMode> = themeModeFlow.asStateFlow()
+    override val backgroundApprovalAlerts: StateFlow<Boolean> = bgAlertsFlow.asStateFlow()
+
+    override fun switchHost(hostProfileId: String) {
+        activeHostFlow.value = hostsFlow.value.firstOrNull { it.id == hostProfileId }
+    }
+
+    override fun setThemeMode(mode: ThemeMode) {
+        themeModeFlow.value = mode
+    }
+
+    override fun setBackgroundApprovalAlerts(enabled: Boolean) {
+        bgAlertsFlow.value = enabled
+    }
+
+    override fun refreshUsage() {
+        refreshUsageCalls += 1
+    }
+
+    override suspend fun revokeDevice(deviceId: String): Result<Unit> {
+        revokedDeviceIds += deviceId
+        if (nextRevokeResult.isSuccess) {
+            pairedDevicesFlow.update { list -> list.filterNot { it.id == deviceId } }
+        }
+        return nextRevokeResult
+    }
+
+    override fun removeHost(hostProfileId: String) {
+        removedHostIds += hostProfileId
+        hostsFlow.update { list -> list.filterNot { it.id == hostProfileId } }
+        if (activeHostFlow.value?.id == hostProfileId) {
+            activeHostFlow.value = hostsFlow.value.firstOrNull()
+        }
+    }
+
+    override fun retrySync() {
+        calmFlow.value = CalmConnectionState.Connected
+    }
+}
+
+/** Deterministic in-memory [PairingDataSource] for `QrScannerViewModel` unit tests. */
+class FakePairingDataSource(
+    private val nowEpochSeconds: Long = 1_700_000_000L,
+) : PairingDataSource {
+    var parseCalls: Int = 0
+    var completePairingCalls: Int = 0
+    var lastCompletedUri: ParsedPairingUri? = null
+    var nextCompleteResult: Result<HostProfile> = Result.success(sampleHostProfile())
+
+    override fun parseForConfirmation(rawUri: String): Result<ParsedPairingUri> {
+        parseCalls += 1
+        return PairingUriParser.parse(
+            rawUri = rawUri,
+            nowEpochSeconds = nowEpochSeconds,
+            allowLoopback = false,
+        )
+    }
+
+    override suspend fun completePairing(parsedUri: ParsedPairingUri): Result<HostProfile> {
+        completePairingCalls += 1
+        lastCompletedUri = parsedUri
+        return nextCompleteResult
     }
 }
 

@@ -576,6 +576,15 @@ class ChatSessionViewModel @Inject constructor(
                     _uiState.update { it.copy(floatingApprovalSubmitting = false) }
                 }
 
+                is InboxActionResult.IdempotencyConflictRetryable -> {
+                    _uiState.update {
+                        it.copy(
+                            floatingApprovalSubmitting = false,
+                            errorBanner = result.userMessage,
+                        )
+                    }
+                }
+
                 is InboxActionResult.Failed -> {
                     _uiState.update {
                         it.copy(

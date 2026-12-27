@@ -80,7 +80,7 @@ class ActiveHostCoordinator @Inject constructor(
     private val workItemDao: WorkItemDao,
     private val syncCursorDao: SyncCursorDao,
     private val cacheCleaner: HostCacheCleaner,
-) : HostStateSource {
+) : HostStateSource, HostSettingsSource {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSyncJob: Job? = null
     private var calmDebounceJob: Job? = null
@@ -106,13 +106,13 @@ class ActiveHostCoordinator @Inject constructor(
         initialValue = null,
     )
 
-    val themeMode: StateFlow<ThemeMode> = hostStore.themeMode.stateIn(
+    override val themeMode: StateFlow<ThemeMode> = hostStore.themeMode.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = ThemeMode.SYSTEM,
     )
 
-    val backgroundApprovalAlerts: StateFlow<Boolean> = hostStore.backgroundApprovalAlerts.stateIn(
+    override val backgroundApprovalAlerts: StateFlow<Boolean> = hostStore.backgroundApprovalAlerts.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = false,
@@ -130,16 +130,16 @@ class ActiveHostCoordinator @Inject constructor(
     override val liveRunActivities: StateFlow<Map<String, GlobalRunActivityPayload>> = _liveRunActivities.asStateFlow()
 
     private val _onlineNodes = MutableStateFlow<List<HostInfo>>(emptyList())
-    val onlineNodes: StateFlow<List<HostInfo>> = _onlineNodes.asStateFlow()
+    override val onlineNodes: StateFlow<List<HostInfo>> = _onlineNodes.asStateFlow()
 
     private val _pairedDevices = MutableStateFlow<List<DeviceView>>(emptyList())
-    val pairedDevices: StateFlow<List<DeviceView>> = _pairedDevices.asStateFlow()
+    override val pairedDevices: StateFlow<List<DeviceView>> = _pairedDevices.asStateFlow()
 
     private val _agyQuota = MutableStateFlow<AgyQuotaSnapshotView?>(null)
-    val agyQuota: StateFlow<AgyQuotaSnapshotView?> = _agyQuota.asStateFlow()
+    override val agyQuota: StateFlow<AgyQuotaSnapshotView?> = _agyQuota.asStateFlow()
 
     private val _usageReport = MutableStateFlow<UsageReportResponse?>(null)
-    val usageReport: StateFlow<UsageReportResponse?> = _usageReport.asStateFlow()
+    override val usageReport: StateFlow<UsageReportResponse?> = _usageReport.asStateFlow()
 
     override val folders: Flow<List<BotFolderEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else botDao.observeFolders(host.id)
@@ -187,11 +187,11 @@ class ActiveHostCoordinator @Inject constructor(
 
     fun dismissKeystoreResetNotice() = hostStore.dismissKeystoreResetNotice()
 
-    fun setThemeMode(mode: ThemeMode) {
+    override fun setThemeMode(mode: ThemeMode) {
         scope.launch { hostStore.setThemeMode(mode) }
     }
 
-    fun setBackgroundApprovalAlerts(enabled: Boolean) {
+    override fun setBackgroundApprovalAlerts(enabled: Boolean) {
         scope.launch { hostStore.setBackgroundApprovalAlerts(enabled) }
     }
 
@@ -206,7 +206,7 @@ class ActiveHostCoordinator @Inject constructor(
         restartHostScope(current)
     }
 
-    fun refreshUsage() {
+    override fun refreshUsage() {
         val current = activeHost.value ?: return
         scope.launch {
             runAuxiliaryCall(current) {
@@ -236,7 +236,7 @@ class ActiveHostCoordinator @Inject constructor(
         }
     }
 
-    suspend fun revokeDevice(deviceId: String): Result<Unit> {
+    override suspend fun revokeDevice(deviceId: String): Result<Unit> {
         val current = activeHost.value ?: return Result.failure(IllegalStateException("No active host"))
         return runCatching {
             apiClient.revokeDevice(current, deviceId)
@@ -248,7 +248,7 @@ class ActiveHostCoordinator @Inject constructor(
         }
     }
 
-    fun removeHost(hostProfileId: String) {
+    override fun removeHost(hostProfileId: String) {
         scope.launch {
             cacheCleaner.clearHost(hostProfileId)
             hostStore.removeHost(hostProfileId)

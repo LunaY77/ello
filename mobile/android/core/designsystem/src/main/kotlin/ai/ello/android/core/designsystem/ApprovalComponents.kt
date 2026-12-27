@@ -252,7 +252,7 @@ fun MobileDeckScaffold(
     modifier: Modifier = Modifier,
 ) {
     val elloColors = ElloTheme.colors
-    val hasNextCard = totalCount > 1 && currentIndex < totalCount
+    val hasNextCard = totalCount > 1
 
     Column(
         modifier = modifier
@@ -463,7 +463,8 @@ fun CompactUnifiedDiffView(
 fun Ed25519FingerprintBox(
     fingerprint: String,
     modifier: Modifier = Modifier,
-    caption: String = "请核对桌面端二维码下方的 11 位公钥指纹",
+    headerLabel: String = "Ed25519 主机公钥指纹",
+    caption: String = "",
 ) {
     val elloColors = ElloTheme.colors
     val grouped = remember(fingerprint) { formatEd25519FingerprintGroups(fingerprint) }
@@ -475,8 +476,16 @@ fun Ed25519FingerprintBox(
             .background(elloColors.insetSurface)
             .padding(horizontal = 16.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (headerLabel.isNotBlank()) {
+            Text(
+                text = headerLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = elloColors.textMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
         Text(
             text = grouped,
             style = ElloTheme.fingerprintDisplayStyle,

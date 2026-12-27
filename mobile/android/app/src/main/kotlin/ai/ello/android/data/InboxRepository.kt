@@ -43,6 +43,11 @@ sealed class InboxActionResult {
         val userMessage: String,
     ) : InboxActionResult()
 
+    /** HTTP `409 common.idempotency_conflict`: caller should regenerate idempotency key and retry while preserving drafts. */
+    data class IdempotencyConflictRetryable(
+        val userMessage: String = "请求校验冲突，请重新确认提交",
+    ) : InboxActionResult()
+
     /** HTTP `401`: active host credentials revoked; single-host isolation modal triggered. */
     data object Unauthorized : InboxActionResult()
 
@@ -66,7 +71,7 @@ class InboxRepository @Inject constructor(
 ) : InboxActionSource {
     /** Per-host ordered list of skipped card IDs moved to the tail of the Mobile Deck. */
     private val _skippedToTailIds = MutableStateFlow<List<String>>(emptyList())
-    val skippedToTailIds: StateFlow<List<String>> = _skippedToTailIds.asStateFlow()
+    override val skippedToTailIds: StateFlow<List<String>> = _skippedToTailIds.asStateFlow()
 
     /** Card IDs folded via `稍后` inside `ChatSessionScreen` while preserving unsent drafts. */
     private val _deferredChatCardIds = MutableStateFlow<Set<String>>(emptySet())
@@ -77,7 +82,7 @@ class InboxRepository @Inject constructor(
     override val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefreshCardIds.asStateFlow()
 
     /** Moves [itemId] to the tail of the Mobile Deck queue (`跳过`). */
-    fun skipCardToTail(itemId: String) {
+    override fun skipCardToTail(itemId: String) {
         _skippedToTailIds.update { current ->
             (current - itemId) + itemId
         }
@@ -98,7 +103,7 @@ class InboxRepository @Inject constructor(
     }
 
     /** Orders [items] placing any user-skipped cards at the tail in skip order. */
-    fun applyDeckQueueOrdering(items: List<InboxItemView>): List<InboxItemView> {
+    override fun applyDeckQueueOrdering(items: List<InboxItemView>): List<InboxItemView> {
         val tailOrder = _skippedToTailIds.value
         if (tailOrder.isEmpty()) return items
         val tailIndex = tailOrder.withIndex().associate { it.value to it.index }
@@ -134,12 +139,13 @@ class InboxRepository @Inject constructor(
         host: HostProfile,
         itemId: String,
         request: InboxResolveRequest,
+        idempotencyKey: String?,
     ): InboxActionResult {
         return executeResolve(
             host = host,
             itemId = itemId,
             request = request,
-            idempotencyKey = UUID.randomUUID().toString(),
+            idempotencyKey = idempotencyKey?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
             allowIdempotencyRetry = true,
         )
     }
@@ -190,7 +196,7 @@ class InboxRepository @Inject constructor(
                             allowIdempotencyRetry = false,
                         )
                     } else {
-                        InboxActionResult.Failed(classified.userMessage)
+                        InboxActionResult.IdempotencyConflictRetryable(classified.userMessage)
                     }
                 }
 
