@@ -17,7 +17,7 @@ Ello 用 **「单一有状态控制面守护进程（`ello-server`） + 零服�
 | 运行实体 | 模块与入口路径 | 状态与依赖边界 | 职责定位 |
 | :--- | :--- | :--- | :--- |
 | **`ello-server`** | `server/cmd/ello-server/`<br>`server/biz/` · `server/pkg/` | 唯一持有 `~/.ello/ello.db`（SQLite WAL）与 `sessions/*.v4.jsonl` 写权限的有状态内核 | 统一暴露 `/v1/*` 控制面、SSE/WS 实时流、四大执行引擎调度、三层权限引擎、Git Worktree 与外部连接器 |
-| **`ello` CLI** | `cli/cmd/ello/`<br>（独立 `cli/go.mod`） | **零 `server/`、零 SQLite、零 Hertz、零模型 SDK 依赖**；仅依赖 `cobra`、`gojq` 与标准库 | 4 域 25 个一级入口 / 108 条可执行叶命令，冷启动 10–25ms，默认输出紧凑 JSON，同时服务宿主机终端与运行中 Agent 子进程 |
+| **`ello` CLI** | `cli/cmd/ello/`<br>（独立 `cli/go.mod`） | **零 `server/`、零 SQLite、零 Hertz、零模型 SDK 依赖**；仅依赖 `cobra`、`gojq` 与标准库 | 4 域 25 个一级入口 / 110 条可执行叶命令，冷启动 10–25ms，默认输出紧凑 JSON，同时服务宿主机终端与运行中 Agent 子进程 |
 | **`ello-node`** | `server/cmd/ello-node/` | **零 SQLite、零 GORM、零 Hertz、零 `biz/dal`**（由 `archcheck` 传递闭包硬校验） | 部署在远端开发机或容器内的无状态执行代理，通过 `WS /v1/hosts/bridge`（JSON-RPC 2.0）承接跨机命令、PTY 与文件操作 |
 | **Electron 40 / Web 客户端** | `client/packages/{app,desktop-contract,desktop-electron}/` | 渲染层零业务状态机、零后台重试循环、零明文 Token 落盘 | 托管发现或自启本机 `ello-server`（`--stage-electron` 仅打包 `ello-server` 与 `ello`，绝不打包 `ello-node`），消费 OpenAPI 与双通道 SSE 投影三层变焦工作台 |
 
@@ -43,7 +43,7 @@ flowchart TD
     end
 
     subgraph CLILayer["独立 AX-First 命令行 (cli/go.mod)"]
-        ElloCLI["ello CLI · 25 一级入口 / 108 叶命令 · 内嵌 openapi.json.gz & skills bundle"]
+        ElloCLI["ello CLI · 25 一级入口 / 110 叶命令 · 内嵌 openapi.json.gz & skills bundle"]
     end
 
     subgraph ControlPlane["有状态控制面守护进程 (ello-server)"]
@@ -161,7 +161,7 @@ Electron 40 主进程（`ManagedElloServerSupervisor`）的托管启动顺序严
 
 控制面不设第二个内部 HTTP 监听端口，全部能力收敛在单一 Hertz 监听器上：
 - **公开 OpenAPI 契约**：由 `idl/public/` 下 **12 个 `.proto` 文件**（10 个业务 Service + `auth_options.proto` + `base.proto`）生成 `docs/openapi.json`（OpenAPI `3.0.3`），精确包含 **214 条路径 / 267 个操作 / 534 个 Schema**（**0 条 `/internal/` 路径**），外加 **5 条非 OpenAPI 运行时路由**（`GET /healthz`、`POST /v1/events/cancel`、`GET /v1/ws`、`GET /v1/hosts/bridge`、`GET /v1/terminals/:tid/ws`）。
-- **三类 Bearer 凭据映射四个规范角色与 28 个独立 Scope**：
+- **三类 Bearer 凭据映射四个规范角色与 29 个具名 Scope（含全权 `"*"` 共 30 个）**：
   1. **`local_admin`**：持本机 `~/.ello/api.token`，拥有通配 Scope `"*"`，可调用 256 个受保护 RPC；
   2. **`ui_client`**（线协议兼容别名 `remote_mobile`）：持配对设备令牌 `ello_dev_*`，默认拥有 `api:read` + `api:write`（隐式展开 25 项控制面读写与协作 Scope，不含 `host:*`），可调用 255 个 RPC；
   3. **`execution_node`**（线协议兼容别名 `remote_node`）：持节点配对令牌 `ello_dev_*`，仅授 `host:bridge` + `host:artifact_upload`，仅可调用 3 个宿主桥接相关 RPC 与 `WS /v1/hosts/bridge`；

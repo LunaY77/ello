@@ -211,7 +211,7 @@ erDiagram
 
 ### 4.2 `goose/v3` 迁移、`gorm/gen` 生成规程与在线备份
 
-- **嵌入式迁移与 `gorm/gen` 同步**：`server/biz/dal/migrations/00001_init.sql` 通过 `//go:embed *.sql` 编入二进制。演进表结构时，同步更新 `00001_init.sql`（或递增双向迁移脚本）与手工维护的 `server/biz/dal/model/*.go`（注册进 `model.AllModels()`），随后运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 生成 `server/biz/dal/query/` 下 42 个 `*.gen.go` 文件，严禁手改生成物），并用 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...` 验证 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 对称无损。
+- **嵌入式迁移与 `gorm/gen` 同步**：`server/biz/dal/migrations/00001_init.sql` 通过 `//go:embed *.sql` 编入二进制。演进表结构时，同步更新 `00001_init.sql`（或递增双向迁移脚本）与手工维护的 `server/biz/dal/model/*.go`（注册进 `model.AllModels()`），随后运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 生成 `server/biz/dal/query/` 下 41 个表级 `*.gen.go` 与 1 个 `gen.go`，共 42 个生成 `.go` 文件，严禁手改生成物），并用 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...` 验证 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 对称无损。
 - **运行期 WAL 热备份铁律**：运行期间最新提交页可能尚未 Checkpoint 回主库文件，**严禁直接 `cp ello.db`**；在线备份必须执行 `sqlite3 ~/.ello/ello.db ".backup '/path/to/ello-backup.db'"`。
 
 ---

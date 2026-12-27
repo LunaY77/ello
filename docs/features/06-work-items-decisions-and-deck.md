@@ -62,7 +62,7 @@ sequenceDiagram
 2. **全局唯一「一叠（`LiveDeckOverlay` + `DeckDialog.tsx`）」**：
    - 挂载于 `Root.tsx`（`--z-deck: 30`，圆角 `--radius-deck: 18px`），打开期间底层路由 URL 保持不变，并通过 `useNativeBrowserOcclusion` 自动冻结避让原生浏览器视口。
    - **左右双栏（`< 960px` 自动上下堆叠）**：
-     - **左栏（宽屏 `464px`，`<= 1080px` 为 `416px`）**：展示扁平工作项标题、状态、验收标准 `done_means`、共享产物仓文件芯片、外部 PR/Issue 实时快照徽章（`WorkItemPrBadge`）、5 类时间线记录（历史已答复提问默认折叠为单行，点击就地展开）以及贴底固定的 `DecisionInputBlock`（单选预设一键即投或数字键 `1–9` 速选，`--multi` 多选勾选后点确认，支持附加自由文本说明与文件附件；回答完毕若队列仍有下一项，自动聚焦主按钮「下一件：`<标题>`」实现连贯速批）。
+     - **左栏（宽屏 `484px`，`<= 1080px` 为 `416px`）**：展示扁平工作项标题、状态、验收标准 `done_means`、共享产物仓文件芯片、外部 PR/Issue 实时快照徽章（`WorkItemPrBadge`）、5 类时间线记录（历史已答复提问默认折叠为单行，点击就地展开）以及贴底固定的 `DecisionInputBlock`（单选预设一键即投或数字键 `1–9` 速选，`--multi` 多选勾选后点确认，支持附加自由文本说明与文件附件；回答完毕若队列仍有下一项，自动聚焦主按钮「下一件：`<标题>`」实现连贯速批）。
      - **右栏（`bg-paper-inset` `DeckReadonlyTranscript`）**：根据工作项或提问记录绑定的 `source`（`{ session_id, node_id, seq }`），调用 `GET /v1/sessions/{sid}/records?around_seq=<seq>` 拉取上下文原话只读切片；点击来源锚点即刻滚至对应原话气泡并播放 **`1.6s` `.ello-source-hit`** 柔和闪烁定位动画（减动效模式下退化为 `1.5px solid var(--ring)` 静态描边）。
 3. **全局纯列表分诊台 `/mission-control`（`MissionControlPage.tsx`）**：
    - 居中 `max-w-[1000px]` 单栏清爽列表，按状态、归属 Bot、项目与关键词快速过滤全站扁平工作项。页面刻意不设“新建工单”弹窗按钮，点击任意行也绝不直接改写状态，而是统一将该行及当前筛选队列送入全局唯一 `LiveDeckOverlay` 审阅拍板。

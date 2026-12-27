@@ -78,7 +78,7 @@ flowchart TD
 | **`bots`** | `BotConfigView`、`LiveBotConfigView`、`BotConfig{General,Engine,Permissions,Memory,Soul,Connectors}Section`、`useLiveBotConfig` | 单 Bot 配置与记忆编辑器（通用资料、引擎模型、权限档位、两层记忆、`SOUL.md` 乐观锁与连接器授权） |
 | **`code-review`** | `CodeBrowserPanel` | 文件树浏览、定高代码阅读器与基于 `@pierre/diffs` 的行级 `code_comments` 批注面板 |
 | **`connection`** | `ConnectionProvider`、`ConnectionGate`、`ConnectionBanner`、`HostSwitcher`、`ConnectionSession`、`ChangeSyncBridge`、`useBootstrap`/`useBots`/`useSessions`/`useSession`/`useSessionDelegations`/`useWorkItems` 等 Query Hooks | 每主机代际隔离会话、Global/Session 双通道同步桥、工作台指令分发器与服务端实体 Query Hooks |
-| **`connectors`** | `ConnectorsView` | 飞书、QQ 与 GitHub 外部连接器配置、白名单与按 Bot ACL 授权管理 |
+| **`connectors`** | `ConnectorsView` | 飞书与 GitHub 外部连接器配置、白名单与按 Bot ACL 授权管理 |
 | **`home`** | `AllBotsCanvas`、`LiveAllBotsCanvas`、`BotSwimlaneCard`、`AttentionShortcutStrip`、`NewBotDialog`、`AddProjectDialog`、`CommandPaletteDialog` | 首页 `/` 所有 Bot 泳道画布、置顶待拍板快捷条、Bot 文件夹分组、新建 Bot/项目弹窗与 `⌘K` 命令面板 |
 | **`mission-control`** | `MissionControlPage`、`MissionControlFilterBar`、`MissionControlRow`、`WorkItemPrBadge`、`WorkItemStatusGlyph`、`ProgressRing` | 全局扁平工作项列表分诊台（多维过滤、PR 状态徽章，点击行仅聚焦并唤起全局一叠，绝不直接改状态） |
 | **`notifications`** | `NotificationHost`、`NotificationSinkContext`、`useNotificationPermission` | 未读口径汇总、免打扰与 P0 穿透判定、原生桌面通知触发与点击定位 |
@@ -137,7 +137,7 @@ flowchart LR
 | `/new` | `new` | `NewChat.tsx` → `NewSessionView` | **显式新建会话页**：支持 `?botId=` 锁定归属 Bot，首条消息发出后才创建真实会话并跳转 `/s/:sessionId`，杜绝空白幽灵会话 |
 | `/mission-control` | `mission-control` | `MissionControl.tsx` → `MissionControlPage` | **全局工作项纯列表分诊台**（居中 `max-w-[1000px]`）：支持按 Bot、状态、优先级过滤；无建单按钮，点击任意行仅聚焦并唤起 `LiveDeckOverlay` |
 | `/automations` | `automations` | `Automations.tsx` → `AutomationsView` | **自动化中心**：管理定时（Cron/Interval）、事件触发规则与一次性条件等待，支持侧滑抽屉查看历史运行记录 |
-| `/connectors` | `connectors` | `Connectors.tsx` → `ConnectorsView` | **连接器中心**：管理飞书、QQ、GitHub 连接器凭据、通信白名单与 Bot 访问控制列表 |
+| `/connectors` | `connectors` | `Connectors.tsx` → `ConnectorsView` | **连接器中心**：管理飞书与 GitHub 连接器凭据、通信白名单与 Bot 访问控制列表 |
 | `/settings/:tab?` | `settings` | `Settings.tsx` → `SettingsPage` | **全页 8 活跃分区设置中心**（进入时隐藏 `LiveAppSidebar` 与 `LiveTopBar`，铺设单轨 `272px` `SettingsNav` + 跨分区全文搜索，`< 960px` 切换顶部 `44px` 紧凑条；按 `Esc` 恢复 `previousWorkspaceRoute`）：<br>• **工作台（5 项）**：`general`（通用与快捷键）、`appearance`（外观主题与底色微光）、`terminal`（终端字体与渲染器）、`workspaces`（项目与工作目录）、`engines`（四引擎、模型与技能）；<br>• **服务与用量（3 项）**：`notifications`（通知与免打扰）、`usage`（宽幅 `max-w-[960px]` `LiveUsageSection`）、`connections`（主机连接与服务诊断）；<br>• **5 个向后兼容路由别名**（`resolveCanonicalSettingsTab`）：`shortcuts`/`search` → `general`，`models`/`agents` → `engines`，`status` → `connections` |
 
 ### 3.2 `Root.tsx` 恒定 DOM 位置 `inert` 保活机制

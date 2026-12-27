@@ -230,12 +230,15 @@ erDiagram
   ello bot create --name qa-runner --role '端到端回归测试工程师' --harness codex
   ello bot delete qa-runner
 
+  # 运行中 Agent 通过 --offer 发起 Bot 创建提案（调 POST /v1/bots/offer）
+  ello bot create --offer --name qa-runner --role '端到端回归测试工程师' --harness codex
+
   # 读取当前人设，或由运行中 Agent 提交/撤回 SOUL.md 修改提案
   ello bot soul show --bot developer
   ello bot soul propose-edit --file ./proposed-soul.md --reason '补充测试门禁约定'
   ello bot soul cancel inb_01JXYZ...
   ```
-  退出码：`0` 成功；`2` 名称含非法字符或硬删除未传过户策略；`3` `agent_run` 越权调用宿主机专属 `bot create`/`bot delete`；`4` 目标 Bot 不存在；`5` 同名活跃 Bot 已存在、提案已终结或 `expected_revision` 冲突。
+  退出码：`0` 成功；`2` 名称含非法字符或硬删除未传过户策略；`3` 越权调用宿主机专属管理操作（如 `agent_run` 调用 `bot delete`，或非 `agent_run` 宿主机受限令牌调用不带 `--offer` 的 `bot create`）；`4` 目标 Bot 不存在；`5` `agent_run` 下调用 `bot create` 漏传 `--offer`（`reason: offer_required`）、同名活跃 Bot 已存在、提案已终结或 `expected_revision` 冲突。
 
 ---
 

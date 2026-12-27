@@ -47,12 +47,12 @@ flowchart LR
 
 ## 3. 通道一：Global Delta SSE 与 `change-sync-bridge.ts` 定向增量同步
 
-`lib/api/watch-changes.ts`（基于 `eventsource-parser`）与 `features/connection/model/change-sync-bridge.ts` 负责维护跨全工作台的元数据一致性。连接建立时先调用 `GET /v1/bootstrap` 获取初始快照与 `latest_change_seq`，随后调用 `POST /v1/auth/stream-tickets` 换取 30 秒单次有效票据（`channel: 'events'`）连接 `GET /v1/events/stream?client=gui`。
+`lib/api/watch-changes.ts`（基于 `eventsource-parser`）与 `features/connection/model/change-sync-bridge.ts` 负责维护跨全工作台的元数据一致性。连接建立时先调用 `GET /v1/bootstrap` 获取初始快照与 `latest_change_seq`，随后调用 `POST /v1/auth/stream-ticket` 换取 30 秒单次有效票据（`channel: 'events'`）连接 `GET /v1/events/stream?client=gui`。
 
 ```mermaid
 stateDiagram-v2
   [*] --> Bootstrap: "GET /v1/bootstrap 获取初始快照与 latest_change_seq"
-  Bootstrap --> TicketStream: "POST /v1/auth/stream-tickets (30s 单次票据)"
+  Bootstrap --> TicketStream: "POST /v1/auth/stream-ticket (30s 单次票据)"
   TicketStream --> LiveSSE: "GET /v1/events/stream 连通 (15s : ping 心跳)"
   TicketStream --> CatchUp: "建流失败或瞬时断网"
   TicketStream --> Unauthorized401: "401 凭据失效 / WS 4401 吊销"
@@ -78,7 +78,7 @@ stateDiagram-v2
 
 | 事件分类 | 服务端事件名 | `change-sync-bridge.ts` 定向更新策略 |
 | :--- | :--- | :--- |
-| **持久化 Outbox 变更（8 种）** | `entity.changed`、`device.created`、`device.updated`、`device.revoked`、`swarm.task_updated`、`swarm.dispatch_updated`、`bot.message_created`、`bot.message_consumed` | • 高频标量变更（如 `session` 的 `unread_count`/`last_read_seq`/`title`、`bot` 的 `paused`/`muted`/`folder_id`）：校验 `event.revision > cached.revision` 后直接 `setQueryData` 原地修补，**0 额外 HTTP 请求**并挡住乱序旧包回写；<br>• 复合关联变更（如 `work_item`、`inbox_item`、`automation`、`connector`、`worktree`）：仅定向 `invalidateQueries` 受影响的单个 `entity_id` 或 `worktree_id` 子键，同步更新 `useAttention` 待拍板计数与打开中的 `LiveDeckOverlay` |
+| **持久化 Outbox 变更（8 种）** | `entity.changed`、`device.created`、`device.updated`、`device.revoked`、`swarm.task_updated`、`swarm.dispatch_updated`、`bot.message_created`、`bot.message_consumed` | • 高频标量变更（如 `session` 的 `unread_count`/`last_read_seq`/`title`、`bot` 的 `paused`/`muted`/`folder_id`）：校验 `event.revision > cached.revision` 后直接 `setQueryData` 原地修补，**0 额外 HTTP 请求**并挡住乱序旧包回写；<br>• 复合关联变更（如 `work_item`、`inbox`、`memory`、`memory_tidy`、`automation`、`connector`、`github_snapshot`、`worktree`）：仅定向 `invalidateQueries` 受影响的单个 `entity_id` 或 `worktree_id` 子键，同步更新 `useAttention` 待拍板计数与打开中的 `LiveDeckOverlay` |
 | **纯内存高频实况与桌面指令（5 种）** | `run.activity`、`host_bridge.changed`、`browser.tab_updated`、`workbench.command`、`ui.navigate` | • **`run.activity`**（服务端单 Run 1.5s 节流，终态直通）：原地修补子会话 `active_run` 与父会话 `sessionDelegations` 实况摘要——父会话底部 `LiveDelegationPill` 即使并行追踪多名队友也只需这 **1 条** Global SSE，绝不为后台未点开的子会话预开 N 条 Per-Session SSE；<br>• **`workbench.command`**：交由 `workbench-command-dispatcher` 在对应会话分屏中自动挂载终端/文件/网页预览板或回收过期租约标签，并回执 `/v1/workbench/ack`；<br>• **`ui.navigate`**：承接 `ello open`（`POST /v1/workbench/focus`），按 `request_id` 幂等去重并丢弃超 `10s` 陈旧事件；默认 `focus: false` 后台静默就位不抢人类焦点，仅 `focus: true` 时切路由或唤起一叠 |
 | **游标复位指令（1 种）** | `resync_required`（4 种原因：`cursor_evicted` / `cursor_ahead` / `invalid_cursor` / `slow_consumer`） | 当慢消费者满队（256 帧）或断线时长超过服务端 `1024` 帧回放环与 Outbox 保留窗口时触发：前端重拉 `bootstrap`、刷新当前活跃查询，并调用 `markAllTranscriptsFullResync` 让打开中的会话对话流对齐最新落盘基线 |
 

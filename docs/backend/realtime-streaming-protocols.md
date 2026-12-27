@@ -8,7 +8,7 @@
 
 浏览器标准 `EventSource` 与 `WebSocket` 构造函数不支持自定义 `Authorization` 请求头；若直接把长期有效的 `api.token` 或配对设备令牌拼在 URL Query 中，主凭据会暴露在连接地址与前端异常快照里。Ello 采用 **「短命单次流票据（Stream Ticket） + 原生 Bearer 头双轨握手 + 消费期活态设备复核」**：
 
-### 1.1 四通道票据签发与角色隔离矩阵（`POST /v1/auth/stream-tickets`）
+### 1.1 四通道票据签发与角色隔离矩阵（`POST /v1/auth/stream-ticket`）
 
 客户端先持 `Authorization: Bearer <token>` 申请指定 `channel` 的票据 `stk_<random>`，默认有效期 **`30 秒`**，进程内有界 FIFO 池管理，**建连握手核验 `channel` 匹配后立即原子销毁，单次消费绝不可重放**，且消费瞬间重新查库核对配对设备未被吊销并实时刷新其最新 Scope 与 `HostID`：
 
@@ -50,7 +50,7 @@
 
 | # | 事件名 (`event:`) | 来源类别 | 带 `id: <seq>` | 触发时机与载荷契约 |
 | :-: | :--- | :--- | :---: | :--- |
-| 1 | `entity.changed` | Outbox 持久化 (8) | 是 | 默认通用实体变更（`bot`、`bot_folder`、`project`、`worktree`、`session`、`work_item`、`inbox_item`、`automation`、`connector`、`settings` 等），含 `op`（`created\|updated\|deleted\|state_changed`）、`revision`、`payload`、`scope` |
+| 1 | `entity.changed` | Outbox 持久化 (8) | 是 | 默认通用实体变更（`bot`、`bot_folder`、`project`、`worktree`、`session`、`work_item`、`inbox`、`memory`、`memory_tidy`、`automation`、`connector`、`github_snapshot`、`settings` 等），含 `op`（`created\|updated\|deleted\|state_changed`）、`revision`、`payload`、`scope` |
 | 2 | `device.created` | Outbox 持久化 | 是 | 新设备完成配对落库 |
 | 3 | `device.updated` | Outbox 持久化 | 是 | 配对设备元数据或 Scope 更新 |
 | 4 | `device.revoked` | Outbox 持久化 | 是 | 配对设备被吊销（同步伴随跨通道 `4401` 踢线） |

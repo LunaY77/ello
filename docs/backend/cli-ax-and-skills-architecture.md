@@ -1,6 +1,6 @@
 # AX-First CLI（`ello`）与技能单源派生架构
 
-本篇说明为什么将 `cli/` 设计为独立零 `server/` 依赖的轻量 Go 模块、**4 域 25 个一级入口 108 条可执行叶命令**的分层命令树、面向 Agent 调用体验（AX-First）的 7 项硬机制、离线 OpenAPI 自省与 300ms 能力门控，以及从 `skills-src/**` 经 `cli/tools/skillgen` 生成四路资产并由 `released-digests.json` 防漂移的完整流水线。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 开发规范](../../cli/AGENTS.md) · [控制面架构](control-plane.md) · [工程规范与门禁](../architecture/engineering.md) · [运行时回调、MCP 与五级 Skills](../kernel/runtime-and-extensions.md)。
+本篇说明为什么将 `cli/` 设计为独立零 `server/` 依赖的轻量 Go 模块、**4 域 25 个一级入口 110 条可执行叶命令**的分层命令树、面向 Agent 调用体验（AX-First）的 7 项硬机制、离线 OpenAPI 自省与 300ms 能力门控，以及从 `skills-src/**` 经 `cli/tools/skillgen` 生成四路资产并由 `released-digests.json` 防漂移的完整流水线。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 开发规范](../../cli/AGENTS.md) · [控制面架构](control-plane.md) · [工程规范与门禁](../architecture/engineering.md) · [运行时回调、MCP 与五级 Skills](../kernel/runtime-and-extensions.md)。
 
 ---
 
@@ -14,11 +14,11 @@
 
 ---
 
-## 2. 4 域 25 个一级入口 108 条叶命令分层全表
+## 2. 4 域 25 个一级入口 110 条叶命令分层全表
 
-`cli/internal/commands/` 经极简 `root.go`（挂载 `--base-url`、`--token` 隐蔽懒加载、`--data-dir`、`--fields`、`--dry-run` 全局标志）装配 4 个业务域子包，精确暴露 **25 个一级入口（17 个命令组 + 8 个直接可执行命令）** 与 **108 条可执行叶命令**（不含 `serve`、`db migrate` 或交互式 `terminal attach`）：
+`cli/internal/commands/` 经极简 `root.go`（挂载 `--base-url`、`--token` 隐蔽懒加载、`--data-dir`、`--fields`、`--dry-run` 全局标志）装配 4 个业务域子包，精确暴露 **25 个一级入口（17 个命令组 + 8 个直接可执行命令）** 与 **110 条可执行叶命令**（不含 `serve`、`db migrate` 或交互式 `terminal attach`）：
 
-| 领域子包 | 一级入口（共 25 个） | 可执行叶命令完整清单（共 108 条） | 叶命令数 |
+| 领域子包 | 一级入口（共 25 个） | 可执行叶命令完整清单（共 110 条） | 叶命令数 |
 | :--- | :--- | :--- | :-: |
 | **`collab` (8)** | `approvals` | `list`, `show <approval_id>`, `cancel <approval_id>` | 3 |
 | | `ask` *(直接命令)* | `ask`（发起结构化决策提问，支持 `--wait` 释槽等待与 `--cancel-on-timeout`） | 1 |
@@ -33,7 +33,7 @@
 | | `open` | `file <path>[:line]`, `url <url\|local.html>`, `session <session_id>`, `item <item_id>`, `diff [path]`, `bot <name\|id>`, `terminal <terminal_id>` | 7 |
 | | `terminal` | `run`, `read <terminal_id>`, `wait <terminal_id>`, `kill <terminal_id>`, `list`, `cleanup`, `stage` | 7 |
 | | `worktree` | `ps`, `show <worktree_id>`, `list`, `create`, `release <worktree_id>`, `handover <worktree_id>` | 6 |
-| **`automation` (3)** | `automation` | `list`, `show <automation_id>`, `create`, `update <automation_id>`, `run <automation_id>`, `runs <automation_id>`, `run-show <automation_id> <run_id>`, `constraints`, `delete <automation_id>`, `watch-pr <subject>`, `unwatch <wait_id>` | 11 |
+| **`automation` (3)** | `automation` | `list`, `show <automation_id>`, `create`, `update <automation_id>`, `enable <automation_id>`, `disable <automation_id>`, `run <automation_id>`, `runs <automation_id>`, `run-show <automation_id> <run_id>`, `constraints`, `delete <automation_id>`, `watch-pr <subject>`, `unwatch <wait_id>` | 13 |
 | | `events` | `watch` *(宿主专属，NDJSON 实时消费 Global SSE)* | 1 |
 | | `github` | `status`, `pr-view <ref>`, `audit`, `policy show`, `policy set` | 5 |
 | **`system` (9)** | `api` *(直接命令)* | `api <METHOD> <PATH>`（受控通用 `/v1/` 调用，内置 `--jq` 过滤） | 1 |
@@ -45,7 +45,7 @@
 | | `token` *(直接命令)* | `token` *(宿主专属，输出本机 `api.token` 摘要状态)* | 1 |
 | | `version` *(直接命令)* | `version` | 1 |
 | | `whoami` *(直接命令)* | `whoami` | 1 |
-| **合计** | **25 个一级入口** | **`collab` 44 + `workbench` 34 + `automation` 17 + `system` 13** | **108** |
+| **合计** | **25 个一级入口** | **`collab` 44 + `workbench` 34 + `automation` 19 + `system` 13** | **110** |
 
 ---
 

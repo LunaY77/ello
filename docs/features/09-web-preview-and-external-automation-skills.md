@@ -184,7 +184,7 @@ erDiagram
 | `POST /v1/browser/tabs/{browser_tab_id}/handoff/{takeover,resume}` | `local_admin`, `ui_client` | `api:write` | 人类操作员主动接管标签页控制权或完成人工操作后交回给 Agent（校验 `expected_control_epoch`） |
 | `POST /v1/browser/{open,snapshot,action,batch,close,handoff-resume}` | `local_admin`, `ui_client`, `agent_run` | `browser:read` / `browser:write` | 面向 CLI 与 Agent 的紧凑动作路由：省略 `profile_id` 自动选默认分区，快照/截图省略 `browser_tab_id` 自动定位当前会话最近活跃标签页 |
 
-> **权限联动规则**：对回环地址（`127.0.0.1` / `localhost`）的写操作归类为 `browser_localhost_write`（`accept_edits` 及以上模式直接放行，方便本地全栈自测）；对外部公网站点的写操作归类为 `browser_external_write`，在非 `full_access` 模式下挂起生成 `inbox_items(kind='browser_write', args_hash=...)` 审批卡，CLI 自动预留 `5min` 交互审批窗口等待人类确认。
+> **权限联动规则**：对回环地址（`127.0.0.1` / `localhost`）的写操作归类为 `browser_localhost_write`（`smart_auto` 及以上模式直接放行，`accept_edits` 下仍需审批）；对外部公网站点的写操作归类为 `browser_external_write`，在非 `full_access` 模式下挂起生成 `inbox_items(kind='browser_write', args_hash=...)` 审批卡，CLI 自动预留 `5min` 交互审批窗口等待人类确认。
 
 ### 5.2 实时流、桌面 IPC 与内置 / 外部自动化工具选型契约
 

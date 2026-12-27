@@ -20,7 +20,7 @@ ello/
 ├── server/                         # 控制面守护进程与无状态节点模块（github.com/LunaY77/ello/server）
 │   ├── .golangci.yml               # golangci-lint (version: "2") 规则与 depguard 依赖边界
 │   ├── cmd/                        # 5 个入口：ello-server、ello-node、idlgen、gen、archcheck
-│   ├── biz/                        # 7 个分层目录：app、router、handler、middleware、pack、service(12 域)、dal(41 表)、model
+│   ├── biz/                        # 8 个分层目录：app、router、handler、middleware、pack、service(12 域)、dal(41 表)、model
 │   ├── pkg/                        # 16 个领域无关基础包：agent(7 子包)、configs、constants、envguard、errno、eventbus、
 │   │                               # keylock、logger、netguard、page、pairing、proc、pty、safefs、tracer、watcher
 │   ├── conf/                       # YAML 配置模板（dev.yaml / prod.yaml / test.yaml）
@@ -67,7 +67,7 @@ ello/
 | **日志、追踪与脱敏** | `go.uber.org/zap` + `gopkg.in/natefinch/lumberjack.v2` + `otelzap`、`obs-opentelemetry`、`pkg/eventbus` | `ello-server.jsonl`（20MiB×5）与 `ello-error.jsonl`（10MiB×3）双文件轮转、异步 OTLP 导出、Hertz/GORM(`SlowThreshold=200ms`)/`slog` 统一收编、`[16]uintptr` 零分配 5xx 采栈与全链路 `SecretRedactor` |
 | **Agent 内核与模型** | OpenAI 官方 Go SDK（Chat + Responses）、Anthropic 官方 Go SDK、Google `genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写透明 ReAct 循环、双预算流重试、两阶段上下文压缩与官方 MCP 客户端（禁用黑盒框架 `eino` 与 `cwgo`） |
 | **跨平台系统安全** | Go 1.25 `os.OpenRoot`（`pkg/safefs`）、`pkg/proc`（`TreeGuard`）、`pkg/envguard`、`pkg/netguard`、`aymanbagabas/go-pty` | 目录沙箱与符号链接/NTFS Junction 拦截、POSIX 进程组 / Windows Job Object 整树回收、子进程环境净化、出站 SSRF 防护与跨平台真 PTY（打包禁用 UPX） |
-| **独立 CLI** | `github.com/spf13/cobra v1.10.2`、`github.com/itchyny/gojq v0.12.19`、Go 标准库 | `cli/go.mod` 仅保留 2 个直接依赖，编译 `ello` 二进制（4 域 / 25 一级入口 / 108 条叶命令），冷启动 `10–25ms` |
+| **独立 CLI** | `github.com/spf13/cobra v1.10.2`、`github.com/itchyny/gojq v0.12.19`、Go 标准库 | `cli/go.mod` 仅保留 2 个直接依赖，编译 `ello` 二进制（4 域 / 25 一级入口 / 110 条叶命令），冷启动 `10–25ms` |
 
 ### 2.2 前端与 Electron 桌面端（Node `>= 22.18.0`，推荐 Node 24 LTS · pnpm 10）
 
@@ -140,7 +140,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **三二进制编译** | `make build`（底层 `bash server/script/build.sh`，支持 `--stage-electron` / `--target` / `--universal`） | `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` 静态构建 `ello-server`、`ello`、`ello-node`（禁用 UPX）；`--stage-electron` 仅暂存 `ello-server` 与 `ello` 至 Electron 资源目录 |
 | **IDL / OpenAPI / 客户端生成** | `make openapi`（`bash server/script/gen_idl.sh`）<br>`pnpm --dir client --filter @ello/app gen:api` | 从 `idl/public/*.proto` 生成 Go 路由与 DTO、`docs/openapi.json`、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/client_gen.go`（连跑两次必须零 `git diff`）；随后生成前端 `src/lib/api/schema.d.ts` |
-| **DAL 与技能生成** | `bash server/script/gen_dal.sh`<br>`cd cli && go run ./tools/skillgen --write` | 从手工维护的 `server/biz/dal/model` 生成 `server/biz/dal/query/*.gen.go`（42 个生成文件）；从 `skills-src/**` 派生四路技能产物 |
+| **DAL 与技能生成** | `bash server/script/gen_dal.sh`<br>`cd cli && go run ./tools/skillgen --write` | 从手工维护的 `server/biz/dal/model` 生成 `server/biz/dal/query/`（41 个表级 `*.gen.go` + 1 个 `gen.go`，共 42 个生成 `.go` 文件）；从 `skills-src/**` 派生四路技能产物 |
 | **全仓静态总门禁** | `make check` | 串行执行 `make go-check` + `make client-check` + `make magpie-check` |
 | **Go 双模块门禁** | `make go-check` | 运行 `bash server/script/check_arch.sh` → `cli` 与 `server` 双模块 `golangci-lint run ./...` → 双模块 `CGO_ENABLED=0 go test -count=1 ./...` |
 | **前端单测与静态守卫** | `make client-check` | 执行 `typecheck`、`lint`、Vitest 双池测试（`node` 池纯逻辑 `.test.ts` + `jsdom` 池组件 `.test.tsx`，共 **179 份**测试文件，含 **6 项**自动化 UI 静态守卫）及 `@ello/desktop-electron`、`@ello/app` 生产构建 |

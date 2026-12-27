@@ -79,7 +79,7 @@ sequenceDiagram
 | **显式新建会话** | `/new` | `NewSessionView` | 支持 `?botId=` 锁定归属 Bot、选择项目工作树与初始模型覆盖后发起新对话。 |
 | **全局任务分诊** | `/mission-control` | `MissionControlPage` | 居中 `max-w-[1000px]` 纯列表工作项分诊台，点击任意行原地唤起全局唯一 `LiveDeckOverlay`。 |
 | **自动化规则** | `/automations` | `AutomationsView` | 管理 Cron / Interval / Event 自动化规则、一次性事件等待与运行审计抽屉。 |
-| **外部连接器** | `/connectors` | `ConnectorsView` | 管理飞书、QQ、GitHub 连接器配置、白名单与 Bot ACL。 |
+| **外部连接器** | `/connectors` | `ConnectorsView` | 管理飞书与 GitHub 连接器配置、白名单与 Bot ACL。 |
 | **全页设置中心** | `/settings/:tab?` | `SettingsPage` + `SettingsNav` | 隐藏主侧栏与 `44px` 顶栏，切换为单轨 `272px` 设置侧栏（`< 960px` 自动折为顶部 `44px` 紧凑条），提供 **8 个活跃分区 + 5 个向后兼容路由别名**，按 `Esc` 回到 `previousWorkspaceRoute`。 |
 
 ---

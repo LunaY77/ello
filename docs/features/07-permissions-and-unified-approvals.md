@@ -11,7 +11,7 @@ Ello 构建了纵深防御的运行时权限引擎（`server/biz/service/permiss
 - **4 类显式 File-Scope Root 与 `safefs` 物理沙箱**：`worktree`（读写）+ `bot_workspace` / `item_artifacts` / `session_scratch`（只读虚拟根），依托 Go 1.25 `os.OpenRoot` 阻断路径穿越、符号链接、Windows NTFS Directory Junction 与敏感凭据目录访问；
 - **统一审批中心 `inbox_items`（9 种 `kind` × 8 种 `state`）**：规范化 JSON 的 SHA-256 `args_hash` 防篡改校验、对话流内联审批卡交互，以及进程重启或跨端批复后的 `approval_resume` 精确续跑。
 
-> **明确不做什么**：HTTP 控制面路由级的 4 角色 RBAC（`local_admin`/`ui_client`/`execution_node`/`agent_run`）与 28 项 Token Scope 校验属于 API 网关鉴权层，详见 [`../backend/control-plane.md`](../backend/control-plane.md)；业务拍板提问（`kind="choice"`）的一叠速批体验详见 [`06-work-items-decisions-and-deck.md`](./06-work-items-decisions-and-deck.md)。
+> **明确不做什么**：HTTP 控制面路由级的 4 角色 RBAC（`local_admin`/`ui_client`/`execution_node`/`agent_run`）与 29 个具名 Token Scope（含全权 `"*"` 共 30 个）校验属于 API 网关鉴权层，详见 [`../backend/control-plane.md`](../backend/control-plane.md)；业务拍板提问（`kind="choice"`）的一叠速批体验详见 [`06-work-items-decisions-and-deck.md`](./06-work-items-decisions-and-deck.md)。
 
 ---
 

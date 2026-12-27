@@ -22,11 +22,11 @@
 
 ---
 
-## 2. 单一 `/v1/` 控制面：4 角色、28 Scope、267 RPC 与 `biz/pack`
+## 2. 单一 `/v1/` 控制面：4 角色、29 具名 Scope、267 RPC 与 `biz/pack`
 
 - **契约规模与生成幂等**：`idl/public/` 共 **12 个 `.proto`**（10 个业务 Service + `auth_options.proto` + `base.proto`），经 `make openapi`（`bash server/script/gen_idl.sh`）生成 `biz/{router,model}`、`docs/openapi.json`（**214 条路径 / 267 个操作 / 534 个 Schema / 0 条 `/internal/` / 100% `summary`**）、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/client_gen.go`，连续执行两次必须零 `git diff`；另在 `biz/app/server.go` 挂载 **5 条运行时路由**（`GET /healthz`、`POST /v1/events/cancel`、`GET /v1/ws`、`GET /v1/hosts/bridge`、`GET /v1/terminals/:tid/ws`）。
 - **声明式鉴权与中间件序**：每条公开 RPC 必须在 `.proto` 中通过 `option (ello.auth.route_auth)` 显式声明 `roles`/`scope`/`idempotent`/`stream_channel`/`max_body_bytes` 或 `public: true`（仅 `pairing/exchange` 与 `webhooks/github` 两条公开且均带 `drain_guard: true`）。请求固定穿过：`RequestID` → `NewOTelTracing` → `TraceID`（全 2xx–5xx 响应头写 `X-Trace-ID`）→ `RecoveryWithHook` → `BodyLimit` → `Auth` → `RequireRole` → `RequireScope` → 共享 `Idempotency`（128 个写 RPC）→ Handler → `middleware.WriteError`。
-- **三类凭据、四规范角色与 28 项 Scope**：
+- **三类凭据、四规范角色与 29 个具名 Scope（含全权 `"*"` 共 30 个）**：
   1. `local_admin`（本机 `~/.ello/api.token`，Scope `"*"`，256 RPC）；
   2. `ui_client`（配对客户端 `ello_dev_*`，别名 `remote_mobile`，默认 `api:read` + `api:write` 展开 25 项业务与协作 Scope，255 RPC）；
   3. `execution_node`（远程节点 `ello_dev_*`，别名 `remote_node`，`host:bridge` + `host:artifact_upload`，3 RPC + HostBridge WS）；

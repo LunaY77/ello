@@ -68,7 +68,7 @@ flowchart TD
 - [控制面数据库 Schema 与双池事务机制](backend/database-schema-and-migrations.md)：纯 Go `ncruces/go-sqlite3/gormlite` 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、单引号词法脱敏 Dialector、不可重入 `WriteTx` + `writePublishMu` 有序 Outbox、单份规范迁移 `00001_init.sql` 与 11 域 **41 张表**完整字典。
 - [四大实时流与控制帧协议](backend/realtime-streaming-protocols.md)：30s 单次流票据（4 通道）、Global Delta SSE（14 种事件 / 1024 回放环）、Per-Session SSE（20 种 `EventType` / 512 回放环 / 4 种 `ResyncReason`）、真 PTY 二进制+控制帧 WS（`4401`/`4403`/`4404`）与 HostBridge JSON-RPC 2.0 WS（8 项能力 + 50 MiB 产物上传）。
 - [四大执行引擎（Harness）协议适配](backend/harness-protocols.md)：`native` 进程内内核、`claude` 双向 `stream-json`、`codex app-server` JSON-RPC 2.0、`agy acp` 持久池 + 熔断器、`proc.TreeGuard` 跨平台进程树强杀（POSIX 进程组 / Windows Job Object）与 `session_harness_threads` 线程映射。
-- [AX-First `ello` CLI 与自包含技能编译架构](backend/cli-ax-and-skills-architecture.md)：独立 `cli/` 模块 4 域 / 25 个一级入口 / 108 条可执行子命令、7 项 AX 硬机制（紧凑 JSON / 7 档退出码 / 16 KiB 安全分页 / `--fields` / `--dry-run` / `--idempotency-key` / 离线 `ello schema` & `ello api --jq` + 300ms 能力门控）与 `skills-src` → `skillgen` 四路派生防漂移流水线。
+- [AX-First `ello` CLI 与自包含技能编译架构](backend/cli-ax-and-skills-architecture.md)：独立 `cli/` 模块 4 域 / 25 个一级入口 / 110 条可执行子命令、7 项 AX 硬机制（紧凑 JSON / 7 档退出码 / 16 KiB 安全分页 / `--fields` / `--dry-run` / `--idempotency-key` / 离线 `ello schema` & `ello api --jq` + 300ms 能力门控）与 `skills-src` → `skillgen` 四路派生防漂移流水线。
 
 ### 3.4 配置、错误码与日志可观测（`docs/operations/` · 1 篇）
 - [配置体系、35 码 RFC 9457、结构化日志与部署](operations/config-errors-and-observability.md)：YAML 与 `ELLO_*`/`OTEL_*` 环境变量优先级、`pkg/errno` 全部 **35 个** `domain.reason` 错误码与 14 字段扁平 `ProblemDetail`（全响应回写 `X-Trace-ID`）、Zap + `lumberjack.v2` 双文件轮转 + 可选 `otelzap` OTLP 异步导出 + `[16]uintptr` 零分配 5xx 边界落栈 + `SecretRedactor`、Langfuse v4 追踪及 Docker / launchd / systemd 部署。

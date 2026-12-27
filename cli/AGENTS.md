@@ -1,13 +1,13 @@
 # Ello 独立 Go CLI 开发规范（`cli/`）
 
-本文件定义独立命令行二进制 `ello`（`cli/go.mod`）的零服务端依赖边界、4 域 25 个一级入口 / 108 条可执行叶命令结构、AX-First 7 项硬契约、`skills-src` 单源生成流水线与验证门禁。关联文档：
+本文件定义独立命令行二进制 `ello`（`cli/go.mod`）的零服务端依赖边界、4 域 25 个一级入口 / 110 条可执行叶命令结构、AX-First 7 项硬契约、`skills-src` 单源生成流水线与验证门禁。关联文档：
 - 工程总约与后端契约：[根目录 `AGENTS.md`](../AGENTS.md) · [`server/AGENTS.md`](../server/AGENTS.md)
 - 横向技术文档：[AX-First CLI 与技能派生架构](../docs/backend/cli-ax-and-skills-architecture.md) · [控制面架构](../docs/backend/control-plane.md) · [配置、35 错误码与日志](../docs/operations/config-errors-and-observability.md)
 - 纵向特性技术方案：[04 Bot 生命周期](../docs/features/04-bots-lifecycle-offer-and-overview.md) · [05 会话与上下文](../docs/features/05-sessions-composer-and-context.md) · [06 工作项与决策卡](../docs/features/06-work-items-decisions-and-deck.md) · [08 工作台与终端](../docs/features/08-workbench-code-and-terminal.md) · [09 网页预览板与外部自动化技能](../docs/features/09-web-preview-and-external-automation-skills.md) · [10 邮箱、委派与事件等待](../docs/features/10-mailbox-delegation-and-waits.md) · [11 两层记忆与整理](../docs/features/11-layered-memory-soul-and-tidying.md) · [12 自动化、watch-pr 与连接器](../docs/features/12-automations-watch-pr-and-connectors.md)
 
 ---
 
-## 1. 零 `server/` 依赖隔离与 25 一级入口 / 108 叶命令分层
+## 1. 零 `server/` 依赖隔离与 25 一级入口 / 110 叶命令分层
 
 - **模块物理隔离与 `CGO_ENABLED=0`**：
   - `cli/go.mod` 独立维护，仅允许 **2 个直接第三方依赖**：`github.com/spf13/cobra v1.10.2` 与纯 Go `github.com/itchyny/gojq v0.12.19`，其余能力（含回环 HTTP / UDS 传输、WHATWG `StreamSSE` 消费器与 `.gz` 轮转日志读取）全部使用 Go 标准库；
@@ -15,12 +15,12 @@
 - **代码生成与 `skills-src` 单源派生**：
   - `cli/internal/api/client_gen.go` 与确定性内嵌契约 `cli/internal/schemadata/openapi.json.gz`（清空 `ModTime`、`OS=255`、0 条 `/internal/`）由 `make openapi`（`bash server/script/gen_idl.sh`）生成；少量零值敏感或传输扩展方法集中放在单文件 `cli/internal/api/endpoints.go`，严禁手改生成物；
   - 全仓官方技能文稿以 **`skills-src/**`** 为唯一手写源，修改后必须运行 `cd cli && go run ./tools/skillgen --write` 确定性更新 `skills/{ello,ello-help}/SKILL.md`、`server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md`、`cli/internal/skillsdata/bundle.json.gz` 与单调只增指纹表 `resources/skills/released-digests.json`（由 `skillgen --check` 与 `archcheck` 5 条技能门禁联合守卫）。
-- **目录结构与完整命令规模（4 域 / 25 个一级入口 / 108 条可执行叶命令）**：
+- **目录结构与完整命令规模（4 域 / 25 个一级入口 / 110 条可执行叶命令）**：
   - `cli/cmd/ello/` 为唯一产品二进制入口；`cli/tools/skillgen/` 隔离开发期生成器；`cli/internal/{clictx,output,schemadata,skillsdata,transport}/` 提供公共运行时、输出裁剪与传输层；
-  - `cli/internal/commands/root.go` 装配 4 个领域子包（17 个命令组 + 8 个直接命令 = **25 个一级入口**，合计 **108 条叶命令**）：
+  - `cli/internal/commands/root.go` 装配 4 个领域子包（17 个命令组 + 8 个直接命令 = **25 个一级入口**，合计 **110 条叶命令**）：
     1. **`collab/`（8 个入口 / 44 条叶命令）**：`approvals`(3)、`ask`(1)、`bot`(6)、`delegate`(6)、`items`(14)、`mail`(4)、`session`(7)、`wait`(3)；
     2. **`workbench/`（5 个入口 / 34 条叶命令）**：`browser`(9)、`memory`(5)、`open`(7)、`terminal`(7)、`worktree`(6)；
-    3. **`automation/`（3 个入口 / 17 条叶命令）**：`automation`(11)、`events`(1)、`github`(5)；
+    3. **`automation/`（3 个入口 / 19 条叶命令）**：`automation`(13)、`events`(1)、`github`(5)；
     4. **`system/`（9 个入口 / 13 条叶命令）**：`api`(1)、`devices`(2)、`doctor`(1)、`logs`(1)、`schema`(1)、`skills`(4)、`token`(1)、`version`(1)、`whoami`(1)。
 
 ---

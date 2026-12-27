@@ -10,7 +10,7 @@ Ello 是**面向单人指挥官与多专家 Bot 协作的桌面工作台与无�
 flowchart LR
   subgraph Surfaces["双面客户端投影"]
     GUI["Electron 40 + React 19 工作台 (@ello/desktop-electron + @ello/app)"]
-    CLI["AX-First 命令行 (ello CLI · 25 一级入口 / 108 子命令)"]
+    CLI["AX-First 命令行 (ello CLI · 25 一级入口 / 110 子命令)"]
   end
 
   subgraph Kernel["单一有状态控制面 (ello-server · 默认 127.0.0.1:18421)"]
@@ -28,7 +28,7 @@ flowchart LR
     Native["进程内 Native (server/pkg/agent · 17 基础 + 5 域工具)"]
     External["外部引擎子进程 (claude · codex app-server · agy acp)"]
     Node["无状态远程节点 (ello-node · WS /v1/hosts/bridge)"]
-    Connectors["外部连接器 (GitHub · 飞书 · QQ + 可靠 Outbox)"]
+    Connectors["外部连接器 (GitHub · 飞书 + 可靠 Outbox)"]
   end
 
   GUI <-->|"主进程 Uint8Array 代理 HTTP/SSE + 30s 票据 WS"| API
@@ -64,7 +64,7 @@ flowchart LR
      - **持久化 `event_waits`**：覆盖委派结算、邮件回复、定时与 GitHub `watch-pr` 外部事件，通过 `ResolveMatchingInTx` 在业务变更同一 SQLite 事务内提前结算并作废超时闹钟，彻底杜绝双唤醒。
 
 4. **零重依赖 AX-First `ello` CLI**
-   - `cli/` 拥有物理隔离的 `cli/go.mod`（零 `server/` 依赖，仅依赖 `cobra` 与 `gojq`），提供 **4 域 / 25 个一级入口（17 命令组 + 8 直接命令） / 108 条可执行子命令**。
+   - `cli/` 拥有物理隔离的 `cli/go.mod`（零 `server/` 依赖，仅依赖 `cobra` 与 `gojq`），提供 **4 域 / 25 个一级入口（17 命令组 + 8 直接命令） / 110 条可执行子命令**。
    - 严格履行 7 项面向自动化与 Agent 的硬契约：默认单行紧凑 JSON 输出、**7 档语义退出码（`0..6`）**、**35 个 `domain.reason` 错误码**的 14 字段扁平 RFC 9457 `stderr` 诊断、16 KiB 边界安全截断分页、`--fields` 投影、`--dry-run` 零网络演练、`--idempotency-key` 安全重试，以及内嵌离线 `openapi.json.gz`（`ello schema` / `ello api --jq`）、离线日志检索 `ello logs` 与 300ms 能力门控的 `ello skills get`。
    - 运行中 Agent 子进程仅获发内存态 6h 有效、物理限制仅限回环/UDS 访问的 `ert_*`（`agent_run` 角色，25 项最小 Scope，可调 100 个 RPC），越权调用宿主机管理命令立即 Fail-Closed 返回 `403 auth.host_token_required`。
 

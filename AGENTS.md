@@ -11,7 +11,7 @@
 
 - **无头内核 + 双面投影架构**：
   - **`ello-server`** 是唯一有状态控制面守护进程（默认数据目录 `~/.ello`、默认监听 `127.0.0.1:18421`、服务发现 `~/.ello/run/server.json`、唯一本机管理员凭据 `~/.ello/api.token`）。
-  - **`ello` CLI**（4 域 / 25 个一级入口 / 108 条可执行子命令）面向 Agent 与自动化：默认单行紧凑 JSON、7 档语义退出码（`0..6`）、16 KiB 安全分页、`--fields`、`--dry-run`、`--idempotency-key`、离线 `openapi.json.gz` 自省（`ello schema` / `ello api --jq`）、离线日志查询 `ello logs` 及 300ms 能力门控 `ello skills get`。
+  - **`ello` CLI**（4 域 / 25 个一级入口 / 110 条可执行子命令）面向 Agent 与自动化：默认单行紧凑 JSON、7 档语义退出码（`0..6`）、16 KiB 安全分页、`--fields`、`--dry-run`、`--idempotency-key`、离线 `openapi.json.gz` 自省（`ello schema` / `ello api --jq`）、离线日志查询 `ello logs` 及 300ms 能力门控 `ello skills get`。
   - **Electron 40 / Web GUI（`client/`）** 是面向人类审阅与拍板的薄投影：严禁在 React 或 Zustand 中内置业务状态机、后台重试循环或多步编排。所有新能力严格按 **`IDL -> ello-server -> ello CLI -> GUI`** 顺序交付。
 - **三二进制与内核包严格隔离**（由 `bash server/script/check_arch.sh` 22 条规则机械拦截）：
   - `cli/go.mod`（二进制 `ello`）**严禁依赖 `server/`**、Hertz、GORM、SQLite 或任何模型 SDK；
@@ -19,7 +19,7 @@
   - `server/pkg/agent/`（领域无关运行时内核：7 个子包 + 17 个基础工具）**严禁 import `server/biz/**`**。
 - **单一 `/v1/` IDL 与 RBAC 角色**：
   - `idl/public/` 下 **12 个 `.proto`**（10 个业务 Service + `auth_options.proto` + `base.proto`）经 `make openapi` 生成 Go 路由/DTO、**`docs/openapi.json`（OpenAPI `3.0.3`，214 条路径 / 267 个操作 / 534 个 Schema，0 条 `/internal/` 路径）**、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/client_gen.go`；另在 `biz/app/server.go` 挂载 **5 条**运行时路由（`/healthz`、`POST /v1/events/cancel`、`GET /v1/ws`、`GET /v1/hosts/bridge`、`GET /v1/terminals/:tid/ws`）。
-  - 3 类 Bearer 凭据映射 **4 个规范角色**（共 28 个独立 Scope）：`local_admin`（`api.token`）、`ui_client`（设备令牌，别名 `remote_mobile`）、`execution_node`（节点令牌，别名 `remote_node`）、`agent_run`（内存态 6h `ert_*` 令牌，物理限制仅接受回环/UDS `RemoteAddr()`，持 25 项最小 Scope 可调 100 个 RPC，越权调用宿主管理路由立即返回 **`403 auth.host_token_required`**）。
+  - 3 类 Bearer 凭据映射 **4 个规范角色**（29 个具名 Scope，含全权 `"*"` 共 30 个）：`local_admin`（`api.token`）、`ui_client`（设备令牌，别名 `remote_mobile`）、`execution_node`（节点令牌，别名 `remote_node`）、`agent_run`（内存态 6h `ert_*` 令牌，物理限制仅接受回环/UDS `RemoteAddr()`，持 25 项最小 Scope 可调 100 个 RPC，越权调用宿主管理路由立即返回 **`403 auth.host_token_required`**）。
 - **技能单源派生**：修改 CLI 技能文档只允许编辑唯一手写源 **`skills-src/**`**，随后运行 `cd cli && go run ./tools/skillgen --write` 同步生成 `skills/`、`server/biz/service/session/prompt/bundled/`、`cli/internal/skillsdata/bundle.json.gz` 与单调只增指纹表 `resources/skills/released-digests.json`。
 
 ---
@@ -43,7 +43,7 @@
 ## 4. Go 代码品味、前端薄投影与 81 份 Storybook 门禁
 
 - **Go 工程规范（`server/` & `cli/`）**：
-  - 全平台使用 CloudWeGo Hertz + `standard.NewTransporter`（禁用 Windows `netpoll` 與 UPX）、15s SSE `: ping\n\n` 心跳、`adaptor.HertzHandler` + `gorilla/websocket`；Handler 层强制使用 `biz/pack.NewStrictBinder()`，严禁在 Handler 手写私有请求体 struct 或 `map[string]any`。
+  - 全平台使用 CloudWeGo Hertz + `standard.NewTransporter`（禁用 Windows `netpoll` 与 UPX）、15s SSE `: ping\n\n` 心跳、`adaptor.HertzHandler` + `gorilla/websocket`；Handler 层强制使用 `biz/pack.NewStrictBinder()`，严禁在 Handler 手写私有请求体 struct 或 `map[string]any`。
   - 按业务子域组织内聚子包（以 `800–1,000` 行为软性可读性参考，仅 `cmd/ello-server/main.go <= 120` 行设硬上限），严禁机械拆出零注释 `*_helpers.go` 碎片文件；通用解析/匹配/调度优先选用成熟 Go 开源库，跨包共享能力集中放入 `server/pkg/`；包头、导出符号、核心函数与并发/安全/协议不变量必须具备准确注释，零 `TODO`/空桩。
 - **前端与桌面端规范（`client/`）**：
   - 三包工作区（`@ello/desktop-contract` 34 Invoke + 10 Event、`@ello/desktop-electron` Electron 40、`@ello/app` React 19 + Compiler + 14 个 Feature 包），ESLint 强制单向依赖并拦截跨 Feature 深层导入 `@/features/*/*`。

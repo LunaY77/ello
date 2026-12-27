@@ -32,7 +32,7 @@ pnpm --dir client install
 
 三个二进制的职责严格正交：
 - **`ello-server`**：唯一有状态控制面守护进程，内嵌 41 张 SQLite 控制表（`00001_init.sql`）与 `<session_id>.v4.jsonl` 双存储，对外暴露单一 `/v1/*` HTTP/SSE/WS 接口（默认监听 `127.0.0.1:18421`）；
-- **`ello`**：`cli/` 独立模块编译的零 `server/` 依赖 AX-First 命令行客户端（25 个一级入口 / 108 条可执行子命令，默认输出单行紧凑 JSON，内嵌离线 `openapi.json.gz` 与技能压缩包）；
+- **`ello`**：`cli/` 独立模块编译的零 `server/` 依赖 AX-First 命令行客户端（25 个一级入口 / 110 条可执行子命令，默认输出单行紧凑 JSON，内嵌离线 `openapi.json.gz` 与技能压缩包）；
 - **`ello-node`**：零 SQLite / GORM / Hertz 依赖的无状态远程执行节点，通过反向 `WS /v1/hosts/bridge` 承接跨主机命令、文件与环境操作。
 
 ---

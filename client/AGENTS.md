@@ -28,7 +28,7 @@ client/packages/
     │   ├── bots/                  Bot 配置与记忆编辑器（LiveBotConfigView：通用 / 引擎 / 权限 / 两层记忆 / SOUL.md / 连接器）
     │   ├── code-review/           文件树抽屉、代码阅读器与 @pierre/diffs 行级批注（CodeBrowserPanel）
     │   ├── connection/            代际隔离 ConnectionSession、ChangeSyncBridge、SessionStreamService、HostSwitcher 与 Query Hooks
-    │   ├── connectors/            飞书、QQ、GitHub 连接器管理（ConnectorsView）
+    │   ├── connectors/            飞书与 GitHub 连接器管理（ConnectorsView）
     │   ├── home/                  首页所有 Bot 泳道画布（LiveAllBotsCanvas）、AttentionShortcutStrip、NewBotDialog、0ms ⌘K 命令面板
     │   ├── mission-control/       全局扁平工作项纯列表分诊台（MissionControlPage，居中 max-w-[1000px]，点击仅聚焦唤起一叠）
     │   ├── notifications/         未静音未读口径、免打扰判定与原生桌面通知定位（NotificationHost）

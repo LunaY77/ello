@@ -255,7 +255,7 @@ erDiagram
 
 ### 5.2 实时流与 `ello` CLI 命令契约
 
-- **实时流事件**：`automation`、`automation_run`、`connector`、`github_object_snapshot` 与 `event_wait` 的变更统一经 Global SSE `entity.changed` 增量广播，前端 `/automations` 运行记录抽屉、`/connectors` 状态徽标以及工作项详情卡上的 PR CI 状态指示灯均自动实时刷新。
+- **实时流事件**：`automation`、`automation_run`、`connector`、`github_snapshot` 与 `event_wait` 的变更统一经 Global SSE `entity.changed` 增量广播，前端 `/automations` 运行记录抽屉、`/connectors` 状态徽标以及工作项详情卡上的 PR CI 状态指示灯均自动实时刷新。
 - **`ello` CLI 自动化与 GitHub 命令速查**：
 
 | CLI 命令 | 典型参数与用法 | 语义退出码 |

@@ -207,7 +207,7 @@ maintenance: manual
 
 ### 5.2 实时流与 `ello` CLI 命令契约
 
-- **实时流事件**：整理任务状态流转、人设更新与记忆主题变更均通过 SQLite `WriteTx` 写入 `change_events`，由 Global SSE 推送 `entity.changed`（`entity = "bot" | "memory_tidy_run" | "inbox_item"`）；对话流内 `transcript-state.ts` 同步展示记忆整理进度与 Diff 摘要，无需手动刷新页面。
+- **实时流事件**：整理任务状态流转、人设更新与记忆主题变更均通过 SQLite `WriteTx` 写入 `change_events`，由 Global SSE 推送 `entity.changed`（`entity = "bot" | "memory" | "memory_tidy" | "inbox"`）；对话流内 `transcript-state.ts` 同步展示记忆整理进度与 Diff 摘要，无需手动刷新页面。
 - **`ello` CLI 记忆与人设命令**：
 
 | CLI 命令 | 典型参数与用法 | 语义退出码 |

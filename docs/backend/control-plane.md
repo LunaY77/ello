@@ -1,6 +1,6 @@
 # 控制面装配、中间件链与单一 `/v1/` 路由架构
 
-本篇详述守护进程 `ello-server` 的极薄入口、`server/biz/app/` 显式构造函数 DI 组合根、无轮询 `DrainState` 优雅停机、Hertz 中间件链精确执行序、`server/biz/pack/` 反走私严格参数绑定，以及 10 个生成式业务 Service（214 条路径 / 267 个操作 + 5 条运行时路由）与四角色 28 项 Scope 的权限隔离模型。核心代码位于 `server/cmd/ello-server/`、`server/biz/{app,router,handler,middleware,pack}/` 与 `idl/public/`。关联阅读：[系统总览](../architecture/overview.md) · [数据库结构与双池机制](database-schema-and-migrations.md) · [实时流与 WebSocket 协议](realtime-streaming-protocols.md) · [AX-First CLI 与技能分发架构](cli-ax-and-skills-architecture.md)。
+本篇详述守护进程 `ello-server` 的极薄入口、`server/biz/app/` 显式构造函数 DI 组合根、无轮询 `DrainState` 优雅停机、Hertz 中间件链精确执行序、`server/biz/pack/` 反走私严格参数绑定，以及 10 个生成式业务 Service（214 条路径 / 267 个操作 + 5 条运行时路由）与四角色 29 个具名 Scope（含 `"*"` 共 30 个）的权限隔离模型。核心代码位于 `server/cmd/ello-server/`、`server/biz/{app,router,handler,middleware,pack}/` 与 `idl/public/`。关联阅读：[系统总览](../architecture/overview.md) · [数据库结构与双池机制](database-schema-and-migrations.md) · [实时流与 WebSocket 协议](realtime-streaming-protocols.md) · [AX-First CLI 与技能分发架构](cli-ax-and-skills-architecture.md)。
 
 ---
 
@@ -55,7 +55,7 @@ stateDiagram-v2
 
 ---
 
-## 3. Hertz 中间件链执行序、四角色鉴权与 28 项 Scope
+## 3. Hertz 中间件链执行序、四角色鉴权与 29 个具名 Scope（含 `"*"` 共 30 个）
 
 单一 `*server.Hertz` 引擎全平台固定使用 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`），开启 `WithStreamBody(true)`、`WithHandleMethodNotAllowed(true)` 与 `WithCustomBinder(pack.NewStrictBinder())`，并将 `NoRoute`（`404 common.not_found`）与 `NoMethod`（`405 common.method_not_allowed`）统一接入扁平 RFC 9457 JSON 输出。
 
@@ -71,12 +71,12 @@ flowchart LR
     M3 --> M4["4. RecoveryWithHook · 捕获 Panic 经 SecretRedactor 脱敏转 500"]
     M4 --> M5["5. loopbackCORS & 全局 BodyLimit (默认 10MiB / 兜底 25MiB · 产物 50MiB)"]
     M5 --> M6["6. Auth (+ DrainCheck / StreamChannel) · 三类凭据解析四角色"]
-    M6 --> M7["7. RequireRole & RequireScope · 4 角色 + 28 项权限校验"]
+    M6 --> M7["7. RequireRole & RequireScope · 4 角色 + 29 具名 Scope 权限校验"]
     M7 --> M8["8. 共享 Idempotency & 路由级 BodyLimit (如 Webhook 1MiB)"]
     M8 --> H["9. DI Handler (pack.StrictBinder) -> 异常统一进 middleware.WriteError"]
 ```
 
-### 3.2 三类凭据、四个规范角色与 28 项独立 Scope
+### 3.2 三类凭据、四个规范角色与 29 个具名 Scope（含 `"*"` 共 30 个）
 
 `compositeTokenVerifier` 将三类 Bearer 凭据（及 `30s` 单次流票据 `?ticket=stk_*`）统一解析为 **4 个规范角色**（宿主机与人类图形界面侧统一由 `local_admin` 与 `ui_client` 表达）：
 
@@ -87,11 +87,12 @@ flowchart LR
 | `ello_dev_<id>_<secret>` | **`execution_node`**<br>（兼容别名 `remote_node`） | 同上配对设备体系，按配对会话签发角色锁定 | `host:bridge`、`host:artifact_upload` | **3** / 267<br>（另连 `WS /v1/hosts/bridge`） |
 | `ert_<base64url>`<br>（`ELLO_RUN_TOKEN`） | **`agent_run`** | 内存 `RunTokenStore` 按 Run 签发 SHA-256 摘要（TTL `6h`，退出即毁）；**强制校验 `c.RemoteAddr()` 为物理回环 `127.0.0.1`/`::1` 或 UDS**（无视 `X-Forwarded-For`） | `DefaultAgentRunScopes()` **25 项最小权限**（见下表），绑定不可变 `AgentScope` 并强校验 6 个 `X-Ello-*` 头不得越权伪造 | **100** / 267 |
 
-**全量 28 项独立 Scope 体系**：
-- **聚合通配 Scope（1 项，另有全权 `"*"`）**：`api:read`、`api:write`（两者作为设备默认聚合授权，展开覆盖下方 25 项业务与协作 Scope；算上 `api:read`、`api:write`、`host:bridge`、`host:artifact_upload` 及下方细粒度域 Scope，全系统共定义 **28 个独立 Scope 标识符**）。
+**全量 29 个具名 Scope 体系（含全权通配 `"*"` 共 30 个常量）**：
+- **聚合 Scope（2 项，另有全权通配 `"*"`）**：`api:read`（隐含 13 项域读 Scope）、`api:write`（隐含 12 项域写与协作 Scope），作为 `ui_client` 设备默认聚合授权，展开覆盖下方全部 25 项细粒度业务与协作 Scope（绝不含 `host:*`）；
 - **`DefaultAgentRunScopes()` 25 项细粒度业务与协作 Scope**：
-  - 身份与只读目录（4 项）：`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`（注：其中 `bots:soul:propose` / `bots:offer` / `approvals:{read,write}` 按路由策略精细化控制；`DefaultAgentRunScopes()` 精确集合为：`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:read`、`items:write`、`memory:read`、`memory:write`、`automations:read`、`automations:write`、`worktrees:read`、`worktrees:write`、`workbench:read`、`workbench:write`、`workbench:focus`、`approvals:read`、`approvals:write`、`browser:read`、`browser:write`、`github:read`、`github:write`、`collab:mail`、`collab:delegate`、`collab:wait` = **25 项**）；
-  - 宿主桥接专属 Scope（2 项，绝不授予 `agent_run` 与默认 `api:write`）：`host:bridge`、`host:artifact_upload`。
+  - 身份与只读目录（5 项）：`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`；
+  - 业务读写与协作（20 项）：`items:read`、`items:write`、`memory:read`、`memory:write`、`automations:read`、`automations:write`、`worktrees:read`、`worktrees:write`、`workbench:read`、`workbench:write`、`workbench:focus`、`approvals:read`、`approvals:write`（同时覆盖 `SOUL.md` 变更提案与会话内 Bot 创建提案路由）、`browser:read`、`browser:write`、`github:read`、`github:write`、`collab:mail`、`collab:delegate`、`collab:wait`；
+- **宿主桥接专属 Scope（2 项，绝不授予 `agent_run` 与默认 `api:write`）**：`host:bridge`、`host:artifact_upload`。
 - **越权错误码精准区分与 Fail-Closed 守卫**：
   - 当 `agent_run` 访问仅限 `local_admin` / `ui_client` 的宿主管理接口（如查看设备、修改全局设置、直接写 `SOUL.md`、签发流票据）时，`RequireRole` 精确返回 **`403 auth.host_token_required`**；其他角色越权返回 **`403 auth.forbidden`**；
   - 未标记 `public: true` 且 `Roles` 为空的路由策略一律 Fail-Closed 返回 `403 auth.forbidden`；`Verifier == nil` 时 Fail-Closed 返回 `503 common.service_unavailable`；
@@ -120,16 +121,16 @@ Go 标准库 `encoding/json` 的结构体字段匹配默认不区分大小写，
 
 | # | Proto 文件与 Service 名 | RPC 数 | 核心职责与关键边界设计 | 关联特性技术方案 |
 | :-: | :--- | :-: | :--- | :--- |
-| 1 | `auth.proto`<br>`AuthControlPlaneService` | **17** | `/v1/health`、`/v1/auth/whoami`（含别名 `/v1/whoami`）、`/v1/bootstrap`、Ed25519 配对换发与设备在线吊销、30s `stream-tickets` 签发、Global SSE `events/stream` 与 `events/changes` 游标追平、`app_settings` 全局设置 | [01 启动配对与多机](../features/01-startup-pairing-and-multihost.md)<br>[13 设置、用量与额度](../features/13-settings-usage-and-provider-quota.md) |
+| 1 | `auth.proto`<br>`AuthControlPlaneService` | **17** | `/v1/health`、`/v1/auth/whoami`（含别名 `/v1/whoami`）、`/v1/bootstrap`、Ed25519 配对换发与设备在线吊销、30s `POST /v1/auth/stream-ticket` 签发、Global SSE `events/stream` 与 `events/changes` 游标追平、`app_settings` 全局设置 | [01 启动配对与多机](../features/01-startup-pairing-and-multihost.md)<br>[13 设置、用量与额度](../features/13-settings-usage-and-provider-quota.md) |
 | 2 | `bot.proto`<br>`BotService` | **64** | Bot CRUD、单层 `bot_folders`、`SOUL.md` 乐观锁读写与 `soul_edit` 审批提案、会话内 `bots/offer` 创建提案、扁平 `work_items`（6 态，零父子层级与硬阻塞依赖表）及评论/资源链接/跨 Bot `share`/共享产物 `artifacts`、`POST /v1/ask` 结构化提问（含 `cancel_on_timeout` 与 `--wait` 释槽）、两层记忆读写与检索、`inbox_items` 统一决议（含 `choice` 附件 `safefs` 校验） | [04 Bot 生命周期与概览](../features/04-bots-lifecycle-offer-and-overview.md)<br>[06 工作项、决策卡与一叠](../features/06-work-items-decisions-and-deck.md)<br>[07 权限与统一审批](../features/07-permissions-and-unified-approvals.md)<br>[11 两层记忆与整理](../features/11-layered-memory-soul-and-tidying.md) |
 | 3 | `session.proto`<br>`SessionService` | **31** | 5 类会话（`home\|project\|btw\|delegation\|automation`）生命周期、多模态消息入队与实时转向、`GET /v1/sessions/{sid}/records` O(k) 分页与 `around_seq` 原话切片、`GET /v1/sessions/{sid}/delegations` 实时委派聚合、`PromptContextTab` 构成预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [03 未读、免打扰与通知](../features/03-unread-dnd-and-notifications.md)<br>[05 会话、输入器与上下文](../features/05-sessions-composer-and-context.md) |
 | 4 | `harness.proto`<br>`HarnessService` | **12** | 四大引擎可用性与模型探测、AGY Google OAuth 登录与零计费配额查询、控制面 5 级 `SKILL.md` 列表、OTel 可观测状态探针 `/v1/observability/status` 与运行质量评分 | [多引擎执行协议](harness-protocols.md)<br>[13 设置、用量与额度](../features/13-settings-usage-and-provider-quota.md) |
-| 5 | `orchestrate.proto`<br>`OrchestrateService` | **27** | 点对点 `mail/{send,ask,inbox,reply}`（`status` 永不唤醒、`NO_REPLY` 抑制）、通用 `delegate/{start,followup,status,wait,done,cancel}`（会话级模型覆盖、4 种续跑模式、强取消未证实返 `503 session.stop_unknown`）、持久化 `waits`（4 种 `wait_kind`）以及只读 `/v1/swarms/{swarm_id}/{messages,tasks}` 查询 | [10 邮箱、委派与事件等待](../features/10-mailbox-delegation-and-waits.md) |
-| 6 | `automation.proto`<br>`AutomationService` | **20** | Cron / Interval / Event / Manual 自动化规则 CRUD、启停、手动触发、`precheck_cmd` 门控、运行记录详情与创建约束查询 | [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md) |
+| 5 | `orchestrate.proto`<br>`OrchestrateService` | **27** | 点对点 `mail/{send,ask,inbox,reply}`（4 条，`status` 永不唤醒、`NO_REPLY` 抑制）、通用 `delegate/{start,followup,status,wait,done,cancel}`（6 条，会话级模型覆盖、4 种续跑模式、强取消未证实返 `503 session.stop_unknown`）、持久化 `waits`（3 条，4 种 `wait_kind`）、只读 `/v1/swarms/{swarm_id}/{messages,tasks}` 查询（2 条），以及 `/v1/automations/*` 自动化规则 CRUD、启停、手动触发、`precheck_cmd` 门控、运行记录详情与创建约束查询（12 条） | [10 邮箱、委派与事件等待](../features/10-mailbox-delegation-and-waits.md)<br>[12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md) |
+| 6 | `automation.proto`<br>`AutomationService` | **20** | 全部 20 条均为 `/v1/browser/*` 路由：隔离浏览器 Profile 分区与标签页生命周期管理、语义快照（`snapshot`）与单步/批处理页面交互（`action`/`batch`）、人类接力接管与恢复（`handoff/{takeover,resume}`，`control_epoch` 乐观锁）及面向 CLI 的紧凑浏览器动作路由 | [09 网页预览板与外部自动化技能](../features/09-web-preview-and-external-automation-skills.md) |
 | 7 | `workspace_git.proto`<br>`WorkspaceGitService` | **38** | 本地目录安全浏览、项目注册与克隆、**纯 SQLite 零磁盘扫描 `GET /v1/worktrees/ps`**、Git Worktree 创建/休眠/跨 Bot `handover`/租约 `release`、结构化 Diff / Hunk 暂存 / Commit / PR 摘要 | [08 分屏工作台、代码与终端](../features/08-workbench-code-and-terminal.md) |
 | 8 | `workspace_runtime.proto`<br>`WorkspaceRuntimeService` | **31** | **4 类显式 File-Scope Root**（可读写 `worktree:<wid>`，以及只读虚拟根 `botws_<bot_id>`、`item_<item_id>`、`scratch_<sid>`）强 ETag 文件访问、`rg` 搜索、行级 `code_comments`、真 PTY 终端管理、端口扫描与 `/v1/workbench/*` 分屏铺场/防抢焦 `focus`/`ack` | [08 分屏工作台、代码与终端](../features/08-workbench-code-and-terminal.md) |
 | 9 | `hostbridge.proto`<br>`HostBridgeService` | **2** | `GET /v1/hosts` 在线宿主查询与 `POST /v1/hosts/{host_id}/artifacts` 最大 `50 MiB` 产物直传 | [01 启动配对与多机](../features/01-startup-pairing-and-multihost.md) |
-| 10 | `connector.proto`<br>`ConnectorService` | **25** | 飞书与单例 GitHub 连接器管理、白名单、Bot ACL、GitHub Webhook、`POST/DELETE /v1/github/watch-pr`、连接器调用审计 `audit-logs` 与 6 态 `outbox_items` | [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md) |
+| 10 | `connector.proto`<br>`ConnectorService` | **25** | 飞书与单例 GitHub 连接器管理、白名单、Bot ACL、GitHub Webhook、`POST /v1/github/watch-pr`、`DELETE /v1/github/watch-pr/{wait_id}`、连接器调用审计 `audit-logs` 与 6 态 `outbox_items` | [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md) |
 
 **5 条非 OpenAPI 运行时路由**（在 `server/biz/app/server.go` 直接挂载，并由 `assembly_test.go` 与 `docs/openapi.json` 做双向集合相等断言）：
 1. `GET /healthz`：免鉴权存活探针，返回 `{ok, version, desktop_online}`（`desktop_online` 实时取 `ActiveGUISubscriberCount() > 0`）；
