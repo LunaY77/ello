@@ -1,5 +1,6 @@
 package ai.ello.android.data
 
+import ai.ello.android.core.database.BotDao
 import ai.ello.android.core.database.SessionDao
 import ai.ello.android.core.database.SessionDelegationEntity
 import ai.ello.android.core.database.SessionEntity
@@ -33,7 +34,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayOutputStream
-import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -73,6 +73,7 @@ class ChatRepository @Inject constructor(
     private val apiClient: ElloApiClient,
     private val sseClient: SseStreamClient,
     private val sessionDao: SessionDao,
+    private val botDao: BotDao,
 ) : ChatDataSource {
     /** Returns the Bot's home/latest session, creating a home session if none exists yet. */
     override suspend fun resolveOrCreateBotSession(
@@ -83,6 +84,7 @@ class ChatRepository @Inject constructor(
         val entities = list.map { it.toEntity(host.id) }
         if (entities.isNotEmpty()) {
             sessionDao.upsertSessions(entities)
+            syncBotActivitySummary(host.id, botId, list)
         }
         val chosen = list.firstOrNull { it.sessionKind == SessionKind.HOME }
             ?: list.firstOrNull()
@@ -93,6 +95,9 @@ class ChatRepository @Inject constructor(
 
         val chosenEntity = chosen.toEntity(host.id)
         sessionDao.upsertSessions(listOf(chosenEntity))
+        if (list.isEmpty()) {
+            syncBotActivitySummary(host.id, botId, listOf(chosen))
+        }
         return chosenEntity
     }
 
@@ -105,8 +110,25 @@ class ChatRepository @Inject constructor(
         val entities = items.map { it.toEntity(host.id) }
         if (entities.isNotEmpty()) {
             sessionDao.upsertSessions(entities)
+            syncBotActivitySummary(host.id, botId, items)
         }
         return entities
+    }
+
+    private suspend fun syncBotActivitySummary(
+        hostProfileId: String,
+        botId: String,
+        sessions: List<SessionView>,
+    ) {
+        val summary = ActiveHostCoordinator.aggregateBotActivityFromSessions(sessions)[botId] ?: return
+        if (summary.lastPreview.isNotBlank() || summary.lastActivityAt.isNotBlank()) {
+            botDao.updateBotSessionActivity(
+                hostProfileId = hostProfileId,
+                botId = botId,
+                lastPreview = summary.lastPreview,
+                lastActivityAt = summary.lastActivityAt,
+            )
+        }
     }
 
     /** Creates a new standalone side/project session for [botId] (`+ 新建会话`). */
@@ -333,7 +355,7 @@ class ChatRepository @Inject constructor(
         pendingAskCount = pendingAskCount,
         workItemCount = workItemCount,
         activeRunId = activeRun?.id,
-        activeRunStatus = activeRun?.status?.name?.lowercase(Locale.ROOT),
+        activeRunStatus = activeRun?.status?.wireValue,
         revision = revision,
         updatedAt = updatedAt,
     )

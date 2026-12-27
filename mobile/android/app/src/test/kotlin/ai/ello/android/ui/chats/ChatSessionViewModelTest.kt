@@ -2,6 +2,9 @@ package ai.ello.android.ui.chats
 
 import ai.ello.android.core.database.SessionDelegationEntity
 import ai.ello.android.core.database.SessionRecordEntity
+import ai.ello.android.core.model.CalmConnectionState
+import ai.ello.android.core.model.ClassifiedApiError
+import ai.ello.android.core.model.ElloJson
 import ai.ello.android.core.model.InboxItemView
 import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.InboxResolutionOutcome
@@ -10,6 +13,7 @@ import ai.ello.android.core.model.InboxResolveResponse
 import ai.ello.android.core.model.InboxState
 import ai.ello.android.core.model.SessionEventType
 import ai.ello.android.core.model.SessionStreamEvent
+import ai.ello.android.core.network.ApiHttpException
 import ai.ello.android.data.InboxActionResult
 import ai.ello.android.data.SessionStreamUpdate
 import ai.ello.android.testing.FakeChatDataSource
@@ -18,6 +22,7 @@ import ai.ello.android.testing.FakeInboxActionSource
 import ai.ello.android.testing.MainDispatcherRule
 import ai.ello.android.testing.sampleCmdInboxEntity
 import ai.ello.android.testing.sampleSession
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -56,7 +61,7 @@ class ChatSessionViewModelTest {
             fakeHost.pendingInboxFlow.value = listOf(cmdEntity)
         }
 
-        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox)
+        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, SavedStateHandle())
         viewModel.bind(botId = "bot_backend", botName = "后端研发")
         runCurrent()
 
@@ -128,7 +133,7 @@ class ChatSessionViewModelTest {
         val fakeInbox = FakeInboxActionSource()
         fakeHost.pendingInboxFlow.value = listOf(sampleCmdInboxEntity(id = "inb_409"))
 
-        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox)
+        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, SavedStateHandle())
         viewModel.bind(botId = "bot_backend", botName = "后端研发")
         runCurrent()
 
@@ -236,7 +241,7 @@ class ChatSessionViewModelTest {
             ),
         )
 
-        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox)
+        val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, SavedStateHandle())
         viewModel.bind(
             botId = "bot_backend",
             botName = "后端研发",
@@ -376,4 +381,148 @@ class ChatSessionViewModelTest {
         assertEquals(1, switcher.recentSessions.size)
         assertEquals("确认设备令牌策略", switcher.recentSessions.first().title)
     }
+
+    @Test
+    fun realGoSessionSsePayloadsNeverCrashStreamAndDedupeDeniedApprovalReceipts() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val fakeHost = FakeHostStateSource()
+            val fakeChat = FakeChatDataSource()
+            val fakeInbox = FakeInboxActionSource()
+            val viewModel = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, SavedStateHandle())
+            viewModel.bind(botId = "bot_backend", botName = "后端研发")
+            runCurrent()
+
+            // 1) tool.started with real Go display_title/display_subtitle/arguments object
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":40,"event":"tool.started","session_id":"ses_home_1","payload":{"call_id":"call_obj","name":"bash","display_title":"执行测试","display_subtitle":"go test ./...","arguments":{"cmd":"go test ./..."}}}""",
+                    ),
+                ),
+            )
+            // 2) HostBridge tool.delta with `data` field
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":41,"event":"tool.delta","session_id":"ses_home_1","payload":{"call_id":"call_obj","data":"PASS\n"}}""",
+                    ),
+                ),
+            )
+            // 3) tool.finished with JSON Object output (previously crashed with .jsonPrimitive!)
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":42,"event":"tool.finished","session_id":"ses_home_1","payload":{"call_id":"call_obj","name":"bash","outcome":"succeeded","output":{"exit_code":0,"stdout":"ok"}}}""",
+                    ),
+                ),
+            )
+            // 4) Subsequent tool.finished with JSON Array and null outputs keep the SSE stream alive
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":43,"event":"tool.started","session_id":"ses_home_1","payload":{"call_id":"call_arr","name":"grep"}}""",
+                    ),
+                ),
+            )
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":44,"event":"tool.finished","session_id":"ses_home_1","payload":{"call_id":"call_arr","name":"grep","outcome":"succeeded","output":[{"file":"a.go","line":3}]}}""",
+                    ),
+                ),
+            )
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":45,"event":"tool.started","session_id":"ses_home_1","payload":{"call_id":"call_null","name":"noop"}}""",
+                    ),
+                ),
+            )
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":46,"event":"tool.finished","session_id":"ses_home_1","payload":{"call_id":"call_null","name":"noop","outcome":"succeeded","output":null}}""",
+                    ),
+                ),
+            )
+            // 5) Real Go approval.resolved with approved=false renders negative and dedupes on inbox_item_id
+            val deniedEvent = ElloJson.decodeFromString(
+                SessionStreamEvent.serializer(),
+                """{"seq":47,"event":"approval.resolved","session_id":"ses_home_1","payload":{"request_id":"req_1","inbox_item_id":"inb_deny_1","approved":false,"reason":"超出权限"}}""",
+            )
+            fakeChat.streamEvents.emit(SessionStreamUpdate.Event(deniedEvent))
+            fakeChat.streamEvents.emit(SessionStreamUpdate.Event(deniedEvent.copy(seq = 48L)))
+
+            // 6) run.state waiting_for_user & waiting_for_peer keep isRunning = true
+            fakeChat.streamEvents.emit(
+                SessionStreamUpdate.Event(
+                    ElloJson.decodeFromString(
+                        SessionStreamEvent.serializer(),
+                        """{"seq":49,"event":"run.state","session_id":"ses_home_1","payload":{"status":"waiting_for_user"}}""",
+                    ),
+                ),
+            )
+            runCurrent()
+
+            assertEquals(3, viewModel.uiState.value.streamingTools.size)
+            val objTool = viewModel.uiState.value.streamingTools.first { it.callId == "call_obj" }
+            assertTrue(objTool.finished)
+            assertFalse(objTool.isError)
+            assertTrue(objTool.output.contains("exit_code"))
+            assertTrue(objTool.summary.contains("执行测试"))
+
+            val arrTool = viewModel.uiState.value.streamingTools.first { it.callId == "call_arr" }
+            assertTrue(arrTool.finished)
+            assertTrue(arrTool.output.contains("a.go"))
+
+            val nullTool = viewModel.uiState.value.streamingTools.first { it.callId == "call_null" }
+            assertTrue(nullTool.finished)
+
+            val receipts = viewModel.uiState.value.sessionReceipts.filter { it.id == "rcpt_inb_deny_1" }
+            assertEquals("Duplicate approval.resolved events must dedupe by inbox_item_id", 1, receipts.size)
+            assertFalse("Denied approval MUST NOT render green/positive", receipts.single().isPositive)
+            assertTrue(receipts.single().text.contains("超出权限"))
+            assertTrue(fakeHost.resolvedApprovals.contains("host_1" to "inb_deny_1"))
+            assertTrue("waiting_for_user must keep isRunning true", viewModel.uiState.value.isRunning)
+        }
+
+    @Test
+    fun savedStateRestoresComposerDraftAndRefreshFloatingApprovalSurfaces401Error() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val savedState = SavedStateHandle()
+            val fakeHost = FakeHostStateSource()
+            val fakeChat = FakeChatDataSource()
+            val fakeInbox = FakeInboxActionSource()
+            fakeHost.pendingInboxFlow.value = listOf(sampleCmdInboxEntity(id = "inb_err_refresh"))
+
+            val vm1 = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, savedState)
+            vm1.bind(botId = "bot_backend", botName = "后端研发")
+            runCurrent()
+            vm1.updateComposerText("进程重建前尚未发出的草稿")
+
+            // Simulate Process Death recreation with the same SavedStateHandle
+            val vm2 = ChatSessionViewModel(fakeHost, fakeChat, fakeInbox, savedState)
+            vm2.bind(botId = "bot_backend", botName = "后端研发")
+            runCurrent()
+            assertEquals("进程重建前尚未发出的草稿", vm2.uiState.value.composerText)
+
+            // refreshFloatingApproval returning 401 surfaces error banner & triggers 401 host isolation
+            fakeInbox.nextRefreshResult = Result.failure(
+                ApiHttpException(
+                    statusCode = 401,
+                    classified = ClassifiedApiError.UnauthorizedHostRevoked("凭据已失效"),
+                ),
+            )
+            vm2.refreshFloatingApproval()
+            runCurrent()
+            assertTrue(fakeHost.calmFlow.value is CalmConnectionState.Unauthorized401)
+            assertNotNull(vm2.uiState.value.errorBanner)
+        }
 }

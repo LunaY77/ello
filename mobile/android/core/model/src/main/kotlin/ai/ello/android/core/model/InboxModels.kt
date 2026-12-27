@@ -1,14 +1,8 @@
 package ai.ello.android.core.model
 
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonElement
@@ -18,7 +12,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import java.util.Locale
 
 /**
@@ -50,17 +43,12 @@ enum class InboxKind(val wireValue: String) {
     }
 }
 
-object InboxKindSerializer : KSerializer<InboxKind> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("ai.ello.android.core.model.InboxKind", PrimitiveKind.STRING)
-
-    override fun serialize(encoder: Encoder, value: InboxKind) {
-        encoder.encodeString(value.wireValue)
-    }
-
-    override fun deserialize(decoder: Decoder): InboxKind =
-        InboxKind.fromWire(decoder.decodeString())
-}
+object InboxKindSerializer : FallbackEnumSerializer<InboxKind>(
+    serialName = "ai.ello.android.core.model.InboxKind",
+    wireValueOf = { it.wireValue },
+    entries = InboxKind.entries,
+    fallback = InboxKind.UNKNOWN,
+)
 
 /**
  * All 8 canonical Inbox lifecycle states (`InboxState` in OpenAPI & `server/biz/service/bot/inbox/types.go`),
@@ -100,71 +88,80 @@ enum class InboxState(
     }
 }
 
-object InboxStateSerializer : KSerializer<InboxState> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("ai.ello.android.core.model.InboxState", PrimitiveKind.STRING)
+object InboxStateSerializer : FallbackEnumSerializer<InboxState>(
+    serialName = "ai.ello.android.core.model.InboxState",
+    wireValueOf = { it.wireValue },
+    entries = InboxState.entries,
+    fallback = InboxState.UNKNOWN_READONLY,
+)
 
-    override fun serialize(encoder: Encoder, value: InboxState) {
-        encoder.encodeString(value.wireValue)
+/** Client surface that resolved an inbox item (`InboxDecidedVia` in OpenAPI), with unknown fallback. */
+@Serializable(with = InboxDecidedViaSerializer::class)
+enum class InboxDecidedVia(val wireValue: String) {
+    APP("app"),
+    DESKTOP("desktop"),
+    CLI("cli"),
+    AGENT_CLI("agent_cli"),
+    CONNECTOR("connector"),
+    API("api"),
+    SYSTEM("system"),
+    UNKNOWN("unknown"),
+    ;
+
+    companion object {
+        fun knownEntries(): List<InboxDecidedVia> = entries.filter { it != UNKNOWN }
     }
-
-    override fun deserialize(decoder: Decoder): InboxState =
-        InboxState.fromWire(decoder.decodeString())
 }
 
-/** Client surface that resolved an inbox item (`InboxDecidedVia` in OpenAPI). */
-@Serializable
-enum class InboxDecidedVia {
-    @SerialName("app")
-    APP,
+object InboxDecidedViaSerializer : FallbackEnumSerializer<InboxDecidedVia>(
+    serialName = "ai.ello.android.core.model.InboxDecidedVia",
+    wireValueOf = { it.wireValue },
+    entries = InboxDecidedVia.entries,
+    fallback = InboxDecidedVia.UNKNOWN,
+)
 
-    @SerialName("desktop")
-    DESKTOP,
+/** Outcome of resolving an inbox approval (`InboxResolutionOutcome` in OpenAPI), with unknown fallback. */
+@Serializable(with = InboxResolutionOutcomeSerializer::class)
+enum class InboxResolutionOutcome(val wireValue: String) {
+    APPROVED("approved"),
+    DENIED("denied"),
+    SELECTED("selected"),
+    DISMISSED("dismissed"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("cli")
-    CLI,
-
-    @SerialName("agent_cli")
-    AGENT_CLI,
-
-    @SerialName("connector")
-    CONNECTOR,
-
-    @SerialName("api")
-    API,
-
-    @SerialName("system")
-    SYSTEM,
+    companion object {
+        fun knownEntries(): List<InboxResolutionOutcome> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** Outcome of resolving an inbox approval (`InboxResolutionOutcome` in OpenAPI). */
-@Serializable
-enum class InboxResolutionOutcome {
-    @SerialName("approved")
-    APPROVED,
+object InboxResolutionOutcomeSerializer : FallbackEnumSerializer<InboxResolutionOutcome>(
+    serialName = "ai.ello.android.core.model.InboxResolutionOutcome",
+    wireValueOf = { it.wireValue },
+    entries = InboxResolutionOutcome.entries,
+    fallback = InboxResolutionOutcome.UNKNOWN,
+)
 
-    @SerialName("denied")
-    DENIED,
+/** How the paused run resumed after resolution (`ResumeMode` in OpenAPI), with unknown fallback. */
+@Serializable(with = ResumeModeSerializer::class)
+enum class ResumeMode(val wireValue: String) {
+    INLINE("inline"),
+    DURABLE_RESUME("durable_resume"),
+    NONE("none"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("selected")
-    SELECTED,
-
-    @SerialName("dismissed")
-    DISMISSED,
+    companion object {
+        fun knownEntries(): List<ResumeMode> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** How the paused run resumed after resolution (`ResumeMode` in OpenAPI). */
-@Serializable
-enum class ResumeMode {
-    @SerialName("inline")
-    INLINE,
-
-    @SerialName("durable_resume")
-    DURABLE_RESUME,
-
-    @SerialName("none")
-    NONE,
-}
+object ResumeModeSerializer : FallbackEnumSerializer<ResumeMode>(
+    serialName = "ai.ello.android.core.model.ResumeMode",
+    wireValueOf = { it.wireValue },
+    entries = ResumeMode.entries,
+    fallback = ResumeMode.UNKNOWN,
+)
 
 /** Single inbox item (`InboxItemView` in OpenAPI). */
 @Serializable
@@ -417,7 +414,7 @@ object InboxPayloadExtractor {
         val rawOptions = item.payload["options"] as? JsonArray ?: return emptyList()
         val topRecommendedId = item.payload.stringOrNull("recommended")
         return rawOptions.mapIndexedNotNull { index, element ->
-            val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
+            val obj = element.asJsonObjectOrNull() ?: return@mapIndexedNotNull null
             val id = obj.stringOrNull("id") ?: (index + 1).toString()
             val label = obj.stringOrNull("label")
                 ?: obj.stringOrNull("title")

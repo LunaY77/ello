@@ -2,6 +2,7 @@ package ai.ello.android.ui.scanner
 
 import ai.ello.android.core.model.Base64UrlCodec
 import ai.ello.android.core.model.PairingTransportHint
+import ai.ello.android.testing.FakeConnectivityObserver
 import ai.ello.android.testing.FakePairingDataSource
 import ai.ello.android.testing.MainDispatcherRule
 import ai.ello.android.testing.sampleHostProfile
@@ -43,7 +44,7 @@ class QrScannerViewModelTest {
     @Test
     fun loopbackEndpointsAreInterceptedLocallyWithZeroNetworkRequests() = runTest(mainDispatcherRule.dispatcher) {
         val fakePairing = FakePairingDataSource(nowEpochSeconds = nowEpoch)
-        val vm = QrScannerViewModel(fakePairing)
+        val vm = QrScannerViewModel(fakePairing, FakeConnectivityObserver())
 
         val loopbackEndpoints = listOf(
             "http://127.0.0.1:8765",
@@ -79,7 +80,7 @@ class QrScannerViewModelTest {
     fun validTailscaleQrAdvancesToFingerprintVerifyScreenAndHandlesHandshakeFailureAndSuccess() =
         runTest(mainDispatcherRule.dispatcher) {
             val fakePairing = FakePairingDataSource(nowEpochSeconds = nowEpoch)
-            val vm = QrScannerViewModel(fakePairing)
+            val vm = QrScannerViewModel(fakePairing, FakeConnectivityObserver())
 
             val tailscaleUri = buildPairingUri("https://macbook-pro.tail8a2c.ts.net")
             vm.onRawUriReceived(tailscaleUri)
@@ -125,7 +126,7 @@ class QrScannerViewModelTest {
     @Test
     fun dismissConfirmationReturnsCleanlyToScanner() = runTest(mainDispatcherRule.dispatcher) {
         val fakePairing = FakePairingDataSource(nowEpochSeconds = nowEpoch)
-        val vm = QrScannerViewModel(fakePairing)
+        val vm = QrScannerViewModel(fakePairing, FakeConnectivityObserver())
 
         vm.onRawUriReceived(buildPairingUri("http://192.168.1.42:8765"))
         assertNotNull(vm.uiState.value.pendingConfirmation)
@@ -136,5 +137,18 @@ class QrScannerViewModelTest {
         assertNull(vm.uiState.value.pendingConfirmation)
         assertNull(vm.uiState.value.verifyErrorMessage)
         assertNull(vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun connectivityChangesUpdatePairingVerifyOnlineStatusInRealTime() = runTest(mainDispatcherRule.dispatcher) {
+        val fakePairing = FakePairingDataSource(nowEpochSeconds = nowEpoch)
+        val fakeConnectivity = FakeConnectivityObserver(initialOnline = false)
+        val vm = QrScannerViewModel(fakePairing, fakeConnectivity)
+        runCurrent()
+
+        assertFalse(vm.uiState.value.isOnline)
+        fakeConnectivity.onlineFlow.value = true
+        runCurrent()
+        assertTrue(vm.uiState.value.isOnline)
     }
 }

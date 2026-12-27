@@ -1,7 +1,20 @@
 package ai.ello.android.core.model
 
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -18,6 +31,74 @@ val ElloJson: Json = Json {
     explicitNulls = false
     encodeDefaults = true
     isLenient = false
+}
+
+/**
+ * Generic forward-compatible serializer for wire-string enums that maps unrecognized server
+ * values to [fallback] instead of throwing a serialization error.
+ */
+abstract class FallbackEnumSerializer<T : Enum<T>>(
+    serialName: String,
+    private val wireValueOf: (T) -> String,
+    entries: List<T>,
+    private val fallback: T,
+) : KSerializer<T> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor(serialName, PrimitiveKind.STRING)
+
+    private val byWireValue: Map<String, T> = entries
+        .filter { it != fallback }
+        .associateBy(wireValueOf)
+
+    override fun serialize(encoder: Encoder, value: T) {
+        encoder.encodeString(wireValueOf(value))
+    }
+
+    override fun deserialize(decoder: Decoder): T {
+        val raw = decoder.decodeString()
+        return byWireValue[raw] ?: fallback
+    }
+}
+
+/** Safely extracts a non-null string value from a [JsonPrimitive], returning `null` for objects, arrays, or JSON null. */
+fun JsonElement?.asStringOrNull(): String? {
+    val primitive = this as? JsonPrimitive ?: return null
+    if (primitive is JsonNull) return null
+    return primitive.contentOrNull
+}
+
+/** Safely extracts a [Boolean] from a [JsonPrimitive], returning `null` for non-boolean or non-primitive JSON values. */
+fun JsonElement?.asBooleanOrNull(): Boolean? {
+    val primitive = this as? JsonPrimitive ?: return null
+    if (primitive is JsonNull) return null
+    return primitive.booleanOrNull
+}
+
+/** Safely casts to [JsonObject], returning `null` for non-object JSON elements. */
+fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
+
+/** Safely casts to [JsonArray], returning `null` for non-array JSON elements. */
+fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
+
+/**
+ * Formats any [JsonElement] (`JsonPrimitive`, `JsonObject`, `JsonArray`, or `JsonNull`) into
+ * readable text without ever throwing on structured payloads.
+ */
+fun JsonElement?.toDisplayText(): String? {
+    return when (this) {
+        null, is JsonNull -> null
+        is JsonPrimitive -> contentOrNull
+        is JsonObject -> if (isEmpty()) {
+            ""
+        } else {
+            ElloJson.encodeToString(JsonObject.serializer(), this)
+        }
+        is JsonArray -> if (isEmpty()) {
+            ""
+        } else {
+            ElloJson.encodeToString(JsonArray.serializer(), this)
+        }
+    }
 }
 
 /**

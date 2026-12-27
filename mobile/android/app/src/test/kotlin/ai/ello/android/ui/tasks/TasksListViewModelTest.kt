@@ -1,7 +1,10 @@
 package ai.ello.android.ui.tasks
 
+import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemDetailView
 import ai.ello.android.core.model.WorkItemStatus
+import ai.ello.android.data.WorkItemPageResult
+import ai.ello.android.data.WorkItemPaginationCursor
 import ai.ello.android.testing.FakeHostStateSource
 import ai.ello.android.testing.FakeWorkItemDataSource
 import ai.ello.android.testing.MainDispatcherRule
@@ -9,6 +12,7 @@ import ai.ello.android.testing.sampleBot
 import ai.ello.android.testing.sampleWorkItemEntity
 import ai.ello.android.ui.common.ArtifactDisplayKind
 import ai.ello.android.ui.common.ElloUiFormatters
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -66,7 +70,7 @@ class TasksListViewModelTest {
             ),
         )
 
-        val viewModel = TasksListViewModel(fakeHost)
+        val viewModel = TasksListViewModel(fakeHost, FakeWorkItemDataSource(), SavedStateHandle())
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
         runCurrent()
 
@@ -118,7 +122,7 @@ class TasksListViewModelTest {
             ),
         )
 
-        val vm = TaskDetailViewModel(fakeHost, fakeWorkItems)
+        val vm = TaskDetailViewModel(fakeHost, fakeWorkItems, SavedStateHandle())
         vm.bind("w1", listOf("w1", "w2"))
         runCurrent()
 
@@ -174,4 +178,124 @@ class TasksListViewModelTest {
             ElloUiFormatters.classifyArtifact("text/plain", "trace.log"),
         )
     }
+
+    @Test
+    fun tasksListSupportsCursorPaginationAndSavedStateRestorationAcrossProcessDeath() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val savedState = SavedStateHandle()
+            val fakeHost = FakeHostStateSource()
+            val fakeWorkItems = FakeWorkItemDataSource()
+            fakeHost.workItemsFlow.value = listOf(
+                sampleWorkItemEntity(id = "w1", title = "第一页任务", status = "in_progress"),
+            )
+            fakeHost.workItemsPaginationFlow.value = WorkItemPaginationCursor(
+                hostProfileId = "host_1",
+                hasMore = true,
+                nextCursor = "cursor_page_2",
+            )
+            fakeWorkItems.nextPageProvider = { _, _, _, cursor ->
+                if (cursor == "cursor_page_2") {
+                    Result.success(
+                        WorkItemPageResult(
+                            items = listOf(
+                                sampleWorkItemEntity(id = "w2", title = "第二页任务", status = "done"),
+                            ),
+                            hasMore = false,
+                            nextCursor = null,
+                        ),
+                    )
+                } else {
+                    Result.success(WorkItemPageResult(emptyList(), false, null))
+                }
+            }
+
+            val vm1 = TasksListViewModel(fakeHost, fakeWorkItems, savedState)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm1.uiState.collect {} }
+            runCurrent()
+
+            assertTrue(vm1.uiState.value.hasMore)
+            vm1.loadNextPage()
+            vm1.loadNextPage() // Guarded against duplicate trigger while loading / after exhaustion
+            runCurrent()
+
+            assertEquals(listOf("cursor_page_2"), fakeWorkItems.requestedCursors)
+            assertEquals(listOf("w1", "w2"), vm1.uiState.value.filteredItemIds)
+            assertFalse(vm1.uiState.value.hasMore)
+
+            // Persist filter + search state across Process Death
+            vm1.selectStatus(TaskStatusFilter.DONE)
+            vm1.selectBot("bot_backend")
+            vm1.toggleSearch()
+            vm1.updateSearchQuery("第二页")
+            runCurrent()
+
+            val vm2 = TasksListViewModel(fakeHost, fakeWorkItems, savedState)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm2.uiState.collect {} }
+            runCurrent()
+            assertEquals(TaskStatusFilter.DONE, vm2.uiState.value.selectedStatus)
+            assertEquals("bot_backend", vm2.uiState.value.selectedBotId)
+            assertTrue(vm2.uiState.value.searchExpanded)
+            assertEquals("第二页", vm2.uiState.value.searchQuery)
+        }
+
+    @Test
+    fun taskDetailRestoresSiblingPositionAndDraftAndDownloadsSubdirectoryArtifacts() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val savedState = SavedStateHandle()
+            val fakeHost = FakeHostStateSource()
+            val subdirImg = WorkItemArtifactView(
+                itemId = "w2",
+                relPath = "screenshots/01.png",
+                filename = "01.png",
+                contentType = "image/png",
+                sizeBytes = 1024L,
+                source = "artifacts",
+                uri = "/v1/items/w2/artifacts/screenshots/01.png",
+            )
+            val fakeWorkItems = FakeWorkItemDataSource(
+                mutableMapOf(
+                    "w1" to WorkItemDetailView(
+                        id = "w1",
+                        ownerBotId = "bot_lead",
+                        ownerBotName = "研发总控",
+                        title = "任务一",
+                        status = WorkItemStatus.NEEDS_YOU,
+                        createdAt = "2026-12-27T04:00:00Z",
+                        updatedAt = "2026-12-27T05:00:00Z",
+                    ),
+                    "w2" to WorkItemDetailView(
+                        id = "w2",
+                        ownerBotId = "bot_backend",
+                        ownerBotName = "后端研发",
+                        title = "任务二",
+                        status = WorkItemStatus.IN_PROGRESS,
+                        artifacts = listOf(subdirImg),
+                        createdAt = "2026-12-27T04:00:00Z",
+                        updatedAt = "2026-12-27T05:00:00Z",
+                    ),
+                ),
+            )
+
+            val vm1 = TaskDetailViewModel(fakeHost, fakeWorkItems, savedState)
+            vm1.bind("w1", listOf("w1", "w2"))
+            runCurrent()
+            vm1.navigateNext()
+            runCurrent()
+            vm1.updateComposerText("待发送的任务二评论草稿")
+
+            // Recreate ViewModel after Process Death -> restores w2 position and comment draft!
+            val vm2 = TaskDetailViewModel(fakeHost, fakeWorkItems, savedState)
+            vm2.bind("w1", listOf("w1", "w2"))
+            runCurrent()
+            assertEquals("w2", vm2.uiState.value.currentItemId)
+            assertEquals(2, vm2.uiState.value.currentIndex)
+            assertEquals("待发送的任务二评论草稿", vm2.uiState.value.composerText)
+
+            // Opening subdirectory image artifact invokes downloadArtifactBytes preserving relPath
+            vm2.openImageArtifact(subdirImg)
+            runCurrent()
+            assertEquals(1, fakeWorkItems.downloadedArtifacts.size)
+            assertEquals("screenshots/01.png", fakeWorkItems.downloadedArtifacts.single().second.relPath)
+            assertTrue(vm2.uiState.value.artifactPreview is ArtifactPreviewState.Image)
+        }
 }

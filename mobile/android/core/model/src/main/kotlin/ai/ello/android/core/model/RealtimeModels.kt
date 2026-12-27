@@ -4,21 +4,27 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
-/** Realtime stream ticket channel (`StreamChannel` in OpenAPI). */
-@Serializable
-enum class StreamChannel {
-    @SerialName("events")
-    EVENTS,
+/** Realtime stream ticket channel (`StreamChannel` in OpenAPI), with unknown fallback. */
+@Serializable(with = StreamChannelSerializer::class)
+enum class StreamChannel(val wireValue: String) {
+    EVENTS("events"),
+    SESSION("session"),
+    TERMINAL("terminal"),
+    HOST_BRIDGE("host_bridge"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("session")
-    SESSION,
-
-    @SerialName("terminal")
-    TERMINAL,
-
-    @SerialName("host_bridge")
-    HOST_BRIDGE,
+    companion object {
+        fun knownEntries(): List<StreamChannel> = entries.filter { it != UNKNOWN }
+    }
 }
+
+object StreamChannelSerializer : FallbackEnumSerializer<StreamChannel>(
+    serialName = "ai.ello.android.core.model.StreamChannel",
+    wireValueOf = { it.wireValue },
+    entries = StreamChannel.entries,
+    fallback = StreamChannel.UNKNOWN,
+)
 
 /** `POST /v1/auth/stream-ticket` response envelope. */
 @Serializable
@@ -28,66 +34,42 @@ data class StreamTicketResponse(
     @SerialName("ttl_seconds") val ttlSeconds: Double,
 )
 
-/** Single-session SSE event types (`server/biz/service/session/sse/events.go`). */
-@Serializable
+/** Single-session SSE event types (`server/biz/service/session/sse/events.go`), with unknown fallback. */
+@Serializable(with = SessionEventTypeSerializer::class)
 enum class SessionEventType(val wireValue: String) {
-    @SerialName("run.state")
     RUN_STATE("run.state"),
-
-    @SerialName("text.delta")
     TEXT_DELTA("text.delta"),
-
-    @SerialName("thinking.delta")
     THINKING_DELTA("thinking.delta"),
-
-    @SerialName("tool.started")
     TOOL_STARTED("tool.started"),
-
-    @SerialName("tool.delta")
     TOOL_DELTA("tool.delta"),
-
-    @SerialName("tool.finished")
     TOOL_FINISHED("tool.finished"),
-
-    @SerialName("approval.requested")
     APPROVAL_REQUESTED("approval.requested"),
-
-    @SerialName("approval.resolved")
     APPROVAL_RESOLVED("approval.resolved"),
-
-    @SerialName("context.updated")
     CONTEXT_UPDATED("context.updated"),
-
-    @SerialName("subagent.started")
     SUBAGENT_STARTED("subagent.started"),
-
-    @SerialName("subagent.progress")
     SUBAGENT_PROGRESS("subagent.progress"),
-
-    @SerialName("subagent.completed")
     SUBAGENT_COMPLETED("subagent.completed"),
-
-    @SerialName("queue.updated")
     QUEUE_UPDATED("queue.updated"),
-
-    @SerialName("browser.agent_cursor")
     BROWSER_AGENT_CURSOR("browser.agent_cursor"),
-
-    @SerialName("browser.handoff_required")
     BROWSER_HANDOFF_REQUIRED("browser.handoff_required"),
-
-    @SerialName("workbench.command")
     WORKBENCH_COMMAND("workbench.command"),
-
-    @SerialName("suggestion.generated")
     SUGGESTION_GENERATED("suggestion.generated"),
-
-    @SerialName("system.notice")
     SYSTEM_NOTICE("system.notice"),
-
-    @SerialName("error")
     ERROR("error"),
+    UNKNOWN("unknown"),
+    ;
+
+    companion object {
+        fun knownEntries(): List<SessionEventType> = entries.filter { it != UNKNOWN }
+    }
 }
+
+object SessionEventTypeSerializer : FallbackEnumSerializer<SessionEventType>(
+    serialName = "ai.ello.android.core.model.SessionEventType",
+    wireValueOf = { it.wireValue },
+    entries = SessionEventType.entries,
+    fallback = SessionEventType.UNKNOWN,
+)
 
 /** Single-session SSE event envelope (`SessionStreamEvent`). */
 @Serializable

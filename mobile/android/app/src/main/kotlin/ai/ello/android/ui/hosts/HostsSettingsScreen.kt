@@ -16,6 +16,12 @@ import ai.ello.android.core.designsystem.StatusDotKind
 import ai.ello.android.core.model.CalmConnectionState
 import ai.ello.android.core.model.ThemeMode
 import ai.ello.android.ui.common.ElloUiFormatters
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,16 +53,23 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
@@ -76,6 +89,28 @@ fun HostsSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val elloColors = ElloTheme.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            viewModel.setBackgroundApprovalAlerts(true)
+        } else {
+            viewModel.onNotificationPermissionDenied()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncSystemNotificationAvailability(canPostSystemNotifications(context))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -164,6 +199,7 @@ fun HostsSettingsScreen(
                             PairedHostRow(
                                 row = row,
                                 onSelect = { viewModel.switchHost(row.id) },
+                                onRemove = { viewModel.requestRemoveHost(row.id) },
                             )
                         }
 
@@ -289,13 +325,29 @@ fun HostsSettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "后台常驻提醒",
+                                text = "审批到达通知",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Switch(
                                 checked = state.backgroundApprovalAlerts,
-                                onCheckedChange = viewModel::setBackgroundApprovalAlerts,
+                                onCheckedChange = { wantEnabled ->
+                                    if (!wantEnabled) {
+                                        viewModel.setBackgroundApprovalAlerts(false)
+                                    } else if (
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                                        viewModel.setBackgroundApprovalAlerts(true)
+                                    } else {
+                                        viewModel.onNotificationPermissionDenied()
+                                    }
+                                },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = elloColors.voiceFabBg,
@@ -327,13 +379,35 @@ fun HostsSettingsScreen(
                 onConfirm = viewModel::confirmRevokeDevice,
             )
         }
+
+        // Borderless confirmation dialog before unbinding / locally removing a host
+        state.pendingRemoveHost?.let { targetHost ->
+            HostRemoveConfirmDialog(
+                host = targetHost,
+                isSubmitting = state.isRemovingHost,
+                remoteFailed = state.removeHostRemoteFailed,
+                onDismiss = viewModel::dismissRemoveHostDialog,
+                onConfirm = viewModel::confirmRemoveHost,
+            )
+        }
     }
+}
+
+private fun canPostSystemNotifications(context: Context): Boolean {
+    val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    return granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
 }
 
 @Composable
 private fun PairedHostRow(
     row: PairedHostRowUi,
     onSelect: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val elloColors = ElloTheme.colors
     Row(
@@ -341,7 +415,7 @@ private fun PairedHostRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 66.dp)
             .clickable(enabled = !row.isActive, onClick = onSelect)
-            .padding(start = 16.dp, end = if (row.isActive) 16.dp else 8.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -372,20 +446,28 @@ private fun PairedHostRow(
             }
         }
 
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(4.dp))
 
-        if (row.isActive) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "当前活跃主机",
-                tint = elloColors.link,
-                modifier = Modifier.size(20.dp),
-            )
-        } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (row.isActive) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "当前活跃主机",
+                    tint = elloColors.link,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+            } else {
+                ElloTextActionButton(
+                    text = "切换",
+                    onClick = onSelect,
+                    color = elloColors.link,
+                )
+            }
             ElloTextActionButton(
-                text = "切换",
-                onClick = onSelect,
-                color = elloColors.link,
+                text = "移除",
+                onClick = onRemove,
+                color = elloColors.dotError,
             )
         }
     }
@@ -584,6 +666,113 @@ private fun DeviceRevokeConfirmDialog(
                         text = "取消",
                         onClick = onDismiss,
                         enabled = !isSubmitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostRemoveConfirmDialog(
+    host: PairedHostRowUi,
+    isSubmitting: Boolean,
+    remoteFailed: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (localOnly: Boolean) -> Unit,
+) {
+    val elloColors = ElloTheme.colors
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val showRemoteFirst = host.canTryRemoteUnbind && !remoteFailed
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.scrim)
+            .clickable(
+                interactionSource = scrimInteraction,
+                indication = null,
+                onClick = { if (!isSubmitting) onDismiss() },
+            )
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    onClick = {},
+                ),
+            shape = RoundedCornerShape(ElloRadii.ModalAndDeckCard),
+            color = elloColors.surfaceFloating,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(kind = StatusDotKind.ERROR)
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        text = if (showRemoteFirst) {
+                            "解绑并移除 ${host.serverName}？"
+                        } else {
+                            "从本机移除 ${host.serverName}？"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                Text(
+                    text = when {
+                        remoteFailed ->
+                            "远端主机暂不可达或凭据已失效，未能完成远端解绑。可仅从本机彻底清除该主机的加密凭据与本地缓存，其余已配对主机不受影响。"
+                        showRemoteFirst ->
+                            "将优先尝试向该主机撤销本机访问权，并清除本机加密凭据与该主机的本地缓存，其余已配对主机不受影响。"
+                        else ->
+                            "该主机当前离线、未连接或凭据已失效。将仅从本机彻底清除其加密凭据与本地缓存，其余已配对主机不受影响。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Spacer(Modifier.height(4.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (showRemoteFirst) {
+                        ElloPrimaryButton(
+                            text = if (isSubmitting) "正在解绑…" else "解绑并移除",
+                            onClick = { onConfirm(false) },
+                            enabled = !isSubmitting,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ElloSecondaryButton(
+                            text = "仅从本机移除",
+                            onClick = { onConfirm(true) },
+                            enabled = !isSubmitting,
+                            destructiveText = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        ElloPrimaryButton(
+                            text = if (isSubmitting) "正在移除…" else "仅从本机移除",
+                            onClick = { onConfirm(true) },
+                            enabled = !isSubmitting,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    ElloTextActionButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        enabled = !isSubmitting,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

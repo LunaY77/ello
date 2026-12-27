@@ -13,6 +13,7 @@ import ai.ello.android.testing.FakeInboxActionSource
 import ai.ello.android.testing.FakeWorkItemDataSource
 import ai.ello.android.testing.MainDispatcherRule
 import ai.ello.android.testing.sampleBot
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -148,7 +149,7 @@ class MobileDeckViewModelTest {
             deckEntity(id = "inb_future_kind", kind = "future_quantum_kind", state = "pending"),
         )
 
-        val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems)
+        val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems, SavedStateHandle())
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
         runCurrent()
 
@@ -187,7 +188,7 @@ class MobileDeckViewModelTest {
                 ),
             )
 
-            val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems)
+            val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems, SavedStateHandle())
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
             runCurrent()
 
@@ -269,7 +270,7 @@ class MobileDeckViewModelTest {
                 ),
             )
 
-            val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems)
+            val vm = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems, SavedStateHandle())
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
             runCurrent()
 
@@ -347,6 +348,83 @@ class MobileDeckViewModelTest {
             val memReq = sentReq as InboxResolveRequest.MemoryCandidate
             assertEquals("edit_accept", memReq.action)
             assertEquals("+ Always use table-driven tests", memReq.editedBody)
+        }
+
+    @Test
+    fun deckIndexStaysStableUnderDynamicSseAndRestoresDraftsAndBotOfferRejectReasonAcrossProcessDeath() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val savedState = SavedStateHandle()
+            val fakeHost = FakeHostStateSource()
+            val fakeInbox = FakeInboxActionSource()
+            val fakeWorkItems = FakeWorkItemDataSource()
+            fakeHost.botsFlow.value = listOf(sampleBot(id = "bot_lead", name = "研发总控"))
+            val entityA = deckEntity(
+                id = "inb_a",
+                kind = "choice",
+                state = "pending",
+                payloadJson = """{"question":"选型","multi_select":true,"options":[{"id":"opt_1","label":"A"},{"id":"opt_2","label":"B"}]}""",
+            )
+            val entityB = deckEntity(
+                id = "inb_b",
+                kind = "bot_offer",
+                state = "pending",
+                payloadJson = """{"offer_id":"off_9","proposer_bot_name":"研发总控","proposal":{"name":"代码审查","role":"审查","default_permission_mode":"read_only","connector_ids":["github"]}}""",
+            )
+            val entityC = deckEntity(id = "inb_c", kind = "cmd", state = "pending", payloadJson = """{"tool":"bash","command_or_args":"ls"}""")
+            fakeHost.pendingInboxFlow.value = listOf(entityA, entityB)
+
+            val vm1 = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems, savedState)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm1.uiState.collect {} }
+            runCurrent()
+
+            // Edit choice draft + plainMode on A, then skip to B (2 / 2)
+            vm1.toggleChoiceOption("inb_a", "opt_1", multiSelect = true)
+            vm1.updateChoiceNote("inb_a", "保留选择草稿")
+            vm1.toggleChoicePlainMode("inb_a")
+            vm1.skipCurrentCard()
+            runCurrent()
+            assertEquals("inb_b", vm1.uiState.value.currentCard?.item?.id)
+            assertEquals(2, vm1.uiState.value.currentIndex)
+
+            // SSE dynamically appends C while user reviews B -> focus stays pinned on B (`2 / 3`)
+            fakeHost.pendingInboxFlow.value = listOf(entityA, entityB, entityC)
+            runCurrent()
+            assertEquals("inb_b", vm1.uiState.value.currentCard?.item?.id)
+            assertEquals(2, vm1.uiState.value.currentIndex)
+            assertEquals(3, vm1.uiState.value.totalCount)
+
+            // Enter optional reject reason on bot_offer B
+            vm1.updateBotOfferRejectReason("inb_b", "暂不需要新建审查 Bot")
+            runCurrent()
+
+            // Simulate Process Death with the same SavedStateHandle -> restores focus + drafts!
+            val vm2 = MobileDeckViewModel(fakeHost, fakeInbox, fakeWorkItems, savedState)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm2.uiState.collect {} }
+            runCurrent()
+
+            assertEquals("inb_b", vm2.uiState.value.currentCard?.item?.id)
+            assertEquals("暂不需要新建审查 Bot", vm2.uiState.value.activeBotOfferRejectReason)
+            assertEquals(setOf("opt_1"), vm2.uiState.value.choiceDrafts["inb_a"]?.selectedOptionIds)
+            assertEquals("保留选择草稿", vm2.uiState.value.choiceDrafts["inb_a"]?.noteText)
+            assertTrue(vm2.uiState.value.choiceDrafts["inb_a"]?.plainMode == true)
+
+            // Reject bot_offer sends stored optional reject reason
+            val offerItem = vm2.uiState.value.currentCard!!.item
+            fakeInbox.nextResolveResult = InboxActionResult.Resolved(
+                InboxResolveResponse(
+                    item = offerItem.copy(state = InboxState.REJECTED),
+                    outcome = InboxResolutionOutcome.REJECTED,
+                ),
+            )
+            vm2.resolveBotOffer(offerItem, approve = false)
+            runCurrent()
+
+            val (_, sentReq) = fakeInbox.resolvedRequests.single()
+            assertTrue(sentReq is InboxResolveRequest.BotOffer)
+            val botOfferReq = sentReq as InboxResolveRequest.BotOffer
+            assertEquals("deny", botOfferReq.decision)
+            assertEquals("reject", botOfferReq.action)
+            assertEquals("暂不需要新建审查 Bot", botOfferReq.note)
         }
 
     private fun deckEntity(

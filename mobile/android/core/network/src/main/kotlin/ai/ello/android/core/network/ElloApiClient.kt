@@ -35,6 +35,8 @@ import ai.ello.android.core.model.StreamTicketResponse
 import ai.ello.android.core.model.UploadWorkItemAttachmentRequest
 import ai.ello.android.core.model.UsageReportResponse
 import ai.ello.android.core.model.WorkItemArtifactListResponse
+import ai.ello.android.core.model.WorkItemArtifactPathResolver
+import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemAttachmentView
 import ai.ello.android.core.model.WorkItemCommentListResponse
 import ai.ello.android.core.model.WorkItemCommentView
@@ -185,7 +187,7 @@ class ElloApiClient @Inject constructor(
         host: HostProfile,
         channel: StreamChannel,
     ): StreamTicketResponse {
-        val wireChannel = ElloJson.encodeToString(StreamChannel.serializer(), channel).trim('"')
+        val wireChannel = channel.wireValue
         return authedPostEmpty(
             host = host,
             segments = listOf("v1", "auth", "stream-ticket"),
@@ -207,19 +209,22 @@ class ElloApiClient @Inject constructor(
 
     suspend fun listSessions(
         host: HostProfile,
-        botId: String,
+        botId: String? = null,
         includeHome: Boolean = true,
         limit: Int = 50,
-    ): SessionListResponse = authedGet(
-        host = host,
-        segments = listOf("v1", "sessions"),
-        queryParams = mapOf(
-            "bot_id" to botId,
-            "include_home" to includeHome.toString(),
-            "limit" to limit.toString(),
-        ),
-        deserializer = SessionListResponse.serializer(),
-    )
+    ): SessionListResponse {
+        val params = buildMap {
+            if (!botId.isNullOrBlank()) put("bot_id", botId)
+            put("include_home", includeHome.toString())
+            put("limit", limit.toString())
+        }
+        return authedGet(
+            host = host,
+            segments = listOf("v1", "sessions"),
+            queryParams = params,
+            deserializer = SessionListResponse.serializer(),
+        )
+    }
 
     suspend fun createSession(
         host: HostProfile,
@@ -357,8 +362,8 @@ class ElloApiClient @Inject constructor(
     ): WorkItemListResponse {
         val params = buildMap {
             put("limit", limit.toString())
-            if (status != null) {
-                put("status", ElloJson.encodeToString(WorkItemStatus.serializer(), status).trim('"'))
+            if (status != null && status != WorkItemStatus.UNKNOWN) {
+                put("status", status.wireValue)
             }
             if (!ownerBotId.isNullOrBlank()) put("owner_bot_id", ownerBotId)
             if (!query.isNullOrBlank()) put("q", query)
@@ -466,15 +471,70 @@ class ElloApiClient @Inject constructor(
         idempotencyKey = idempotencyKey,
     )
 
-    /** Downloads raw binary attachment/artifact bytes (`GET /v1/items/{item_id}/attachments/{filename}`). */
+    /** Downloads raw binary attachment bytes (`GET /v1/items/{item_id}/attachments/{filename}`). */
     suspend fun downloadWorkItemAttachmentBytes(
         host: HostProfile,
         itemId: String,
         filename: String,
+    ): ByteArray = downloadRawSegments(
+        host = host,
+        segments = listOf("v1", "items", itemId, "attachments", filename),
+    )
+
+    /**
+     * Downloads raw bytes for a shared [WorkItemArtifactView] while preserving nested subdirectory
+     * paths (such as `screenshots/01.png`) through [WorkItemArtifactPathResolver].
+     */
+    suspend fun downloadWorkItemArtifactBytes(
+        host: HostProfile,
+        itemId: String,
+        artifact: WorkItemArtifactView,
+    ): ByteArray {
+        val target = WorkItemArtifactPathResolver.resolve(itemId, artifact)
+        return try {
+            downloadRawSegments(host, target.primarySegments)
+        } catch (err: ApiHttpException) {
+            if (err.statusCode != 404) throw err
+
+            val fallbackName = target.fallbackAttachmentFilename
+            if (!fallbackName.isNullOrBlank()) {
+                val retryResult = runCatching {
+                    downloadRawSegments(host, listOf("v1", "items", itemId, "attachments", fallbackName))
+                }
+                retryResult.getOrNull()?.let { return it }
+                val retryErr = retryResult.exceptionOrNull()
+                if (retryErr is ApiHttpException && retryErr.isUnauthorized) throw retryErr
+            }
+
+            val worktreeRelPath = target.worktreeFallbackRelPath
+            if (!worktreeRelPath.isNullOrBlank()) {
+                val textResult = runCatching {
+                    readWorkItemArtifactText(
+                        host = host,
+                        itemId = itemId,
+                        relPath = worktreeRelPath,
+                        allowTruncated = false,
+                    )
+                }
+                val fileResp = textResult.getOrNull()
+                if (fileResp != null && !fileResp.isBinary && fileResp.content != null) {
+                    return fileResp.content.toByteArray(Charsets.UTF_8)
+                }
+                val textErr = textResult.exceptionOrNull()
+                if (textErr is ApiHttpException && textErr.isUnauthorized) throw textErr
+            }
+
+            throw err
+        }
+    }
+
+    private suspend fun downloadRawSegments(
+        host: HostProfile,
+        segments: List<String>,
     ): ByteArray = withContext(Dispatchers.IO) {
         val url = buildUrl(
             endpoint = host.endpoint,
-            segments = listOf("v1", "items", itemId, "attachments", filename),
+            segments = segments,
             queryParams = emptyMap(),
         )
         val token = requireBearerToken(host)

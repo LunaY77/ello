@@ -5,43 +5,51 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
 
-/** WorkItem lifecycle status (`WorkItemStatus` in OpenAPI). */
-@Serializable
-enum class WorkItemStatus {
-    @SerialName("planned")
-    PLANNED,
+/** WorkItem lifecycle status (`WorkItemStatus` in OpenAPI), with unknown fallback. */
+@Serializable(with = WorkItemStatusSerializer::class)
+enum class WorkItemStatus(val wireValue: String) {
+    PLANNED("planned"),
+    IN_PROGRESS("in_progress"),
+    NEEDS_YOU("needs_you"),
+    WAITING("waiting"),
+    DONE("done"),
+    CANCELLED("cancelled"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("in_progress")
-    IN_PROGRESS,
-
-    @SerialName("needs_you")
-    NEEDS_YOU,
-
-    @SerialName("waiting")
-    WAITING,
-
-    @SerialName("done")
-    DONE,
-
-    @SerialName("cancelled")
-    CANCELLED,
+    companion object {
+        fun knownEntries(): List<WorkItemStatus> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** WorkItem priority (`WorkItemPriority` in OpenAPI). */
-@Serializable
-enum class WorkItemPriority {
-    @SerialName("p0")
-    P0,
+object WorkItemStatusSerializer : FallbackEnumSerializer<WorkItemStatus>(
+    serialName = "ai.ello.android.core.model.WorkItemStatus",
+    wireValueOf = { it.wireValue },
+    entries = WorkItemStatus.entries,
+    fallback = WorkItemStatus.UNKNOWN,
+)
 
-    @SerialName("p1")
-    P1,
+/** WorkItem priority (`WorkItemPriority` in OpenAPI), with unknown fallback. */
+@Serializable(with = WorkItemPrioritySerializer::class)
+enum class WorkItemPriority(val wireValue: String) {
+    P0("p0"),
+    P1("p1"),
+    P2("p2"),
+    P3("p3"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("p2")
-    P2,
-
-    @SerialName("p3")
-    P3,
+    companion object {
+        fun knownEntries(): List<WorkItemPriority> = entries.filter { it != UNKNOWN }
+    }
 }
+
+object WorkItemPrioritySerializer : FallbackEnumSerializer<WorkItemPriority>(
+    serialName = "ai.ello.android.core.model.WorkItemPriority",
+    wireValueOf = { it.wireValue },
+    entries = WorkItemPriority.entries,
+    fallback = WorkItemPriority.UNKNOWN,
+)
 
 /** Progress counts summary (`WorkItemProgressSummary` in OpenAPI). */
 @Serializable
@@ -171,10 +179,10 @@ data class WorkItemArtifactListResponse(
     @JsonNames("artifacts", "items") val items: List<WorkItemArtifactView> = emptyList(),
 )
 
-/** Structured progress milestone payload (`WorkItemProgressPayload` in OpenAPI). */
+/** Structured progress milestone payload (`WorkItemProgressPayload` / Go `ProgressPayload` with optional `percent`). */
 @Serializable
 data class WorkItemProgressPayload(
-    val percent: Int,
+    val percent: Int? = null,
     val note: String? = null,
 )
 
@@ -222,7 +230,7 @@ data class AddWorkItemCommentRequest(
 @Serializable
 data class WorkItemLinkView(
     val id: String,
-    @SerialName("item_id") val itemId: String,
+    @SerialName("item_id") val itemId: String = "",
     val label: String = "",
     @SerialName("link_kind") val linkKind: String = "url",
     @SerialName("target_ref") val targetRef: String = "",
@@ -266,7 +274,163 @@ data class WorkItemDetailView(
     val artifacts: List<WorkItemArtifactView> = emptyList(),
     val comments: List<WorkItemCommentView> = emptyList(),
     val links: List<WorkItemLinkView> = emptyList(),
-)
+) {
+    /**
+     * Resolves the GitHub PR display snapshot from either the direct [githubPrSnapshot] field
+     * or real Go `links[]` entries with `link_kind == "github_pr"`.
+     */
+    fun resolveGitHubPrDisplay(): GitHubLinkSnapshotView? {
+        githubPrSnapshot?.takeIf { it.number > 0 || it.url.isNotBlank() }?.let { return it }
+        val prLink = links.firstOrNull { it.linkKind.equals("github_pr", ignoreCase = true) } ?: return null
+        prLink.githubSnapshot?.takeIf { it.number > 0 || it.url.isNotBlank() }?.let { return it }
+        return WorkItemLinkParsers.parseGitHubPrLink(prLink)
+    }
+}
+
+/** Pure parsers for `WorkItemLinkView` (`link_kind == "github_pr"`) and shared artifact download paths. */
+object WorkItemLinkParsers {
+    private val githubPrUrlRegex =
+        Regex("^https?://github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\\d+)(?:/.*)?$", RegexOption.IGNORE_CASE)
+    private val githubShortRefRegex =
+        Regex("^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\\d+)$")
+    private val plainPrNumberRegex =
+        Regex("^#?(\\d+)$")
+
+    fun parseGitHubPrLink(link: WorkItemLinkView): GitHubLinkSnapshotView? {
+        val target = link.targetRef.trim()
+        val label = link.label.trim()
+        if (target.isEmpty() && label.isEmpty()) return null
+
+        githubPrUrlRegex.matchEntire(target)?.let { match ->
+            val owner = match.groupValues[1]
+            val repo = match.groupValues[2]
+            val number = match.groupValues[3].toIntOrNull() ?: 0
+            return GitHubLinkSnapshotView(
+                owner = owner,
+                repo = repo,
+                number = number,
+                title = label,
+                url = target,
+                state = "",
+                ciStatus = "",
+            )
+        }
+
+        githubShortRefRegex.matchEntire(target)?.let { match ->
+            val owner = match.groupValues[1]
+            val repo = match.groupValues[2]
+            val number = match.groupValues[3].toIntOrNull() ?: 0
+            return GitHubLinkSnapshotView(
+                owner = owner,
+                repo = repo,
+                number = number,
+                title = label,
+                url = "https://github.com/$owner/$repo/pull/$number",
+                state = "",
+                ciStatus = "",
+            )
+        }
+
+        plainPrNumberRegex.matchEntire(target)?.let { match ->
+            val number = match.groupValues[1].toIntOrNull() ?: 0
+            return GitHubLinkSnapshotView(
+                number = number,
+                title = label,
+                url = "",
+                state = "",
+                ciStatus = "",
+            )
+        }
+
+        return GitHubLinkSnapshotView(
+            title = label.ifBlank { target },
+            url = target.takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty(),
+            state = "",
+            ciStatus = "",
+        )
+    }
+}
+
+/**
+ * Resolves safe same-host HTTP download routes for [WorkItemArtifactView] entries without
+ * truncating subdirectory relative paths (`screenshots/01.png`) or following untrusted URLs.
+ */
+object WorkItemArtifactPathResolver {
+    data class DownloadTarget(
+        val primarySegments: List<String>,
+        val fallbackAttachmentFilename: String?,
+        val worktreeFallbackRelPath: String?,
+    )
+
+    fun resolve(itemId: String, artifact: WorkItemArtifactView): DownloadTarget {
+        val cleanItemId = itemId.trim()
+        val rawRel = artifact.relPath.ifBlank { artifact.filename }
+        val relSegments = sanitizeRelativeSegments(rawRel)
+        val isSubdir = relSegments.size > 1
+        val isAttachmentsSource = artifact.source.equals("attachments", ignoreCase = true)
+
+        val uriSegments = parseSafeSameHostApiUriSegments(artifact.uri)
+
+        if (!isSubdir && relSegments.size == 1) {
+            // Root-level file (both attachments/<id>/<file> and items/<id>/artifacts/<file>)
+            // is served directly by GET /v1/items/:item_id/attachments/:filename on ello-server.
+            val rootName = relSegments.first()
+            return DownloadTarget(
+                primarySegments = listOf("v1", "items", cleanItemId, "attachments", rootName),
+                fallbackAttachmentFilename = null,
+                worktreeFallbackRelPath = rootName,
+            )
+        }
+
+        if (uriSegments != null) {
+            return DownloadTarget(
+                primarySegments = uriSegments,
+                fallbackAttachmentFilename = if (!isSubdir && relSegments.size == 1) relSegments.first() else null,
+                worktreeFallbackRelPath = relSegments.takeIf { it.isNotEmpty() }?.joinToString("/"),
+            )
+        }
+
+        val fallbackSegments = when {
+            isAttachmentsSource && relSegments.isNotEmpty() ->
+                listOf("v1", "items", cleanItemId, "attachments") + relSegments
+            relSegments.isNotEmpty() ->
+                listOf("v1", "items", cleanItemId, "artifacts") + relSegments
+            else ->
+                listOf("v1", "items", cleanItemId, "attachments", artifact.filename.trim())
+        }
+        return DownloadTarget(
+            primarySegments = fallbackSegments,
+            fallbackAttachmentFilename = if (!isSubdir) relSegments.firstOrNull() else null,
+            worktreeFallbackRelPath = relSegments.takeIf { it.isNotEmpty() }?.joinToString("/"),
+        )
+    }
+
+    private fun sanitizeRelativeSegments(rawPath: String): List<String> {
+        val normalized = rawPath.trim().replace('\\', '/').trimStart('/')
+        if (normalized.isEmpty()) return emptyList()
+        val segments = normalized.split('/')
+        val out = ArrayList<String>(segments.size)
+        for (seg in segments) {
+            if (seg.isEmpty() || seg == "." || seg == ".." || seg.contains('\u0000')) {
+                return emptyList()
+            }
+            out += seg
+        }
+        return out
+    }
+
+    private fun parseSafeSameHostApiUriSegments(rawUri: String): List<String>? {
+        val trimmed = rawUri.trim()
+        if (!trimmed.startsWith("/v1/")) return null
+        if (trimmed.contains('?') || trimmed.contains('#') || trimmed.contains('\\') || trimmed.contains('\u0000')) {
+            return null
+        }
+        val segments = trimmed.trimStart('/').split('/')
+        if (segments.size < 4) return null
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+        return segments
+    }
+}
 
 /** `POST /v1/items/{item_id}/attachments` request (`UploadWorkItemAttachmentRequest` in OpenAPI). */
 @Serializable

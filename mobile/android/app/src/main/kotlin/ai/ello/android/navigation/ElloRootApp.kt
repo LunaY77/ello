@@ -17,6 +17,7 @@ import ai.ello.android.core.designsystem.StatusDotKind
 import ai.ello.android.core.designsystem.VoiceTargetBotOption
 import ai.ello.android.core.model.CalmConnectionState
 import ai.ello.android.data.ActiveHostCoordinator
+import ai.ello.android.data.HostsLoadState
 import ai.ello.android.ui.bots.BotsDirectoryScreen
 import ai.ello.android.ui.chats.ChatSessionScreen
 import ai.ello.android.ui.deck.MobileDeckScreen
@@ -80,14 +81,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 
-private object Routes {
+internal object Routes {
     const val ONBOARDING = "onboarding"
     const val NOW = "tab_now"
     const val BOTS = "tab_bots"
     const val TASKS = "tab_tasks?botId={botId}"
     const val TASK_DETAIL = "task/{itemId}?siblings={siblings}"
     const val CHAT_SESSION = "chat/{botId}/{botName}?sessionId={sessionId}&aroundSeq={aroundSeq}&draft={draft}"
-    const val DECK = "deck"
+    const val DECK = "deck?focusItemId={focusItemId}"
     const val HOSTS_SETTINGS = "hosts_settings"
     const val QR_SCANNER = "scanner?paste={paste}"
 
@@ -114,7 +115,41 @@ private object Routes {
         return "chat/$encodedBotId/$encodedName?sessionId=$encodedSid&aroundSeq=$seqVal&draft=$encodedDraft"
     }
 
+    fun deck(focusItemId: String? = null): String =
+        if (focusItemId.isNullOrBlank()) "deck?focusItemId=" else "deck?focusItemId=${Uri.encode(focusItemId)}"
+
     fun scanner(openPaste: Boolean = false): String = "scanner?paste=$openPaste"
+}
+
+/** Deterministic root navigation action guarding Process Death and cold-start Onboarding transitions. */
+internal enum class RootNavigationDecision {
+    HOLD_SPLASH,
+    STAY,
+    NAVIGATE_TO_ONBOARDING,
+    NAVIGATE_TO_NOW,
+}
+
+/**
+ * Computes root navigation transitions strictly after DataStore emits [HostsLoadState.Ready].
+ *
+ * Never wipes a restored Process Death back stack (`ChatSession`, `TaskDetail`, `MobileDeck`,
+ * `HostsSettings`) while DataStore is still loading or when paired hosts exist.
+ */
+internal fun resolveRootNavigationDecision(
+    loadState: HostsLoadState,
+    currentRoute: String?,
+): RootNavigationDecision {
+    val ready = loadState as? HostsLoadState.Ready ?: return RootNavigationDecision.HOLD_SPLASH
+    val isOnboarding = currentRoute == Routes.ONBOARDING
+    val isScanner = currentRoute?.startsWith("scanner") == true
+    return when {
+        ready.hosts.isEmpty() && currentRoute != null && !isOnboarding && !isScanner ->
+            RootNavigationDecision.NAVIGATE_TO_ONBOARDING
+        ready.hosts.isNotEmpty() && isOnboarding ->
+            RootNavigationDecision.NAVIGATE_TO_NOW
+        else ->
+            RootNavigationDecision.STAY
+    }
 }
 
 /**
@@ -132,13 +167,16 @@ fun ElloRootApp(
     hostCoordinator: ActiveHostCoordinator,
     voiceDispatchViewModel: VoiceDispatchViewModel = hiltViewModel(),
 ) {
-    val hosts by hostCoordinator.hosts.collectAsStateWithLifecycle()
+    val hostsLoadState by hostCoordinator.hostsLoadState.collectAsStateWithLifecycle()
     val activeHost by hostCoordinator.activeHost.collectAsStateWithLifecycle()
     val calmState by hostCoordinator.calmConnectionState.collectAsStateWithLifecycle()
     val pendingInboxCount by hostCoordinator.pendingInboxCount.collectAsStateWithLifecycle(initialValue = 0)
     val keystoreResetNotice by hostCoordinator.keystoreResetNotice.collectAsStateWithLifecycle()
+    val pendingApprovalDeepLink by hostCoordinator.pendingApprovalDeepLink.collectAsStateWithLifecycle()
     val voiceState by voiceDispatchViewModel.uiState.collectAsStateWithLifecycle()
 
+    // Always remember NavController in the same composition slot so Jetpack Navigation
+    // preserves its restored Process Death back stack until HostsLoadState.Ready mounts NavHost.
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -148,9 +186,20 @@ fun ElloRootApp(
     var showQuickBotBubble by remember { mutableStateOf(false) }
     var dismissedOffline401HostId by remember { mutableStateOf<String?>(null) }
 
+    val readyHostsState = hostsLoadState as? HostsLoadState.Ready
+    if (readyHostsState == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(elloColors.groupedPage),
+        )
+        return
+    }
+    val hosts = readyHostsState.hosts
+
     val isScannerRoute = currentRoute?.startsWith("scanner") == true
     val isOnboardingRoute = currentRoute == Routes.ONBOARDING
-    val isDeckRoute = currentRoute == Routes.DECK
+    val isDeckRoute = currentRoute?.startsWith("deck") == true
     val isPrimaryTabRoute = currentRoute == Routes.NOW ||
         currentRoute == Routes.BOTS ||
         currentRoute?.startsWith("tab_tasks") == true
@@ -168,24 +217,46 @@ fun ElloRootApp(
         }
     }
 
-    LaunchedEffect(hosts.isEmpty(), currentRoute) {
-        if (hosts.isEmpty() && currentRoute != null && !isOnboardingRoute && !isScannerRoute) {
-            navController.navigate(Routes.ONBOARDING) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
+    LaunchedEffect(hostsLoadState, currentRoute) {
+        when (resolveRootNavigationDecision(hostsLoadState, currentRoute)) {
+            RootNavigationDecision.NAVIGATE_TO_ONBOARDING -> {
+                navController.navigate(Routes.ONBOARDING) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
             }
-        } else if (hosts.isNotEmpty() && isOnboardingRoute) {
-            navController.navigate(Routes.NOW) {
-                popUpTo(Routes.ONBOARDING) { inclusive = true }
-                launchSingleTop = true
+            RootNavigationDecision.NAVIGATE_TO_NOW -> {
+                navController.navigate(Routes.NOW) {
+                    popUpTo(Routes.ONBOARDING) { inclusive = true }
+                    launchSingleTop = true
+                }
             }
+            RootNavigationDecision.HOLD_SPLASH,
+            RootNavigationDecision.STAY,
+            -> Unit
         }
+    }
+
+    LaunchedEffect(pendingApprovalDeepLink, hosts) {
+        val deepLink = pendingApprovalDeepLink ?: return@LaunchedEffect
+        if (hosts.isEmpty()) return@LaunchedEffect
+        if (hosts.any { it.id == deepLink.hostProfileId } && activeHost?.id != deepLink.hostProfileId) {
+            hostCoordinator.switchHost(deepLink.hostProfileId)
+        }
+        navController.navigate(Routes.deck(focusItemId = deepLink.inboxItemId)) {
+            launchSingleTop = true
+        }
+        hostCoordinator.consumeApprovalDeepLink(deepLink.nonce)
     }
 
     val selectedDockTab = when {
         currentRoute == Routes.BOTS -> ElloPrimaryTab.BOTS
         currentRoute?.startsWith("tab_tasks") == true -> ElloPrimaryTab.TASKS
         else -> ElloPrimaryTab.NOW
+    }
+
+    val initialStartDestination = remember {
+        if (hosts.isEmpty()) Routes.ONBOARDING else Routes.NOW
     }
 
     Box(
@@ -195,7 +266,7 @@ fun ElloRootApp(
     ) {
         NavHost(
             navController = navController,
-            startDestination = if (hosts.isEmpty()) Routes.ONBOARDING else Routes.NOW,
+            startDestination = initialStartDestination,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -215,7 +286,7 @@ fun ElloRootApp(
 
             composable(Routes.NOW) {
                 NowHomeScreen(
-                    onOpenDeck = { navController.navigate(Routes.DECK) },
+                    onOpenDeck = { navController.navigate(Routes.deck()) },
                     onOpenHostSwitcher = { showHostSwitcher = true },
                     onOpenHostsSettings = { navController.navigate(Routes.HOSTS_SETTINGS) },
                     onOpenBotChat = { botId, botName, sessionId ->
@@ -319,7 +390,7 @@ fun ElloRootApp(
                     initialDraft = draft,
                     onBack = { navController.popBackStack() },
                     onRetrySync = hostCoordinator::retrySync,
-                    onOpenDeck = { navController.navigate(Routes.DECK) },
+                    onOpenDeck = { navController.navigate(Routes.deck()) },
                     onOpenBotTasks = { targetBotId ->
                         navController.navigate(Routes.tasks(botId = targetBotId)) {
                             popUpTo(Routes.NOW) { saveState = true }
@@ -329,8 +400,19 @@ fun ElloRootApp(
                 )
             }
 
-            composable(Routes.DECK) {
+            composable(
+                route = Routes.DECK,
+                arguments = listOf(
+                    navArgument("focusItemId") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val focusItemId = entry.arguments?.getString("focusItemId").orEmpty()
+                    .takeIf { it.isNotBlank() }
                 MobileDeckScreen(
+                    focusItemId = focusItemId,
                     onBack = { navController.popBackStack() },
                     onOpenSourceChat = { botId, botName, sessionId ->
                         navController.navigate(

@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,6 +91,7 @@ fun VoiceQuickDispatchOverlay(
         )
     }
     val speechCapability = remember(context) { VoiceSpeechSupport.detectCapability(context) }
+    var listenSessionNonce by remember { mutableIntStateOf(0) }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -164,7 +166,7 @@ fun VoiceQuickDispatchOverlay(
     }
 
     // Manage native SpeechRecognizer lifecycle safely when LIVE_RECOGNIZER + permission granted
-    DisposableEffect(state.isOpen, hasAudioPermission, speechCapability) {
+    DisposableEffect(state.isOpen, hasAudioPermission, speechCapability, listenSessionNonce) {
         if (!state.isOpen || !hasAudioPermission || speechCapability != SpeechCapability.LIVE_RECOGNIZER) {
             onDispose {}
         } else {
@@ -188,11 +190,12 @@ fun VoiceQuickDispatchOverlay(
                         override fun onEndOfSpeech() = Unit
 
                         override fun onError(error: Int) {
-                            val isQuietRetry = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                            // Android SpeechRecognizer stops recording after any error (including
+                            // ERROR_NO_MATCH and ERROR_SPEECH_TIMEOUT). Stop waveform/timer honestly
+                            // and surface a one-tap retry mic control.
                             viewModel.onRecognitionNotice(
                                 message = VoiceSpeechSupport.errorNoticeForCode(error),
-                                listeningActive = isQuietRetry,
+                                listeningActive = false,
                             )
                         }
 
@@ -204,7 +207,10 @@ fun VoiceQuickDispatchOverlay(
                             if (best.isNotBlank()) {
                                 viewModel.onFinalTranscript(best)
                             }
-                            viewModel.onRecognitionNotice("正在聆听…", listeningActive = false)
+                            viewModel.onRecognitionNotice(
+                                message = "识别完成，点击麦克风继续补充或直接发送",
+                                listeningActive = false,
+                            )
                         }
 
                         override fun onPartialResults(partialResults: Bundle?) {
@@ -301,6 +307,34 @@ fun VoiceQuickDispatchOverlay(
                                 onDispatched = onDispatchedToSession,
                                 onOfflineDraftFallback = onOpenChatWithDraft,
                             )
+                        },
+                        onRetryListening = when (speechCapability) {
+                            SpeechCapability.LIVE_RECOGNIZER -> {
+                                {
+                                    if (!hasAudioPermission) {
+                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        viewModel.onRestartListening()
+                                        listenSessionNonce += 1
+                                    }
+                                }
+                            }
+                            SpeechCapability.INTENT_FALLBACK -> {
+                                {
+                                    val intent = VoiceSpeechSupport.buildRecognizerIntent()
+                                    if (intent.resolveActivity(context.packageManager) != null) {
+                                        viewModel.onRestartListening()
+                                        runCatching { intentSpeechLauncher.launch(intent) }
+                                            .onFailure {
+                                                viewModel.onRecognitionNotice(
+                                                    message = "语音识别启动失败，点右侧编辑进入文字输入",
+                                                    listeningActive = false,
+                                                )
+                                            }
+                                    }
+                                }
+                            }
+                            SpeechCapability.UNAVAILABLE -> null
                         },
                     )
                 }

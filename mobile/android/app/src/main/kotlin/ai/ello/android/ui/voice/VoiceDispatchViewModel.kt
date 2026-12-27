@@ -162,6 +162,18 @@ class VoiceDispatchViewModel @Inject constructor(
         startTimer()
     }
 
+    /** Restarts live voice listening after silence/no-match timeout without losing committed text. */
+    fun onRestartListening() {
+        stopTimer()
+        localState.update {
+            it.copy(
+                isListening = true,
+                placeholderText = "正在聆听…",
+            )
+        }
+        startTimer()
+    }
+
     fun onPartialTranscript(partial: String) {
         localState.update { it.copy(partialTranscript = partial) }
     }

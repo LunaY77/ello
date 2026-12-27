@@ -21,6 +21,7 @@ import ai.ello.android.core.model.HostProfile
 import ai.ello.android.core.model.InboxItemView
 import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.InboxState
+import ai.ello.android.core.model.SessionView
 import ai.ello.android.core.model.StreamChannel
 import ai.ello.android.core.model.SyncConnectionState
 import ai.ello.android.core.model.SyncRecoveryAction
@@ -31,6 +32,7 @@ import ai.ello.android.core.model.WorkItemPriority
 import ai.ello.android.core.model.WorkItemStatus
 import ai.ello.android.core.model.WorkItemView
 import ai.ello.android.core.network.ApiHttpException
+import ai.ello.android.core.network.ConnectivityObserver
 import ai.ello.android.core.network.ElloApiClient
 import ai.ello.android.core.network.EncryptedHostStore
 import ai.ello.android.core.network.SseStreamClient
@@ -50,16 +52,25 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
+
+/** Aggregated latest session preview and activity timestamp for one Bot derived from real `/v1/sessions`. */
+data class BotSessionActivitySummary(
+    val lastPreview: String = "",
+    val lastActivityAt: String = "",
+    val currentActivity: String = "",
+)
 
 /**
  * Coordinates the active Ello host scope, multi-host switching, Room cache persistence,
@@ -80,6 +91,10 @@ class ActiveHostCoordinator @Inject constructor(
     private val workItemDao: WorkItemDao,
     private val syncCursorDao: SyncCursorDao,
     private val cacheCleaner: HostCacheCleaner,
+    private val connectivityObserver: ConnectivityObserver,
+    private val foregroundObserver: ForegroundObserver,
+    private val approvalNotifications: ApprovalNotificationCoordinator,
+    private val approvalNotifier: ApprovalNotifier,
 ) : HostStateSource, HostSettingsSource {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSyncJob: Job? = null
@@ -88,6 +103,14 @@ class ActiveHostCoordinator @Inject constructor(
 
     @Volatile
     private var lastSyncedEpochMs: Long = 0L
+
+    override val hostsLoadState: StateFlow<HostsLoadState> = hostStore.hostProfiles
+        .map<List<HostProfile>, HostsLoadState> { HostsLoadState.Ready(it) }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = HostsLoadState.Loading,
+        )
 
     override val hosts: StateFlow<List<HostProfile>> = hostStore.hostProfiles.stateIn(
         scope = scope,
@@ -141,6 +164,12 @@ class ActiveHostCoordinator @Inject constructor(
     private val _usageReport = MutableStateFlow<UsageReportResponse?>(null)
     override val usageReport: StateFlow<UsageReportResponse?> = _usageReport.asStateFlow()
 
+    private val _workItemsPagination = MutableStateFlow(WorkItemPaginationCursor())
+    override val workItemsPagination: StateFlow<WorkItemPaginationCursor> = _workItemsPagination.asStateFlow()
+
+    private val _pendingApprovalDeepLink = MutableStateFlow<ApprovalDeepLink?>(null)
+    override val pendingApprovalDeepLink: StateFlow<ApprovalDeepLink?> = _pendingApprovalDeepLink.asStateFlow()
+
     override val folders: Flow<List<BotFolderEntity>> = activeHost.flatMapLatest { host ->
         if (host == null) flowOf(emptyList()) else botDao.observeFolders(host.id)
     }
@@ -167,6 +196,7 @@ class ActiveHostCoordinator @Inject constructor(
     init {
         hostStore.setReplacedHostCleanupHook { replacedIds ->
             for (oldHostProfileId in replacedIds) {
+                approvalNotifications.onHostRemoved(oldHostProfileId)
                 cacheCleaner.clearHost(oldHostProfileId)
             }
         }
@@ -183,17 +213,58 @@ class ActiveHostCoordinator @Inject constructor(
                 restartHostScope(host)
             }
         }
+        scope.launch {
+            var wasOnline = connectivityObserver.isOnline.value
+            connectivityObserver.isOnline.collect { online ->
+                if (!wasOnline && online) {
+                    handleConnectivityOrForegroundRecovery()
+                }
+                wasOnline = online
+            }
+        }
+        scope.launch {
+            foregroundObserver.foregroundEvents.collect {
+                handleConnectivityOrForegroundRecovery()
+            }
+        }
     }
 
     fun dismissKeystoreResetNotice() = hostStore.dismissKeystoreResetNotice()
+
+    fun submitApprovalDeepLink(hostProfileId: String, inboxItemId: String) {
+        _pendingApprovalDeepLink.value = ApprovalDeepLink(
+            hostProfileId = hostProfileId,
+            inboxItemId = inboxItemId,
+        )
+    }
+
+    override fun consumeApprovalDeepLink(nonce: Long) {
+        _pendingApprovalDeepLink.update { current ->
+            if (current?.nonce == nonce) null else current
+        }
+    }
+
+    override fun onApprovalResolved(hostProfileId: String, inboxItemId: String) {
+        approvalNotifications.onApprovalResolved(hostProfileId, inboxItemId)
+    }
 
     override fun setThemeMode(mode: ThemeMode) {
         scope.launch { hostStore.setThemeMode(mode) }
     }
 
     override fun setBackgroundApprovalAlerts(enabled: Boolean) {
-        scope.launch { hostStore.setBackgroundApprovalAlerts(enabled) }
+        scope.launch {
+            hostStore.setBackgroundApprovalAlerts(enabled)
+            if (enabled) {
+                approvalNotifier.ensureChannel()
+            } else {
+                approvalNotifications.onAlertsDisabled()
+            }
+        }
     }
+
+    override fun canPostApprovalNotifications(): Boolean =
+        approvalNotifier.canPostNotifications()
 
     override fun switchHost(hostProfileId: String) {
         scope.launch {
@@ -204,6 +275,34 @@ class ActiveHostCoordinator @Inject constructor(
     override fun retrySync() {
         val current = activeHost.value ?: return
         restartHostScope(current)
+    }
+
+    private fun handleConnectivityOrForegroundRecovery() {
+        val current = activeHost.value ?: return
+        val connState = _connectionState.value
+        if (connState is SyncConnectionState.Unauthorized401) return
+        val staleMs = System.currentTimeMillis() - lastSyncedEpochMs
+        if (connState !is SyncConnectionState.Connected || staleMs >= FOREGROUND_SSE_STALE_MS) {
+            restartHostScope(current)
+            return
+        }
+        scope.launch {
+            runCatching {
+                val snap = apiClient.bootstrap(current)
+                val avatarMap = fetchAvatarMapSafely(current)
+                val sessionActivityMap = fetchSessionActivityMapSafely(current)
+                persistBootstrap(current.id, snap, avatarMap, sessionActivityMap)
+                lastSyncedEpochMs = System.currentTimeMillis()
+                refreshAuxiliaryLists(current)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (err is ApiHttpException && err.isUnauthorized) {
+                    handleUnauthorized401(current.id)
+                } else if (activeHost.value?.id == current.id) {
+                    restartHostScope(current)
+                }
+            }
+        }
     }
 
     override fun refreshUsage() {
@@ -226,7 +325,8 @@ class ActiveHostCoordinator @Inject constructor(
             runCatching {
                 val snap = apiClient.bootstrap(current)
                 val avatarMap = fetchAvatarMapSafely(current)
-                persistBootstrap(current.id, snap, avatarMap)
+                val sessionActivityMap = fetchSessionActivityMapSafely(current)
+                persistBootstrap(current.id, snap, avatarMap, sessionActivityMap)
                 refreshAuxiliaryLists(current)
             }.onFailure { err ->
                 if (err is ApiHttpException && err.isUnauthorized) {
@@ -248,11 +348,35 @@ class ActiveHostCoordinator @Inject constructor(
         }
     }
 
+    override suspend fun revokeDeviceForHost(hostProfileId: String, deviceId: String): Result<Unit> {
+        val targetHost = hosts.value.firstOrNull { it.id == hostProfileId }
+            ?: return Result.failure(IllegalStateException("未找到对应主机"))
+        return runCatching {
+            apiClient.revokeDevice(targetHost, deviceId)
+            if (activeHost.value?.id == hostProfileId) {
+                runCatching { _pairedDevices.value = apiClient.listDevices(targetHost).items }
+            }
+        }.onFailure { err ->
+            if (err is ApiHttpException && err.isUnauthorized) {
+                handleUnauthorized401(hostProfileId)
+            }
+        }
+    }
+
     override fun removeHost(hostProfileId: String) {
         scope.launch {
-            cacheCleaner.clearHost(hostProfileId)
-            hostStore.removeHost(hostProfileId)
+            removeHostLocally(hostProfileId)
         }
+    }
+
+    override suspend fun removeHostLocally(hostProfileId: String) {
+        if (activeHost.value?.id == hostProfileId) {
+            activeSyncJob?.cancel()
+            coalescedBootstrapJob?.cancel()
+        }
+        approvalNotifications.onHostRemoved(hostProfileId)
+        cacheCleaner.clearHost(hostProfileId)
+        hostStore.removeHost(hostProfileId)
     }
 
     private fun updateCalmConnectionState(raw: SyncConnectionState) {
@@ -297,6 +421,7 @@ class ActiveHostCoordinator @Inject constructor(
         _pairedDevices.value = emptyList()
         _agyQuota.value = null
         _usageReport.value = null
+        _workItemsPagination.value = WorkItemPaginationCursor(hostProfileId = host?.id.orEmpty())
         lastSyncedEpochMs = 0L
 
         if (host == null) {
@@ -328,7 +453,8 @@ class ActiveHostCoordinator @Inject constructor(
                 val bootstrapResult = runCatching {
                     val bootstrap = apiClient.bootstrap(host)
                     val avatarMap = fetchAvatarMapSafely(host)
-                    persistBootstrap(host.id, bootstrap, avatarMap)
+                    val sessionActivityMap = fetchSessionActivityMapSafely(host)
+                    persistBootstrap(host.id, bootstrap, avatarMap, sessionActivityMap)
                     stateMachine.resetCursor(bootstrap.latestChangeSeq)
                     persistGlobalCursor(host.id, stateMachine.lastEventSeq)
                     lastSyncedEpochMs = System.currentTimeMillis()
@@ -462,6 +588,7 @@ class ActiveHostCoordinator @Inject constructor(
                     botId = runActivity.botId,
                     activeRunCount = activeForBot,
                     currentActivity = if (runActivity.isActiveRun) runActivity.currentActivity else "",
+                    lastActivityAt = runActivity.updatedAt,
                 )
             }
             return
@@ -506,7 +633,8 @@ class ActiveHostCoordinator @Inject constructor(
             runCatching {
                 val snap = apiClient.bootstrap(host)
                 val avatars = if (refreshAvatars) fetchAvatarMapSafely(host) else emptyMap()
-                persistBootstrap(host.id, snap, avatars)
+                val sessionActivities = fetchSessionActivityMapSafely(host)
+                persistBootstrap(host.id, snap, avatars, sessionActivities)
             }.onFailure { err ->
                 if (err is ApiHttpException && err.isUnauthorized) {
                     handleUnauthorized401(host.id)
@@ -523,7 +651,8 @@ class ActiveHostCoordinator @Inject constructor(
             val result = runCatching {
                 val snap = apiClient.bootstrap(host)
                 val avatars = fetchAvatarMapSafely(host)
-                persistBootstrap(host.id, snap, avatars)
+                val sessionActivities = fetchSessionActivityMapSafely(host)
+                persistBootstrap(host.id, snap, avatars, sessionActivities)
                 stateMachine.resetCursor(snap.latestChangeSeq)
                 persistGlobalCursor(host.id, stateMachine.lastEventSeq)
                 lastSyncedEpochMs = System.currentTimeMillis()
@@ -558,7 +687,8 @@ class ActiveHostCoordinator @Inject constructor(
                         if (touchedEntities.any { it in setOf("bot", "bot_folder", "session", "run") }) {
                             val snap = apiClient.bootstrap(host)
                             val avatars = if ("bot" in touchedEntities) fetchAvatarMapSafely(host) else emptyMap()
-                            persistBootstrap(host.id, snap, avatars)
+                            val sessionActivities = fetchSessionActivityMapSafely(host)
+                            persistBootstrap(host.id, snap, avatars, sessionActivities)
                         }
                         if ("inbox" in touchedEntities) refreshInbox(host)
                         if ("work_item" in touchedEntities) refreshWorkItems(host)
@@ -611,10 +741,30 @@ class ActiveHostCoordinator @Inject constructor(
         return result.getOrDefault(emptyMap())
     }
 
+    private suspend fun fetchSessionActivityMapSafely(host: HostProfile): Map<String, BotSessionActivitySummary> {
+        val result = runCatching {
+            val sessions = apiClient.listSessions(
+                host = host,
+                botId = null,
+                includeHome = true,
+                limit = 200,
+            ).items
+            aggregateBotActivityFromSessions(sessions)
+        }
+        val err = result.exceptionOrNull()
+        if (err is CancellationException) throw err
+        if (err is ApiHttpException && err.isUnauthorized) {
+            handleUnauthorized401(host.id)
+            throw err
+        }
+        return result.getOrDefault(emptyMap())
+    }
+
     private suspend fun persistBootstrap(
         hostProfileId: String,
         snap: BootstrapResponse,
         avatarByBotId: Map<String, String?> = emptyMap(),
+        sessionActivityByBotId: Map<String, BotSessionActivitySummary> = emptyMap(),
     ) {
         val folderEntities = snap.botFolders.map { folder ->
             BotFolderEntity(
@@ -627,6 +777,7 @@ class ActiveHostCoordinator @Inject constructor(
             )
         }
         val botEntities = snap.bots.map { bot ->
+            val sessionActivity = sessionActivityByBotId[bot.id]
             BotEntity(
                 hostProfileId = hostProfileId,
                 id = bot.id,
@@ -645,6 +796,9 @@ class ActiveHostCoordinator @Inject constructor(
                 activeRunCount = bot.activeRunCount,
                 pendingInboxCount = bot.pendingInboxCount,
                 unreadSessionCount = bot.unreadSessionCount,
+                currentActivity = sessionActivity?.currentActivity.orEmpty(),
+                lastPreview = sessionActivity?.lastPreview.orEmpty(),
+                lastActivityAt = sessionActivity?.lastActivityAt.orEmpty(),
                 revision = bot.revision,
             )
         }
@@ -690,10 +844,25 @@ class ActiveHostCoordinator @Inject constructor(
         val resp = apiClient.listPendingInbox(host)
         val actionableOnly = resp.items.filter { it.state.isActionablePending }
         inboxDao.replacePendingForHost(host.id, actionableOnly.map { it.toEntity(host.id) })
+        val botNamesById = botDao.listBotsForHost(host.id).associate { it.id to it.name }
+        approvalNotifications.onPendingInboxSnapshot(
+            hostProfileId = host.id,
+            hostName = host.serverName,
+            botNamesById = botNamesById,
+            pendingItems = actionableOnly,
+            alertsEnabled = backgroundApprovalAlerts.value,
+        )
     }
 
     suspend fun refreshWorkItems(host: HostProfile) {
-        val resp = apiClient.listWorkItems(host)
+        val resp = apiClient.listWorkItems(host, limit = WORK_ITEMS_PAGE_SIZE)
+        if (activeHost.value?.id == host.id) {
+            _workItemsPagination.value = WorkItemPaginationCursor(
+                hostProfileId = host.id,
+                hasMore = resp.hasMore,
+                nextCursor = resp.nextCursor,
+            )
+        }
         workItemDao.replaceWorkItemsForHost(host.id, resp.items.map { it.toEntity(host.id) })
     }
 
@@ -715,7 +884,50 @@ class ActiveHostCoordinator @Inject constructor(
         /** Minimum interval between coalesced incremental `/v1/bootstrap` refreshes. */
         private const val BOOTSTRAP_COALESCE_MS = 1_500L
 
+        /** Threshold beyond which a foreground or network recovery proactively rebuilds SSE. */
+        private const val FOREGROUND_SSE_STALE_MS = 45_000L
+
+        const val WORK_ITEMS_PAGE_SIZE = 50
+
         private val HH_MM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+        /**
+         * Aggregates real per-Bot `lastPreview`, `lastActivityAt`, and active-run `currentActivity`
+         * from `GET /v1/sessions` records. Leaves Bots without sessions cleanly blank (never fabricates).
+         */
+        fun aggregateBotActivityFromSessions(
+            sessions: List<SessionView>,
+        ): Map<String, BotSessionActivitySummary> {
+            if (sessions.isEmpty()) return emptyMap()
+            return sessions
+                .filter { it.botId.isNotBlank() }
+                .groupBy { it.botId }
+                .mapValues { (_, botSessions) ->
+                    val sorted = botSessions.sortedByDescending { parseSessionTimestampOrMin(it.updatedAt) }
+                    val latest = sorted.first()
+                    val preview = sorted.firstNotNullOfOrNull { s ->
+                        s.lastMessagePreview.trim().takeIf { it.isNotEmpty() }
+                            ?: s.title.trim().takeIf { it.isNotEmpty() }
+                    }.orEmpty()
+                    val activeActivity = sorted.firstNotNullOfOrNull { s ->
+                        s.activeRun
+                            ?.takeIf { it.status.isActive }
+                            ?.currentActivity
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    }.orEmpty()
+                    BotSessionActivitySummary(
+                        lastPreview = preview,
+                        lastActivityAt = latest.updatedAt.trim(),
+                        currentActivity = activeActivity,
+                    )
+                }
+        }
+
+        private fun parseSessionTimestampOrMin(raw: String): Instant =
+            runCatching { Instant.parse(raw.trim()) }.getOrNull()
+                ?: runCatching { OffsetDateTime.parse(raw.trim()).toInstant() }.getOrNull()
+                ?: Instant.EPOCH
 
         fun InboxItemView.toEntity(hostProfileId: String) = InboxItemEntity(
             hostProfileId = hostProfileId,

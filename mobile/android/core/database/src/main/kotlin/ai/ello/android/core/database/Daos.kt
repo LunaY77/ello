@@ -40,7 +40,8 @@ interface BotDao {
     )
 
     @Query(
-        "UPDATE bots SET active_run_count = :activeRunCount, current_activity = :currentActivity " +
+        "UPDATE bots SET active_run_count = :activeRunCount, current_activity = :currentActivity, " +
+            "last_activity_at = CASE WHEN :lastActivityAt != '' THEN :lastActivityAt ELSE last_activity_at END " +
             "WHERE host_profile_id = :hostProfileId AND id = :botId",
     )
     suspend fun updateBotRunActivity(
@@ -48,6 +49,20 @@ interface BotDao {
         botId: String,
         activeRunCount: Int,
         currentActivity: String,
+        lastActivityAt: String = "",
+    )
+
+    @Query(
+        "UPDATE bots SET " +
+            "last_preview = CASE WHEN :lastPreview != '' THEN :lastPreview ELSE last_preview END, " +
+            "last_activity_at = CASE WHEN :lastActivityAt != '' THEN :lastActivityAt ELSE last_activity_at END " +
+            "WHERE host_profile_id = :hostProfileId AND id = :botId",
+    )
+    suspend fun updateBotSessionActivity(
+        hostProfileId: String,
+        botId: String,
+        lastPreview: String,
+        lastActivityAt: String,
     )
 
     @Query("DELETE FROM bot_folders WHERE host_profile_id = :hostProfileId")

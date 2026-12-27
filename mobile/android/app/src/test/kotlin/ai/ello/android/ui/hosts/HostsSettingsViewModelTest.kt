@@ -7,6 +7,7 @@ import ai.ello.android.core.model.CalmConnectionState
 import ai.ello.android.core.model.DevicePlatform
 import ai.ello.android.core.model.DeviceRole
 import ai.ello.android.core.model.DeviceView
+import ai.ello.android.core.model.ElloJson
 import ai.ello.android.core.model.HostInfo
 import ai.ello.android.core.model.ThemeMode
 import ai.ello.android.core.model.UsageByHarnessItemView
@@ -232,5 +233,94 @@ class HostsSettingsViewModelTest {
             assertEquals(listOf("dev_other", "dev_self"), fakeSettings.revokedDeviceIds)
             assertEquals(listOf("host_a"), fakeSettings.removedHostIds)
             assertEquals("host_b", vm.uiState.value.activeHostId)
+        }
+
+    @Test
+    fun realGoUsagePayloadFiltersConcurrentRunsDeduplicatesAgyBucketsAndShowsByHarness() {
+        val now = Instant.parse("2026-12-27T10:00:00Z")
+        // Real Go GET /v1/usage JSON matching server/biz/service/session/usage.go
+        val realUsageJson = """
+            {
+              "window": "24h",
+              "total_tokens": 125000,
+              "cost_usd_est": 0.42,
+              "run_count": 6,
+              "by_harness": [
+                {"harness": "native", "total_tokens": 95000, "cost_usd_est": 0.30, "token_share": 0.76, "run_count": 4},
+                {"harness": "claude_code", "total_tokens": 30000, "cost_usd_est": 0.12, "token_share": 0.24, "run_count": 2},
+                {"harness": "codex", "total_tokens": 0, "cost_usd_est": 0.0, "token_share": 0.0, "run_count": 0}
+              ],
+              "limits": [
+                {"id": "native_concurrency", "label": "Ello Native 并发", "harness": "native", "used": 0, "limit": 4, "unit": "concurrent_runs", "used_percent": 0},
+                {"id": "claude_concurrency", "label": "Claude 并发", "harness": "claude_code", "used": 0, "limit": 2, "unit": "concurrent_runs", "used_percent": 0},
+                {"id": "codex_concurrency", "label": "Codex 并发", "harness": "codex", "used": 0, "limit": 2, "unit": "concurrent_runs", "used_percent": 0},
+                {"id": "gemini_concurrency", "label": "Gemini 并发", "harness": "gemini", "used": 0, "limit": 2, "unit": "concurrent_runs", "used_percent": 0},
+                {"id": "agy_concurrency", "label": "AGY 并发", "harness": "agy", "used": 0, "limit": 2, "unit": "concurrent_runs", "used_percent": 0},
+                {"id": "agy:claude_sonnet", "label": "Claude · Claude Sonnet", "harness": "agy", "used": 38, "limit": 100, "unit": "quota_percent", "used_percent": 38, "resets_at": "2026-12-27T15:00:00Z"}
+              ]
+            }
+        """.trimIndent()
+        val realAgyJson = """
+            {
+              "status": "ok",
+              "buckets": [
+                {"id": "claude_sonnet", "group": "Claude", "label": "Claude Sonnet", "window": "5h", "window_minutes": 300, "remaining_fraction": 0.62, "used_percent": 38, "resets_at": "2026-12-27T15:00:00Z"}
+              ]
+            }
+        """.trimIndent()
+
+        val usageReport = ElloJson.decodeFromString(UsageReportResponse.serializer(), realUsageJson)
+        val agyQuota = ElloJson.decodeFromString(AgyQuotaSnapshotView.serializer(), realAgyJson)
+        val rows = HostsSettingsViewModel.buildEngineUsageRows(usageReport, agyQuota, now, ZoneOffset.UTC)
+
+        // 0 concurrent_runs rows, 1 deduplicated AGY quota row (NOT 2!), + 2 active by_harness rows
+        assertFalse("concurrent_runs must be filtered out", rows.any { it.providerName.contains("并发") })
+        assertEquals(1, rows.count { it.id == "quota_claude_sonnet" })
+        assertEquals(3, rows.size)
+        assertEquals("Claude Sonnet", rows[0].providerName)
+        assertEquals(38, rows[0].usedPercent)
+        assertEquals("5 小时后重置", rows[0].resetHint)
+        assertEquals("Ello Native", rows[1].providerName)
+        assertEquals(76, rows[1].usedPercent)
+        assertTrue(rows[1].resetHint.contains("95.0K tok"))
+        assertEquals("Claude", rows[2].providerName)
+        assertEquals(24, rows[2].usedPercent)
+    }
+
+    @Test
+    fun offlineOr401DeadHostCanBeRemovedLocallyWithoutAffectingOtherHostsAndPermissionDenialKeepsAlertOff() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val hostDead = sampleHostProfile("host_dead", "已卸载旧电脑").copy(deviceId = "dev_dead")
+            val hostAlive = sampleHostProfile("host_alive", "Studio 主力机").copy(deviceId = "dev_alive")
+            val fakeSettings = FakeHostSettingsSource(
+                initialHosts = listOf(hostDead, hostAlive),
+                initialActiveHost = hostDead,
+                initialCalmState = CalmConnectionState.Unauthorized401("host_dead"),
+            )
+            fakeSettings.canPostNotificationsResult = false
+
+            val vm = HostsSettingsViewModel(fakeSettings)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
+            runCurrent()
+
+            // Trying to enable alerts when OS permission is denied keeps toggle OFF
+            vm.setBackgroundApprovalAlerts(true)
+            runCurrent()
+            assertFalse(vm.uiState.value.backgroundApprovalAlerts)
+            assertNotNull(vm.uiState.value.errorMessage)
+
+            // 401/offline host exposes local-only removal directly and preserves hostAlive
+            vm.requestRemoveHost("host_dead")
+            runCurrent()
+            val pending = vm.uiState.value.pendingRemoveHost
+            assertNotNull(pending)
+            assertFalse("401 dead host must not require remote unbind", pending!!.canTryRemoteUnbind)
+
+            vm.confirmRemoveHost(localOnly = true)
+            runCurrent()
+            assertEquals(listOf("host_dead"), fakeSettings.removedLocallyHostIds)
+            assertTrue(fakeSettings.revokedHostDevices.isEmpty())
+            assertEquals(listOf("host_alive"), vm.uiState.value.hostRows.map { it.id })
+            assertEquals("host_alive", vm.uiState.value.activeHostId)
         }
 }

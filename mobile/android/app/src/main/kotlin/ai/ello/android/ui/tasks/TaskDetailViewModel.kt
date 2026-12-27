@@ -6,6 +6,7 @@ import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemDetailView
 import ai.ello.android.data.HostStateSource
 import ai.ello.android.data.WorkItemDataSource
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -68,9 +69,15 @@ data class TaskDetailUiState(
 class TaskDetailViewModel @Inject constructor(
     private val hostState: HostStateSource,
     private val workItemData: WorkItemDataSource,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(TaskDetailUiState())
+    private val _uiState = MutableStateFlow(
+        TaskDetailUiState(
+            composerText = savedStateHandle.get<String>(KEY_COMPOSER_TEXT).orEmpty(),
+            plainSupplementalMode = savedStateHandle.get<Boolean>(KEY_PLAIN_MODE) ?: false,
+        ),
+    )
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
 
     private val _downloadEvents = MutableSharedFlow<DownloadedArtifactEvent>(extraBufferCapacity = 2)
@@ -129,16 +136,29 @@ class TaskDetailViewModel @Inject constructor(
         val normalizedSiblings = siblingIds.filter { it.isNotBlank() }.distinct().let { list ->
             if (itemId in list) list else listOf(itemId) + list
         }
-        val idx = normalizedSiblings.indexOf(itemId).coerceAtLeast(0)
+        val savedInitialId = savedStateHandle.get<String>(KEY_INITIAL_ITEM_ID)
+        val restoredCurrentId = if (savedInitialId == itemId) {
+            savedStateHandle.get<String>(KEY_CURRENT_ITEM_ID)?.takeIf { it in normalizedSiblings }
+        } else {
+            null
+        }
+        val targetId = restoredCurrentId ?: itemId
+        savedStateHandle[KEY_INITIAL_ITEM_ID] = itemId
+        savedStateHandle[KEY_CURRENT_ITEM_ID] = targetId
+        if (savedInitialId != null && savedInitialId != itemId) {
+            savedStateHandle[KEY_COMPOSER_TEXT] = ""
+            _uiState.update { it.copy(composerText = "") }
+        }
+        val idx = normalizedSiblings.indexOf(targetId).coerceAtLeast(0)
         _uiState.update {
             it.copy(
-                currentItemId = itemId,
+                currentItemId = targetId,
                 siblingIds = normalizedSiblings,
                 currentIndex = idx + 1,
                 totalCount = normalizedSiblings.size.coerceAtLeast(1),
             )
         }
-        loadItem(itemId)
+        loadItem(targetId)
     }
 
     fun navigatePrevious() {
@@ -146,6 +166,8 @@ class TaskDetailViewModel @Inject constructor(
         if (!state.canGoPrevious) return
         val nextIdx = (state.currentIndex - 2).coerceIn(0, state.siblingIds.lastIndex)
         val targetId = state.siblingIds[nextIdx]
+        savedStateHandle[KEY_CURRENT_ITEM_ID] = targetId
+        savedStateHandle[KEY_COMPOSER_TEXT] = ""
         _uiState.update {
             it.copy(
                 currentItemId = targetId,
@@ -163,6 +185,8 @@ class TaskDetailViewModel @Inject constructor(
         if (!state.canGoNext) return
         val nextIdx = state.currentIndex.coerceIn(0, state.siblingIds.lastIndex)
         val targetId = state.siblingIds[nextIdx]
+        savedStateHandle[KEY_CURRENT_ITEM_ID] = targetId
+        savedStateHandle[KEY_COMPOSER_TEXT] = ""
         _uiState.update {
             it.copy(
                 currentItemId = targetId,
@@ -176,11 +200,14 @@ class TaskDetailViewModel @Inject constructor(
     }
 
     fun updateComposerText(text: String) {
+        savedStateHandle[KEY_COMPOSER_TEXT] = text
         _uiState.update { it.copy(composerText = text) }
     }
 
     fun togglePlainSupplementalMode() {
-        _uiState.update { it.copy(plainSupplementalMode = !it.plainSupplementalMode) }
+        val next = !_uiState.value.plainSupplementalMode
+        savedStateHandle[KEY_PLAIN_MODE] = next
+        _uiState.update { it.copy(plainSupplementalMode = next) }
     }
 
     fun clearError() {
@@ -208,6 +235,7 @@ class TaskDetailViewModel @Inject constructor(
                 plain = state.plainSupplementalMode,
             )
             result.onSuccess {
+                savedStateHandle[KEY_COMPOSER_TEXT] = ""
                 _uiState.update { it.copy(composerText = "", isSubmittingComment = false) }
                 loadItem(state.currentItemId)
             }.onFailure { err ->
@@ -276,7 +304,7 @@ class TaskDetailViewModel @Inject constructor(
         if (itemId.isBlank()) return
         _uiState.update { it.copy(artifactPreview = ArtifactPreviewState.Loading(artifact.filename), errorMessage = null) }
         viewModelScope.launch {
-            workItemData.downloadAttachmentBytes(host, itemId, artifact.filename)
+            workItemData.downloadArtifactBytes(host, itemId, artifact)
                 .onSuccess { bytes ->
                     _uiState.update {
                         it.copy(artifactPreview = ArtifactPreviewState.Image(artifact.filename, bytes))
@@ -299,7 +327,7 @@ class TaskDetailViewModel @Inject constructor(
         val itemId = _uiState.value.currentItemId
         if (itemId.isBlank()) return
         viewModelScope.launch {
-            workItemData.downloadAttachmentBytes(host, itemId, artifact.filename)
+            workItemData.downloadArtifactBytes(host, itemId, artifact)
                 .onSuccess { bytes ->
                     _downloadEvents.tryEmit(
                         DownloadedArtifactEvent(
@@ -345,5 +373,12 @@ class TaskDetailViewModel @Inject constructor(
                     }
                 }
         }
+    }
+
+    companion object {
+        private const val KEY_INITIAL_ITEM_ID = "task_detail_initial_item_id"
+        private const val KEY_CURRENT_ITEM_ID = "task_detail_current_item_id"
+        private const val KEY_COMPOSER_TEXT = "task_detail_composer_text"
+        private const val KEY_PLAIN_MODE = "task_detail_plain_mode"
     }
 }

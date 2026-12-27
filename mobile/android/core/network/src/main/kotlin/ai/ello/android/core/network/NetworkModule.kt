@@ -73,4 +73,8 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient = createHardenedOkHttpClient()
+
+    @Provides
+    @Singleton
+    fun provideConnectivityObserver(impl: NetworkConnectivityMonitor): ConnectivityObserver = impl
 }

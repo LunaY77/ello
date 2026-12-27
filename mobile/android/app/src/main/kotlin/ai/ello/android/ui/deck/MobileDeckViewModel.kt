@@ -3,6 +3,7 @@ package ai.ello.android.ui.deck
 import ai.ello.android.core.database.BotEntity
 import ai.ello.android.core.database.InboxItemEntity
 import ai.ello.android.core.model.CalmConnectionState
+import ai.ello.android.core.model.ElloJson
 import ai.ello.android.core.model.InboxBotOfferDetails
 import ai.ello.android.core.model.InboxChoiceDetails
 import ai.ello.android.core.model.InboxDecidedVia
@@ -19,6 +20,7 @@ import ai.ello.android.data.InboxActionSource
 import ai.ello.android.data.WorkItemDataSource
 import ai.ello.android.ui.common.ElloUiFormatters
 import ai.ello.android.ui.common.ElloUiFormatters.toViewOrNull
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -30,6 +32,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -57,10 +62,11 @@ class StagedDeckAttachment(
     val previewBytes: ByteArray? = null,
 )
 
-/** Per-card draft state for `choice` (`09-deck-needs-you`), preserved across `409` retries. */
+/** Per-card draft state for `choice` (`09-deck-needs-you`), preserved across `409` retries and Process Death. */
 data class ChoiceCardDraft(
     val selectedOptionIds: Set<String> = emptySet(),
     val noteText: String = "",
+    val plainMode: Boolean = false,
     val attachments: List<StagedDeckAttachment> = emptyList(),
     val isUploadingAttachment: Boolean = false,
 )
@@ -102,6 +108,7 @@ data class MobileDeckUiState(
     val isOffline: Boolean = false,
     val submittingCardId: String? = null,
     val choiceDrafts: Map<String, ChoiceCardDraft> = emptyMap(),
+    val botOfferRejectReasons: Map<String, String> = emptyMap(),
     val memoryDrafts: Map<String, MemoryEditDraft> = emptyMap(),
     val inlineNoticeByCardId: Map<String, String> = emptyMap(),
     val positiveNoticeByCardId: Map<String, String> = emptyMap(),
@@ -109,6 +116,9 @@ data class MobileDeckUiState(
 ) {
     val activeChoiceDraft: ChoiceCardDraft
         get() = currentCard?.let { choiceDrafts[it.item.id] } ?: ChoiceCardDraft()
+
+    val activeBotOfferRejectReason: String
+        get() = currentCard?.let { botOfferRejectReasons[it.item.id] }.orEmpty()
 
     val activeMemoryDraft: MemoryEditDraft
         get() = currentCard?.let { memoryDrafts[it.item.id] } ?: MemoryEditDraft()
@@ -131,20 +141,22 @@ class MobileDeckViewModel @Inject constructor(
     private val hostState: HostStateSource,
     private val inboxActions: InboxActionSource,
     private val workItemData: WorkItemDataSource,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private data class DeckLocalState(
         val submittingCardId: String? = null,
         val choiceDrafts: Map<String, ChoiceCardDraft> = emptyMap(),
+        val botOfferRejectReasons: Map<String, String> = emptyMap(),
         val memoryDrafts: Map<String, MemoryEditDraft> = emptyMap(),
         val inlineNoticeByCardId: Map<String, String> = emptyMap(),
         val positiveNoticeByCardId: Map<String, String> = emptyMap(),
         val settledReceipt: DeckSettledReceipt? = null,
-        val skipStepOffset: Int = 0,
+        val focusedItemId: String? = null,
         val idempotencyKeysByCardId: Map<String, String> = emptyMap(),
     )
 
-    private val localState = MutableStateFlow(DeckLocalState())
+    private val localState = MutableStateFlow(restoreLocalState(savedStateHandle))
 
     val uiState: StateFlow<MobileDeckUiState> = combine(
         hostState.pendingInbox,
@@ -185,8 +197,15 @@ class MobileDeckViewModel @Inject constructor(
         }
 
         val total = cardModels.size
-        val displayIndex = if (total == 0) 0 else (local.skipStepOffset % total) + 1
-        val current = cardModels.firstOrNull()
+        val current = local.focusedItemId
+            ?.let { targetId -> cardModels.firstOrNull { it.item.id == targetId } }
+            ?: cardModels.firstOrNull()
+        val displayIndex = if (total == 0 || current == null) {
+            0
+        } else {
+            val canonicalIdx = parsedPending.indexOfFirst { it.id == current.item.id }
+            if (canonicalIdx >= 0) canonicalIdx + 1 else 1
+        }
         val offline = calm is CalmConnectionState.OfflineCached || calm is CalmConnectionState.Unauthorized401
 
         MobileDeckUiState(
@@ -198,6 +217,7 @@ class MobileDeckViewModel @Inject constructor(
             isOffline = offline,
             submittingCardId = local.submittingCardId,
             choiceDrafts = local.choiceDrafts,
+            botOfferRejectReasons = local.botOfferRejectReasons,
             memoryDrafts = local.memoryDrafts,
             inlineNoticeByCardId = local.inlineNoticeByCardId,
             positiveNoticeByCardId = local.positiveNoticeByCardId,
@@ -211,14 +231,24 @@ class MobileDeckViewModel @Inject constructor(
 
     fun retrySync() = hostState.retrySync()
 
-    /** Moves the current card smoothly to the tail of the Mobile Deck queue (`跳过`). */
+    /** Focuses a specific pending inbox card (e.g. from notification deep link or Process Death restore). */
+    fun focusItem(itemId: String?) {
+        val clean = itemId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        updateLocalState { it.copy(focusedItemId = clean) }
+    }
+
+    /** Moves the current card smoothly to the tail of the Mobile Deck queue (`跳过`) with stable index progression. */
     fun skipCurrentCard() {
-        val current = uiState.value.currentCard ?: return
-        if (uiState.value.totalCount <= 1) return
+        val snapshot = uiState.value
+        val current = snapshot.currentCard ?: return
+        if (snapshot.totalCount <= 1) return
+        val currentPos = snapshot.cards.indexOfFirst { it.item.id == current.item.id }
+        val nextCard = snapshot.cards.getOrNull(currentPos + 1)
+            ?: snapshot.cards.firstOrNull { it.item.id != current.item.id }
         inboxActions.skipCardToTail(current.item.id)
-        localState.update { state ->
+        updateLocalState { state ->
             state.copy(
-                skipStepOffset = state.skipStepOffset + 1,
+                focusedItemId = nextCard?.item?.id,
                 inlineNoticeByCardId = state.inlineNoticeByCardId - current.item.id,
             )
         }
@@ -261,7 +291,7 @@ class MobileDeckViewModel @Inject constructor(
     // ---- Choice (`09-deck-needs-you`) draft & attachment mutations ----
 
     fun toggleChoiceOption(cardId: String, optionId: String, multiSelect: Boolean) {
-        localState.update { state ->
+        updateLocalState { state ->
             val currentDraft = state.choiceDrafts[cardId] ?: ChoiceCardDraft()
             val updatedSelection = if (multiSelect) {
                 if (optionId in currentDraft.selectedOptionIds) {
@@ -280,10 +310,33 @@ class MobileDeckViewModel @Inject constructor(
     }
 
     fun updateChoiceNote(cardId: String, text: String) {
-        localState.update { state ->
+        updateLocalState { state ->
             val currentDraft = state.choiceDrafts[cardId] ?: ChoiceCardDraft()
             state.copy(
                 choiceDrafts = state.choiceDrafts + (cardId to currentDraft.copy(noteText = text)),
+                inlineNoticeByCardId = state.inlineNoticeByCardId - cardId,
+            )
+        }
+    }
+
+    fun toggleChoicePlainMode(cardId: String) {
+        updateLocalState { state ->
+            val currentDraft = state.choiceDrafts[cardId] ?: ChoiceCardDraft()
+            state.copy(
+                choiceDrafts = state.choiceDrafts + (cardId to currentDraft.copy(plainMode = !currentDraft.plainMode)),
+            )
+        }
+    }
+
+    fun updateBotOfferRejectReason(cardId: String, reason: String) {
+        updateLocalState { state ->
+            val updated = if (reason.isEmpty()) {
+                state.botOfferRejectReasons - cardId
+            } else {
+                state.botOfferRejectReasons + (cardId to reason)
+            }
+            state.copy(
+                botOfferRejectReasons = updated,
                 inlineNoticeByCardId = state.inlineNoticeByCardId - cardId,
             )
         }
@@ -441,7 +494,7 @@ class MobileDeckViewModel @Inject constructor(
                 attachments = draft.attachments.map { it.filename }.takeIf { it.isNotEmpty() },
             )
             result.onSuccess {
-                localState.update { state ->
+                updateLocalState { state ->
                     val updatedDraft = (state.choiceDrafts[item.id] ?: ChoiceCardDraft()).copy(
                         noteText = "",
                         attachments = emptyList(),
@@ -468,7 +521,7 @@ class MobileDeckViewModel @Inject constructor(
     // ---- Memory candidate inline edit controls ----
 
     fun startEditingMemory(cardId: String, initialProposedDiff: String) {
-        localState.update { state ->
+        updateLocalState { state ->
             val existing = state.memoryDrafts[cardId]
             val seed = existing?.editedBody?.takeIf { it.isNotBlank() } ?: initialProposedDiff
             state.copy(
@@ -479,7 +532,7 @@ class MobileDeckViewModel @Inject constructor(
     }
 
     fun updateMemoryDraft(cardId: String, text: String) {
-        localState.update { state ->
+        updateLocalState { state ->
             val current = state.memoryDrafts[cardId] ?: MemoryEditDraft(isEditing = true)
             state.copy(
                 memoryDrafts = state.memoryDrafts + (cardId to current.copy(editedBody = text)),
@@ -489,8 +542,8 @@ class MobileDeckViewModel @Inject constructor(
     }
 
     fun cancelEditingMemory(cardId: String) {
-        localState.update { state ->
-            val current = state.memoryDrafts[cardId] ?: return@update state
+        updateLocalState { state ->
+            val current = state.memoryDrafts[cardId] ?: return@updateLocalState state
             state.copy(memoryDrafts = state.memoryDrafts + (cardId to current.copy(isEditing = false)))
         }
     }
@@ -498,6 +551,11 @@ class MobileDeckViewModel @Inject constructor(
     // ---- Resolution entry points for the remaining 8 canonical InboxKinds ----
 
     fun resolveBotOffer(item: InboxItemView, approve: Boolean, note: String? = null) {
+        val effectiveNote = if (!approve) {
+            (note ?: localState.value.botOfferRejectReasons[item.id])?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            note?.trim()?.takeIf { it.isNotEmpty() }
+        }
         submitResolve(
             item = item,
             request = InboxResolveRequest.BotOffer(
@@ -506,7 +564,7 @@ class MobileDeckViewModel @Inject constructor(
                 decidedVia = InboxDecidedVia.APP,
                 expectedRevision = item.revision,
                 expectedArgsHash = item.argsHash,
-                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                note = effectiveNote,
             ),
         )
     }
@@ -627,15 +685,16 @@ class MobileDeckViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = inboxActions.resolve(host, item.id, request, idempotencyKey = keyToUse)) {
                 is InboxActionResult.Resolved -> {
-                    localState.update { state ->
+                    updateLocalState { state ->
                         state.copy(
                             submittingCardId = null,
                             choiceDrafts = state.choiceDrafts - item.id,
+                            botOfferRejectReasons = state.botOfferRejectReasons - item.id,
                             memoryDrafts = state.memoryDrafts - item.id,
                             inlineNoticeByCardId = state.inlineNoticeByCardId - item.id,
                             positiveNoticeByCardId = state.positiveNoticeByCardId - item.id,
                             idempotencyKeysByCardId = state.idempotencyKeysByCardId - item.id,
-                            skipStepOffset = 0,
+                            focusedItemId = if (state.focusedItemId == item.id) null else state.focusedItemId,
                         )
                     }
                     hostState.refreshAll()
@@ -686,13 +745,15 @@ class MobileDeckViewModel @Inject constructor(
     }
 
     private fun showAlreadyResolvedAndAdvance(itemId: String) {
-        localState.update { state ->
+        updateLocalState { state ->
             state.copy(
                 submittingCardId = null,
                 inlineNoticeByCardId = state.inlineNoticeByCardId - itemId,
                 choiceDrafts = state.choiceDrafts - itemId,
+                botOfferRejectReasons = state.botOfferRejectReasons - itemId,
                 memoryDrafts = state.memoryDrafts - itemId,
                 idempotencyKeysByCardId = state.idempotencyKeysByCardId - itemId,
+                focusedItemId = if (state.focusedItemId == itemId) null else state.focusedItemId,
                 settledReceipt = DeckSettledReceipt(
                     itemId = itemId,
                     text = "已在其他设备处理",
@@ -703,7 +764,7 @@ class MobileDeckViewModel @Inject constructor(
             delay(ALREADY_RESOLVED_SETTLE_MS)
             localState.update { state ->
                 if (state.settledReceipt?.itemId == itemId) {
-                    state.copy(settledReceipt = null, skipStepOffset = 0)
+                    state.copy(settledReceipt = null)
                 } else {
                     state
                 }
@@ -712,8 +773,93 @@ class MobileDeckViewModel @Inject constructor(
         }
     }
 
+    private fun updateLocalState(transform: (DeckLocalState) -> DeckLocalState) {
+        var nextSnapshot: DeckLocalState? = null
+        localState.update { current ->
+            val updated = transform(current)
+            nextSnapshot = updated
+            updated
+        }
+        nextSnapshot?.let(::persistToSavedState)
+    }
+
+    private fun persistToSavedState(state: DeckLocalState) {
+        savedStateHandle[KEY_FOCUSED_ITEM_ID] = state.focusedItemId
+        val selections = state.choiceDrafts
+            .mapValues { it.value.selectedOptionIds.toList() }
+            .filterValues { it.isNotEmpty() }
+        val notes = state.choiceDrafts
+            .mapValues { it.value.noteText }
+            .filterValues { it.isNotEmpty() }
+        val plainModes = state.choiceDrafts
+            .mapValues { it.value.plainMode }
+            .filterValues { it }
+        val memoryBodies = state.memoryDrafts
+            .mapValues { it.value.editedBody }
+            .filterValues { it.isNotEmpty() }
+
+        savedStateHandle[KEY_CHOICE_SELECTIONS] =
+            ElloJson.encodeToString(stringListMapSerializer, selections)
+        savedStateHandle[KEY_CHOICE_NOTES] =
+            ElloJson.encodeToString(stringMapSerializer, notes)
+        savedStateHandle[KEY_CHOICE_PLAIN_MODES] =
+            ElloJson.encodeToString(booleanMapSerializer, plainModes)
+        savedStateHandle[KEY_BOT_OFFER_REJECT_REASONS] =
+            ElloJson.encodeToString(stringMapSerializer, state.botOfferRejectReasons)
+        savedStateHandle[KEY_MEMORY_DRAFTS] =
+            ElloJson.encodeToString(stringMapSerializer, memoryBodies)
+    }
+
+    private fun restoreLocalState(handle: SavedStateHandle): DeckLocalState {
+        val focused = handle.get<String>(KEY_FOCUSED_ITEM_ID)?.takeIf { it.isNotBlank() }
+        val selections = handle.get<String>(KEY_CHOICE_SELECTIONS)?.let { raw ->
+            runCatching { ElloJson.decodeFromString(stringListMapSerializer, raw) }.getOrNull()
+        }.orEmpty()
+        val notes = handle.get<String>(KEY_CHOICE_NOTES)?.let { raw ->
+            runCatching { ElloJson.decodeFromString(stringMapSerializer, raw) }.getOrNull()
+        }.orEmpty()
+        val plainModes = handle.get<String>(KEY_CHOICE_PLAIN_MODES)?.let { raw ->
+            runCatching { ElloJson.decodeFromString(booleanMapSerializer, raw) }.getOrNull()
+        }.orEmpty()
+        val rejectReasons = handle.get<String>(KEY_BOT_OFFER_REJECT_REASONS)?.let { raw ->
+            runCatching { ElloJson.decodeFromString(stringMapSerializer, raw) }.getOrNull()
+        }.orEmpty()
+        val memoryBodies = handle.get<String>(KEY_MEMORY_DRAFTS)?.let { raw ->
+            runCatching { ElloJson.decodeFromString(stringMapSerializer, raw) }.getOrNull()
+        }.orEmpty()
+
+        val allChoiceIds = (selections.keys + notes.keys + plainModes.keys).toSet()
+        val restoredChoices = allChoiceIds.associateWith { id ->
+            ChoiceCardDraft(
+                selectedOptionIds = selections[id].orEmpty().toSet(),
+                noteText = notes[id].orEmpty(),
+                plainMode = plainModes[id] ?: false,
+            )
+        }
+        val restoredMemories = memoryBodies.mapValues { (_, body) ->
+            MemoryEditDraft(isEditing = true, editedBody = body)
+        }
+        return DeckLocalState(
+            choiceDrafts = restoredChoices,
+            botOfferRejectReasons = rejectReasons,
+            memoryDrafts = restoredMemories,
+            focusedItemId = focused,
+        )
+    }
+
     companion object {
         const val ALREADY_RESOLVED_SETTLE_MS = 600L
+
+        private const val KEY_FOCUSED_ITEM_ID = "deck_focused_item_id"
+        private const val KEY_CHOICE_SELECTIONS = "deck_choice_selections"
+        private const val KEY_CHOICE_NOTES = "deck_choice_notes"
+        private const val KEY_CHOICE_PLAIN_MODES = "deck_choice_plain_modes"
+        private const val KEY_BOT_OFFER_REJECT_REASONS = "deck_bot_offer_reject_reasons"
+        private const val KEY_MEMORY_DRAFTS = "deck_memory_drafts"
+
+        private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
+        private val stringListMapSerializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
+        private val booleanMapSerializer = MapSerializer(String.serializer(), Boolean.serializer())
 
         /** Maps all 8 canonical [InboxState] values + [InboxState.UNKNOWN_READONLY] cleanly. */
         fun describeInboxState(state: InboxState): InboxStatePresentation = when (state) {

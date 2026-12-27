@@ -46,7 +46,7 @@ object VoiceSpeechSupport {
         -> "语音识别网络超时，请改用文字编辑"
         SpeechRecognizer.ERROR_NO_MATCH,
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-        -> "正在聆听…"
+        -> "未检测到语音，点击麦克风再说一次"
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音服务繁忙，请稍候"
         else -> "暂无法使用系统语音识别，点右侧编辑改为文字输入"
     }

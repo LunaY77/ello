@@ -90,12 +90,23 @@ class SseStreamClient @Inject constructor(
 ) {
     companion object {
         internal const val MAX_INFLIGHT_RUN_ACTIVITY = 32
+
+        /**
+         * Bounded SSE read timeout exceeding `ello-server`'s 15-second `: ping` heartbeat
+         * (`server/biz/handler/realtime/sse_stream.go` and `server/biz/service/session/sse`) so
+         * transient packet loss tolerates two missed pings while half-open TCP sockets break
+         * deterministically within 45 seconds.
+         */
+        internal const val SSE_READ_TIMEOUT_SECONDS = 45L
     }
 
     private val sseClient: OkHttpClient = baseClient.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(SSE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
+
+    internal val readTimeoutMillis: Long
+        get() = sseClient.readTimeoutMillis.toLong()
 
     fun openGlobalStream(
         host: HostProfile,

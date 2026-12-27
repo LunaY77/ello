@@ -486,8 +486,10 @@ fun ChatSessionScreen(
                                     callId = t.callId,
                                     toolName = t.toolName,
                                     actionTitle = t.summary.ifBlank { t.toolName },
+                                    argumentsJson = t.argumentsJson,
                                     output = t.output,
                                     finished = t.finished,
+                                    isError = t.isError,
                                 )
                             }
                         }
@@ -892,7 +894,7 @@ private fun ApprovalReceiptLine(receipt: ChatApprovalReceipt) {
         Icon(
             imageVector = if (receipt.isPositive) Icons.Rounded.Check else Icons.Rounded.Close,
             contentDescription = null,
-            tint = if (receipt.isPositive) elloColors.dotSuccess else elloColors.textMuted,
+            tint = if (receipt.isPositive) elloColors.dotSuccess else elloColors.dotError,
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(8.dp))

@@ -24,3 +24,8 @@
 }
 -keep,includedescriptorclasses class ai.ello.android.core.model.**$$serializer { *; }
 -keep @kotlinx.serialization.Serializable class ai.ello.android.core.model.** { *; }
+-keepclassmembers enum ai.ello.android.core.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep class * implements kotlinx.serialization.KSerializer { *; }

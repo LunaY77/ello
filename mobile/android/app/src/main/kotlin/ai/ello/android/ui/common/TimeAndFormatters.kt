@@ -93,6 +93,7 @@ object ElloUiFormatters {
         WorkItemStatus.WAITING -> "等待中"
         WorkItemStatus.DONE -> "已完成"
         WorkItemStatus.CANCELLED -> "已取消"
+        WorkItemStatus.UNKNOWN -> "未知状态"
     }
 
     /** Builds the calm single-line offline banner copy from [CalmConnectionState.OfflineCached]. */

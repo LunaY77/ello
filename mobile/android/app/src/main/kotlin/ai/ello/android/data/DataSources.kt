@@ -20,9 +20,11 @@ import ai.ello.android.core.model.ParsedPairingUri
 import ai.ello.android.core.model.SessionDelegationView
 import ai.ello.android.core.model.ThemeMode
 import ai.ello.android.core.model.UsageReportResponse
+import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemAttachmentView
 import ai.ello.android.core.model.WorkItemCommentView
 import ai.ello.android.core.model.WorkItemDetailView
+import ai.ello.android.core.model.WorkItemStatus
 import ai.ello.android.core.network.PairingService
 import dagger.Binds
 import dagger.Module
@@ -33,8 +35,29 @@ import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Explicit readiness state for paired hosts so Process Death never flashes Onboarding or wipes back stacks. */
+sealed interface HostsLoadState {
+    data object Loading : HostsLoadState
+    data class Ready(val hosts: List<HostProfile>) : HostsLoadState
+}
+
+/** Authoritative cursor state for the initial unfiltered WorkItem list. */
+data class WorkItemPaginationCursor(
+    val hostProfileId: String = "",
+    val hasMore: Boolean = false,
+    val nextCursor: String? = null,
+)
+
+/** Page result returned by [WorkItemDataSource.fetchWorkItemsPage]. */
+data class WorkItemPageResult(
+    val items: List<WorkItemEntity>,
+    val hasMore: Boolean,
+    val nextCursor: String?,
+)
+
 /** Observable active-host state and sync triggers consumed by top-level and detail ViewModels. */
 interface HostStateSource {
+    val hostsLoadState: StateFlow<HostsLoadState>
     val hosts: StateFlow<List<HostProfile>>
     val activeHost: StateFlow<HostProfile?>
     val calmConnectionState: StateFlow<CalmConnectionState>
@@ -44,12 +67,16 @@ interface HostStateSource {
     val pendingInbox: Flow<List<InboxItemEntity>>
     val pendingInboxCount: Flow<Int>
     val workItems: Flow<List<WorkItemEntity>>
+    val workItemsPagination: StateFlow<WorkItemPaginationCursor>
+    val pendingApprovalDeepLink: StateFlow<ApprovalDeepLink?>
 
     fun switchHost(hostProfileId: String)
     fun retrySync()
     fun refreshAll()
     suspend fun refreshInbox(host: HostProfile)
     suspend fun handleUnauthorized401(hostProfileId: String)
+    fun consumeApprovalDeepLink(nonce: Long)
+    fun onApprovalResolved(hostProfileId: String, inboxItemId: String)
 }
 
 /**
@@ -70,9 +97,12 @@ interface HostSettingsSource {
     fun switchHost(hostProfileId: String)
     fun setThemeMode(mode: ThemeMode)
     fun setBackgroundApprovalAlerts(enabled: Boolean)
+    fun canPostApprovalNotifications(): Boolean
     fun refreshUsage()
     suspend fun revokeDevice(deviceId: String): Result<Unit>
+    suspend fun revokeDeviceForHost(hostProfileId: String, deviceId: String): Result<Unit>
     fun removeHost(hostProfileId: String)
+    suspend fun removeHostLocally(hostProfileId: String)
     fun retrySync()
 }
 
@@ -150,10 +180,19 @@ interface InboxActionSource {
     ): InboxActionResult
 }
 
-/** Flat WorkItem detail, shared artifact text/binary loading, and comment submission contract. */
+/** Flat WorkItem detail, pagination, shared artifact text/binary loading, and comment submission contract. */
 interface WorkItemDataSource {
     fun observeWorkItems(hostProfileId: String): Flow<List<WorkItemEntity>>
     fun observeArtifacts(hostProfileId: String, itemId: String): Flow<List<WorkItemArtifactEntity>>
+    suspend fun fetchWorkItemsPage(
+        host: HostProfile,
+        status: WorkItemStatus? = null,
+        ownerBotId: String? = null,
+        query: String? = null,
+        cursor: String? = null,
+        limit: Int = 50,
+    ): Result<WorkItemPageResult>
+
     suspend fun loadWorkItemDetail(host: HostProfile, itemId: String): Result<WorkItemDetailView>
     suspend fun readArtifactText(host: HostProfile, itemId: String, relPath: String): Result<String>
     suspend fun addComment(
@@ -177,6 +216,12 @@ interface WorkItemDataSource {
         itemId: String,
         filename: String,
     ): Result<ByteArray>
+
+    suspend fun downloadArtifactBytes(
+        host: HostProfile,
+        itemId: String,
+        artifact: WorkItemArtifactView,
+    ): Result<ByteArray>
 }
 
 @Module
@@ -189,10 +234,19 @@ abstract class DataSourceModule {
     abstract fun bindHostSettingsSource(impl: ActiveHostCoordinator): HostSettingsSource
 
     @Binds
+    abstract fun bindForegroundObserver(impl: AppForegroundMonitor): ForegroundObserver
+
+    @Binds
+    abstract fun bindApprovalNotifier(impl: AndroidApprovalNotifier): ApprovalNotifier
+
+    @Binds
     abstract fun bindPairingDataSource(impl: DefaultPairingDataSource): PairingDataSource
 
     @Binds
     abstract fun bindChatDataSource(impl: ChatRepository): ChatDataSource
+
+    @Binds
+    abstract fun bindInboxRemoteClient(impl: DefaultInboxRemoteClient): InboxRemoteClient
 
     @Binds
     abstract fun bindInboxActionSource(impl: InboxRepository): InboxActionSource

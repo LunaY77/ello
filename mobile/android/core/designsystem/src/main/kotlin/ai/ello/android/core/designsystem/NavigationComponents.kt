@@ -235,6 +235,7 @@ fun PaseoVoiceOverlayBar(
     isListening: Boolean = true,
     canDirectSend: Boolean = true,
     placeholderText: String = "正在聆听…",
+    onRetryListening: (() -> Unit)? = null,
 ) {
     val elloColors = ElloTheme.colors
     val reducedMotion = rememberReducedMotionEnabled()
@@ -384,16 +385,47 @@ fun PaseoVoiceOverlayBar(
                     )
                 }
 
-                // Center 3-bar waveform + tnum timer
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ThreeBarVoiceWaveform(reducedMotion = reducedMotion || !isListening)
+                // Center: live 3-bar waveform + timer while actively recording; honest one-tap mic retry when stopped
+                if (isListening) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThreeBarVoiceWaveform(reducedMotion = reducedMotion)
+                        Text(
+                            text = timerText,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                } else if (onRetryListening != null) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(elloColors.translucentFill)
+                            .clickable(onClick = onRetryListening)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "点击麦克风再说一次",
+                            tint = elloColors.link,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "再说一次",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                } else {
                     Text(
                         text = timerText,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 

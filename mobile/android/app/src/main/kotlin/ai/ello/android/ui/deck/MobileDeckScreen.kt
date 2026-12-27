@@ -84,6 +84,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,15 +112,22 @@ fun MobileDeckScreen(
     onBack: () -> Unit,
     onOpenSourceChat: (botId: String, botName: String, sessionId: String?) -> Unit,
     modifier: Modifier = Modifier,
+    focusItemId: String? = null,
     viewModel: MobileDeckViewModel = hiltViewModel(),
 ) {
+    LaunchedEffect(focusItemId) {
+        if (!focusItemId.isNullOrBlank()) {
+            viewModel.focusItem(focusItemId)
+        }
+    }
+
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val elloColors = ElloTheme.colors
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotionEnabled()
     val coroutineScope = rememberCoroutineScope()
 
-    var fullScreenDiffCardId by remember { mutableStateOf<String?>(null) }
+    var fullScreenDiffCardId by rememberSaveable { mutableStateOf<String?>(null) }
     var imagePickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -263,6 +271,7 @@ fun MobileDeckScreen(
                     DeckCardBody(
                         card = card,
                         choiceDraft = state.choiceDrafts[card.item.id] ?: ChoiceCardDraft(),
+                        botOfferRejectReason = state.botOfferRejectReasons[card.item.id].orEmpty(),
                         memoryDraft = state.memoryDrafts[card.item.id] ?: MemoryEditDraft(),
                         enabled = !state.isOffline && !isSubmitting && card.canSubmit && !card.needsRefresh,
                         onOpenSource = {
@@ -272,6 +281,9 @@ fun MobileDeckScreen(
                             viewModel.toggleChoiceOption(card.item.id, optionId, multiSelect)
                         },
                         onChoiceNoteChange = { text -> viewModel.updateChoiceNote(card.item.id, text) },
+                        onBotOfferRejectReasonChange = { reason ->
+                            viewModel.updateBotOfferRejectReason(card.item.id, reason)
+                        },
                         onPickChoiceScreenshot = { workItemId ->
                             imagePickerTarget = card.item.id to workItemId
                             imagePicker.launch(
@@ -375,11 +387,13 @@ fun MobileDeckScreen(
 private fun DeckCardBody(
     card: DeckCardModel,
     choiceDraft: ChoiceCardDraft,
+    botOfferRejectReason: String,
     memoryDraft: MemoryEditDraft,
     enabled: Boolean,
     onOpenSource: () -> Unit,
     onToggleChoiceOption: (optionId: String, multiSelect: Boolean) -> Unit,
     onChoiceNoteChange: (String) -> Unit,
+    onBotOfferRejectReasonChange: (String) -> Unit,
     onPickChoiceScreenshot: (workItemId: String?) -> Unit,
     onRemoveChoiceAttachment: (filename: String) -> Unit,
     onOpenFullDiff: () -> Unit,
@@ -404,7 +418,12 @@ private fun DeckCardBody(
             onRemoveAttachment = onRemoveChoiceAttachment,
         )
 
-        InboxKind.BOT_OFFER -> BotOfferDeckBody(card = card)
+        InboxKind.BOT_OFFER -> BotOfferDeckBody(
+            card = card,
+            rejectReason = botOfferRejectReason,
+            enabled = enabled,
+            onRejectReasonChange = onBotOfferRejectReasonChange,
+        )
 
         InboxKind.SOUL_EDIT -> SoulEditDeckBody(
             card = card,
@@ -784,9 +803,14 @@ private fun ChoiceAttachmentChip(
     }
 }
 
-/** `10-deck-bot-offer`: Candidate Bot card with mandatory explicit connector authorization list. */
+/** `10-deck-bot-offer`: Candidate Bot card with mandatory explicit connector authorization list and optional reject reason. */
 @Composable
-private fun BotOfferDeckBody(card: DeckCardModel) {
+private fun BotOfferDeckBody(
+    card: DeckCardModel,
+    rejectReason: String,
+    enabled: Boolean,
+    onRejectReasonChange: (String) -> Unit,
+) {
     val elloColors = ElloTheme.colors
     val offer = card.reviewDetails.botOfferDetails ?: InboxPayloadExtractor.extractBotOfferDetails(card.item)
 
@@ -905,6 +929,35 @@ private fun BotOfferDeckBody(card: DeckCardModel) {
                 }
             }
         }
+    }
+
+    Spacer(Modifier.height(14.dp))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(ElloRadii.ListGroup))
+            .background(elloColors.insetSurface)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        if (rejectReason.isEmpty()) {
+            Text(
+                text = "拒绝原因（可选）",
+                style = MaterialTheme.typography.bodyMedium,
+                color = elloColors.textMuted,
+            )
+        }
+        BasicTextField(
+            value = rejectReason,
+            onValueChange = onRejectReasonChange,
+            enabled = enabled,
+            minLines = 1,
+            maxLines = 4,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+            cursorBrush = SolidColor(elloColors.dotRunning),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

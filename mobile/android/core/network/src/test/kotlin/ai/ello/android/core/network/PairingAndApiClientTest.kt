@@ -11,6 +11,7 @@ import ai.ello.android.core.model.PairingExchangeCrypto
 import ai.ello.android.core.model.PairingExchangeRequest
 import ai.ello.android.core.model.PairingExchangeResponse
 import ai.ello.android.core.model.PairingUriException
+import ai.ello.android.core.model.WorkItemArtifactView
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
@@ -557,5 +558,73 @@ class PairingAndApiClientTest {
             "Expected CleartextPublicEndpointNotAllowed cause, got ${directErr?.cause}",
             directErr?.cause is PairingUriException.CleartextPublicEndpointNotAllowed,
         )
+    }
+
+    @Test
+    fun sseClientSets45SecondReadTimeoutAndArtifactDownloadPreservesSubdirectoryPath() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.newFolder(), "sse_art_${UUID.randomUUID()}.preferences_pb") },
+        )
+        val hostStore = EncryptedHostStore(dataStore, InMemoryTinkAeadProvider())
+        val sseClient = SseStreamClient(httpClient, hostStore)
+        assertEquals(45_000L, sseClient.readTimeoutMillis)
+
+        val apiClient = ElloApiClient(httpClient, hostStore)
+        val endpoint = server.url("").toString().trimEnd('/')
+        val host = HostProfile("host_sub", "srv_sub", "Host", endpoint, "AAAAAAAAAAA", "dev_1", "11111111", addedAtEpochMs = 1L)
+        hostStore.savePairedHost(host, HostCredentials("host_sub", "dev_1", "ello_dev_sub", "pub", "AAAAAAAAAAA"))
+
+        // 1) Subdirectory artifact screenshots/01.png hits /v1/items/:id/artifacts/screenshots/01.png
+        val expectedPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(okio.Buffer().write(expectedPng)),
+        )
+        val subdirArtifact = WorkItemArtifactView(
+            itemId = "item_7",
+            relPath = "screenshots/01.png",
+            filename = "01.png",
+            contentType = "image/png",
+            sizeBytes = 4L,
+            source = "artifacts",
+            uri = "/v1/items/item_7/artifacts/screenshots/01.png",
+        )
+        val downloaded = apiClient.downloadWorkItemArtifactBytes(host, "item_7", subdirArtifact)
+        assertTrue(expectedPng.contentEquals(downloaded))
+        assertEquals("/v1/items/item_7/artifacts/screenshots/01.png", server.takeRequest().path)
+
+        // 2) Root attachment proof.png hits /v1/items/:id/attachments/proof.png
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(okio.Buffer().write(expectedPng)),
+        )
+        val rootArtifact = WorkItemArtifactView(
+            itemId = "item_7",
+            relPath = "proof.png",
+            filename = "proof.png",
+            contentType = "image/png",
+            sizeBytes = 4L,
+            source = "attachments",
+            uri = "/v1/items/item_7/attachments/proof.png",
+        )
+        apiClient.downloadWorkItemArtifactBytes(host, "item_7", rootArtifact)
+        assertEquals("/v1/items/item_7/attachments/proof.png", server.takeRequest().path)
+
+        // 3) listSessions with botId = null omits bot_id query parameter for whole-host activity hydration
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[{"id":"ses_1","bot_id":"bot_dev","bot_name":"developer-mac","session_kind":"home","harness_id":"native","title":"主会话","last_message_preview":"已完成修复","latest_seq":12,"updated_at":"2026-12-27T10:00:00Z"}],"has_more":false}""",
+            ),
+        )
+        val sessionsResp = apiClient.listSessions(host, botId = null, includeHome = true, limit = 200)
+        assertEquals(1, sessionsResp.items.size)
+        assertEquals("已完成修复", sessionsResp.items.first().lastMessagePreview)
+        val reqUrl = server.takeRequest().requestUrl!!
+        assertNull(reqUrl.queryParameter("bot_id"))
+        assertEquals("true", reqUrl.queryParameter("include_home"))
+        assertEquals("200", reqUrl.queryParameter("limit"))
     }
 }

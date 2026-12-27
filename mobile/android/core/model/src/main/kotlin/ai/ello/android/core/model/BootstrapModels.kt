@@ -1,13 +1,7 @@
 package ai.ello.android.core.model
 
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /** Supported agent execution engines (`HarnessId` in OpenAPI), with unknown tolerance. */
 @Serializable(with = HarnessIdSerializer::class)
@@ -27,17 +21,12 @@ enum class HarnessId(val wireValue: String) {
     }
 }
 
-object HarnessIdSerializer : KSerializer<HarnessId> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("ai.ello.android.core.model.HarnessId", PrimitiveKind.STRING)
-
-    override fun serialize(encoder: Encoder, value: HarnessId) {
-        encoder.encodeString(value.wireValue)
-    }
-
-    override fun deserialize(decoder: Decoder): HarnessId =
-        HarnessId.fromWire(decoder.decodeString())
-}
+object HarnessIdSerializer : FallbackEnumSerializer<HarnessId>(
+    serialName = "ai.ello.android.core.model.HarnessId",
+    wireValueOf = { it.wireValue },
+    entries = HarnessId.entries,
+    fallback = HarnessId.UNKNOWN,
+)
 
 /** Bot folder grouping metadata (`BotFolderView` in OpenAPI). */
 @Serializable

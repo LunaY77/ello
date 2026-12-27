@@ -58,6 +58,37 @@ sealed class InboxActionResult {
     ) : InboxActionResult()
 }
 
+/** Narrow network boundary for Inbox fetch/resolve calls so `InboxRepository` is directly unit-testable. */
+interface InboxRemoteClient {
+    suspend fun getInboxItem(host: HostProfile, itemId: String): InboxItemView
+    suspend fun resolveInbox(
+        host: HostProfile,
+        itemId: String,
+        request: InboxResolveRequest,
+        idempotencyKey: String,
+    ): InboxResolveResponse
+}
+
+@Singleton
+class DefaultInboxRemoteClient @Inject constructor(
+    private val apiClient: ElloApiClient,
+) : InboxRemoteClient {
+    override suspend fun getInboxItem(host: HostProfile, itemId: String): InboxItemView =
+        apiClient.getInboxItem(host, itemId)
+
+    override suspend fun resolveInbox(
+        host: HostProfile,
+        itemId: String,
+        request: InboxResolveRequest,
+        idempotencyKey: String,
+    ): InboxResolveResponse = apiClient.resolveInbox(
+        host = host,
+        itemId = itemId,
+        request = request,
+        idempotencyKey = idempotencyKey,
+    )
+}
+
 /**
  * Resolves all 9 Inbox approval kinds with `Idempotency-Key` and optimistic CAS guards
  * (`expected_revision`, `expected_args_hash`), executing RFC 9457 three-way `409` routing
@@ -65,9 +96,9 @@ sealed class InboxActionResult {
  */
 @Singleton
 class InboxRepository @Inject constructor(
-    private val apiClient: ElloApiClient,
+    private val remoteClient: InboxRemoteClient,
     private val inboxDao: InboxDao,
-    private val hostCoordinator: ActiveHostCoordinator,
+    private val hostState: HostStateSource,
 ) : InboxActionSource {
     /** Per-host ordered list of skipped card IDs moved to the tail of the Mobile Deck. */
     private val _skippedToTailIds = MutableStateFlow<List<String>>(emptyList())
@@ -118,7 +149,7 @@ class InboxRepository @Inject constructor(
         host: HostProfile,
         itemId: String,
     ): Result<InboxItemView?> = runCatching {
-        val latest = apiClient.getInboxItem(host, itemId)
+        val latest = remoteClient.getInboxItem(host, itemId)
         if (latest.state.isActionablePending) {
             inboxDao.upsertItems(listOf(latest.toEntity(host.id)))
             _needsRefreshCardIds.update { it - itemId }
@@ -126,12 +157,13 @@ class InboxRepository @Inject constructor(
         } else {
             inboxDao.deleteItem(host.id, itemId)
             _needsRefreshCardIds.update { it - itemId }
+            hostState.onApprovalResolved(host.id, itemId)
             null
         }
     }.onFailure { err ->
         if (err is CancellationException) throw err
         if (err is ApiHttpException && err.isUnauthorized) {
-            hostCoordinator.handleUnauthorized401(host.id)
+            hostState.handleUnauthorized401(host.id)
         }
     }
 
@@ -158,7 +190,7 @@ class InboxRepository @Inject constructor(
         allowIdempotencyRetry: Boolean,
     ): InboxActionResult {
         return try {
-            val response = apiClient.resolveInbox(
+            val response = remoteClient.resolveInbox(
                 host = host,
                 itemId = itemId,
                 request = request,
@@ -168,13 +200,14 @@ class InboxRepository @Inject constructor(
             _skippedToTailIds.update { it - itemId }
             _deferredChatCardIds.update { it - itemId }
             _needsRefreshCardIds.update { it - itemId }
+            hostState.onApprovalResolved(host.id, itemId)
             InboxActionResult.Resolved(response)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiHttpException) {
             when (val classified = e.classified) {
                 is ClassifiedApiError.UnauthorizedHostRevoked -> {
-                    hostCoordinator.handleUnauthorized401(host.id)
+                    hostState.handleUnauthorized401(host.id)
                     InboxActionResult.Unauthorized
                 }
 
@@ -183,6 +216,7 @@ class InboxRepository @Inject constructor(
                     _skippedToTailIds.update { it - itemId }
                     _deferredChatCardIds.update { it - itemId }
                     _needsRefreshCardIds.update { it - itemId }
+                    hostState.onApprovalResolved(host.id, itemId)
                     InboxActionResult.AlreadyResolvedElsewhere
                 }
 
@@ -201,20 +235,11 @@ class InboxRepository @Inject constructor(
                 }
 
                 is ClassifiedApiError.InboxParameterChanged -> {
-                    // Never delete the card! Mark needsRefresh and pull the latest server snapshot.
+                    // Never delete OR prematurely overwrite Room before the user explicitly taps
+                    // "刷新最新内容" — keep the previous card locked in place with needsRefresh = true.
                     _needsRefreshCardIds.update { it + itemId }
-                    val refreshed = runCatching { apiClient.getInboxItem(host, itemId) }.getOrNull()
-                    if (refreshed != null) {
-                        if (refreshed.state.isActionablePending) {
-                            inboxDao.upsertItems(listOf(refreshed.toEntity(host.id)))
-                        } else {
-                            inboxDao.deleteItem(host.id, itemId)
-                            _needsRefreshCardIds.update { it - itemId }
-                            return InboxActionResult.AlreadyResolvedElsewhere
-                        }
-                    }
                     InboxActionResult.ParameterChangedNeedsRefresh(
-                        refreshedItem = refreshed,
+                        refreshedItem = null,
                         userMessage = classified.userMessage,
                     )
                 }

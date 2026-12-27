@@ -16,9 +16,11 @@ import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.InboxResolveRequest
 import ai.ello.android.core.model.ParsedImageAttachment
 import ai.ello.android.core.model.ParsedToolCallStep
+import ai.ello.android.core.model.RunStatus
 import ai.ello.android.core.model.SessionCursorTracker
 import ai.ello.android.core.model.SessionEventType
 import ai.ello.android.core.model.SessionRecordParser
+import ai.ello.android.core.model.SessionSseEventParser
 import ai.ello.android.core.model.SessionStreamEvent
 import ai.ello.android.core.network.ApiHttpException
 import ai.ello.android.data.ChatDataSource
@@ -29,6 +31,7 @@ import ai.ello.android.data.OutgoingChatImage
 import ai.ello.android.data.SessionStreamUpdate
 import ai.ello.android.ui.common.ElloUiFormatters
 import ai.ello.android.ui.common.ElloUiFormatters.toViewOrNull
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -44,8 +47,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 import javax.inject.Inject
 
@@ -68,8 +69,10 @@ data class ToolTraceItem(
     val callId: String,
     val toolName: String,
     val summary: String,
+    val argumentsJson: String = "",
     val output: String = "",
     val finished: Boolean = false,
+    val isError: Boolean = false,
 )
 
 /** Single-line borderless approval resolution receipt rendered inside the chat stream. */
@@ -141,9 +144,14 @@ class ChatSessionViewModel @Inject constructor(
     private val hostState: HostStateSource,
     private val chatData: ChatDataSource,
     private val inboxActions: InboxActionSource,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ChatSessionUiState())
+    private val _uiState = MutableStateFlow(
+        ChatSessionUiState(
+            composerText = savedStateHandle.get<String>(KEY_COMPOSER_TEXT).orEmpty(),
+        ),
+    )
     val uiState: StateFlow<ChatSessionUiState> = _uiState.asStateFlow()
 
     val availableBots: StateFlow<List<BotEntity>> = hostState.bots.stateIn(
@@ -211,17 +219,34 @@ class ChatSessionViewModel @Inject constructor(
         pendingClearStreamingAtSeq = null
 
         val pureName = botName.removePrefix("@")
+        val savedBotId = savedStateHandle.get<String>(KEY_BOT_ID)
+        val restoredSessionId = if (cleanSessionArg == null && savedBotId == botId) {
+            savedStateHandle.get<String>(KEY_ACTIVE_SESSION_ID)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val restoredDraft = if (savedBotId == null || savedBotId == botId) {
+            _uiState.value.composerText
+        } else {
+            ""
+        }
+        val draftAlreadyApplied = savedStateHandle.get<Boolean>(KEY_INITIAL_DRAFT_APPLIED) == true
+        val effectiveDraft = if (!initialDraft.isNullOrBlank() && !draftAlreadyApplied) {
+            savedStateHandle[KEY_INITIAL_DRAFT_APPLIED] = true
+            if (restoredDraft.isBlank()) initialDraft.trim() else "${restoredDraft.trimEnd()} ${initialDraft.trim()}"
+        } else {
+            restoredDraft
+        }
+        savedStateHandle[KEY_BOT_ID] = botId
+        savedStateHandle[KEY_COMPOSER_TEXT] = effectiveDraft
+
         _uiState.update { state ->
             state.copy(
                 botId = botId,
                 botName = pureName,
                 isLoading = true,
                 anchorSeq = aroundSeq?.takeIf { it > 0L },
-                composerText = if (!initialDraft.isNullOrBlank()) {
-                    if (state.composerText.isBlank()) initialDraft.trim() else "${state.composerText.trimEnd()} ${initialDraft.trim()}"
-                } else {
-                    state.composerText
-                },
+                composerText = effectiveDraft,
                 errorBanner = null,
             )
         }
@@ -235,15 +260,18 @@ class ChatSessionViewModel @Inject constructor(
             runCatching {
                 val targetSessionId: String
                 val initialRunning: Boolean
-                if (cleanSessionArg != null) {
-                    targetSessionId = cleanSessionArg
-                    initialRunning = false
-                    runCatching { chatData.refreshBotSessions(host, botId) }
+                val requestedSessionId = cleanSessionArg ?: restoredSessionId
+                if (requestedSessionId != null) {
+                    targetSessionId = requestedSessionId
+                    val refreshed = runCatching { chatData.refreshBotSessions(host, botId) }
                         .onFailure { if (it is CancellationException) throw it }
+                        .getOrDefault(emptyList())
+                    val matched = refreshed.firstOrNull { it.id == targetSessionId }
+                    initialRunning = RunStatus.isActiveWireStatus(matched?.activeRunStatus)
                 } else {
                     val resolved = chatData.resolveOrCreateBotSession(host, botId)
                     targetSessionId = resolved.id
-                    initialRunning = resolved.activeRunStatus == "running" || resolved.activeRunStatus == "queued"
+                    initialRunning = RunStatus.isActiveWireStatus(resolved.activeRunStatus)
                 }
 
                 activateSession(
@@ -352,6 +380,7 @@ class ChatSessionViewModel @Inject constructor(
     }
 
     fun updateComposerText(text: String) {
+        savedStateHandle[KEY_COMPOSER_TEXT] = text
         _uiState.update { it.copy(composerText = text) }
     }
 
@@ -384,6 +413,7 @@ class ChatSessionViewModel @Inject constructor(
             } else {
                 "$current@$pureName "
             }
+            savedStateHandle[KEY_COMPOSER_TEXT] = updated
             state.copy(composerText = updated)
         }
     }
@@ -393,7 +423,9 @@ class ChatSessionViewModel @Inject constructor(
         if (cleaned.isEmpty()) return
         _uiState.update { state ->
             val prefix = if (state.composerText.isBlank()) "" else "${state.composerText.trimEnd()} "
-            state.copy(composerText = prefix + cleaned)
+            val updated = prefix + cleaned
+            savedStateHandle[KEY_COMPOSER_TEXT] = updated
+            state.copy(composerText = updated)
         }
     }
 
@@ -420,6 +452,7 @@ class ChatSessionViewModel @Inject constructor(
             )
         }
 
+        savedStateHandle[KEY_COMPOSER_TEXT] = ""
         _uiState.update {
             it.copy(
                 composerText = "",
@@ -479,9 +512,50 @@ class ChatSessionViewModel @Inject constructor(
         val host = hostState.activeHost.value ?: return
         val item = _uiState.value.activeFloatingApproval ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(floatingApprovalSubmitting = true) }
+            _uiState.update { it.copy(floatingApprovalSubmitting = true, errorBanner = null) }
             inboxActions.refreshSingleItem(host, item.id)
-            _uiState.update { it.copy(floatingApprovalSubmitting = false) }
+                .onSuccess { refreshed ->
+                    if (refreshed == null) {
+                        val receiptId = "rcpt_${item.id}"
+                        _uiState.update { state ->
+                            val updatedReceipts = if (state.sessionReceipts.any { it.id == receiptId }) {
+                                state.sessionReceipts
+                            } else {
+                                state.sessionReceipts + ChatApprovalReceipt(
+                                    id = receiptId,
+                                    text = "已在其他设备处理",
+                                    isPositive = true,
+                                )
+                            }
+                            state.copy(
+                                floatingApprovalSubmitting = false,
+                                floatingApprovalNeedsRefresh = false,
+                                sessionReceipts = updatedReceipts,
+                            )
+                        }
+                        hostState.refreshAll()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                floatingApprovalSubmitting = false,
+                                floatingApprovalNeedsRefresh = false,
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (err is ApiHttpException && err.isUnauthorized) {
+                        hostState.handleUnauthorized401(host.id)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            floatingApprovalSubmitting = false,
+                            errorBanner = (err as? ApiHttpException)?.userMessage
+                                ?: "无法刷新最新内容，请检查网络连接后重试",
+                        )
+                    }
+                }
         }
     }
 
@@ -636,6 +710,8 @@ class ChatSessionViewModel @Inject constructor(
         initialRunning: Boolean,
         aroundSeq: Long?,
     ) {
+        savedStateHandle[KEY_BOT_ID] = botId
+        savedStateHandle[KEY_ACTIVE_SESSION_ID] = sessionId
         _uiState.update {
             it.copy(
                 sessionId = sessionId,
@@ -790,13 +866,12 @@ class ChatSessionViewModel @Inject constructor(
         cursorTracker.onSseEvent(event.seq)
         when (event.event) {
             SessionEventType.RUN_STATE -> {
-                val status = event.payload["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val active = status == "running" || status == "queued"
-                if (active) {
+                val parsed = SessionSseEventParser.parseRunState(event.payload)
+                if (parsed.isActive) {
                     pendingClearStreamingAtSeq = null
                 }
-                _uiState.update { it.copy(isRunning = active) }
-                if (!active) {
+                _uiState.update { it.copy(isRunning = parsed.isActive) }
+                if (parsed.isTerminal || !parsed.isActive) {
                     val prevRecordSeq = cursorTracker.lastRecordSeq
                     val syncResult = runCatching {
                         chatData.syncRecords(host, sessionId, afterSeq = prevRecordSeq)
@@ -813,59 +888,56 @@ class ChatSessionViewModel @Inject constructor(
                 }
             }
             SessionEventType.TEXT_DELTA -> {
-                val delta = event.payload["delta"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["text"]?.jsonPrimitive?.contentOrNull
-                    ?: ""
+                val delta = SessionSseEventParser.parseDeltaText(event.payload)
                 if (delta.isNotEmpty()) {
                     _uiState.update { it.copy(isRunning = true, streamingText = it.streamingText + delta) }
                 }
             }
             SessionEventType.THINKING_DELTA -> {
-                val delta = event.payload["delta"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["text"]?.jsonPrimitive?.contentOrNull
-                    ?: ""
+                val delta = SessionSseEventParser.parseDeltaText(event.payload)
                 if (delta.isNotEmpty()) {
                     _uiState.update { it.copy(isRunning = true, streamingThinking = it.streamingThinking + delta) }
                 }
             }
             SessionEventType.TOOL_STARTED -> {
-                val toolName = event.payload["tool_name"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["name"]?.jsonPrimitive?.contentOrNull
-                    ?: "tool"
-                if (SessionRecordParser.isWorkItemToolCallName(toolName)) return
-                val callId = event.payload["call_id"]?.jsonPrimitive?.contentOrNull ?: event.seq.toString()
-                val summary = event.payload["summary"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["command"]?.jsonPrimitive?.contentOrNull
-                    ?: ""
+                val parsed = SessionSseEventParser.parseToolStarted(event)
+                if (SessionRecordParser.isWorkItemToolCallName(parsed.toolName)) return
                 _uiState.update { state ->
-                    val updated = state.streamingTools.filterNot { it.callId == callId } +
-                        ToolTraceItem(callId = callId, toolName = toolName, summary = summary)
+                    val updated = state.streamingTools.filterNot { it.callId == parsed.callId } +
+                        ToolTraceItem(
+                            callId = parsed.callId,
+                            toolName = parsed.toolName,
+                            summary = parsed.summary,
+                            argumentsJson = parsed.argumentsJson,
+                        )
                     state.copy(isRunning = true, streamingTools = updated)
                 }
             }
             SessionEventType.TOOL_DELTA -> {
-                val callId = event.payload["call_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val chunk = event.payload["delta"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["output"]?.jsonPrimitive?.contentOrNull
-                    ?: ""
-                if (chunk.isNotEmpty()) {
+                val parsed = SessionSseEventParser.parseToolDelta(event.payload) ?: return
+                if (parsed.chunk.isNotEmpty()) {
                     _uiState.update { state ->
                         val updated = state.streamingTools.map { trace ->
-                            if (trace.callId == callId) trace.copy(output = trace.output + chunk) else trace
+                            if (trace.callId == parsed.callId) {
+                                trace.copy(output = trace.output + parsed.chunk)
+                            } else {
+                                trace
+                            }
                         }
                         state.copy(streamingTools = updated)
                     }
                 }
             }
             SessionEventType.TOOL_FINISHED -> {
-                val callId = event.payload["call_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val output = event.payload["output"]?.jsonPrimitive?.contentOrNull
+                val parsed = SessionSseEventParser.parseToolFinished(event.payload) ?: return
                 _uiState.update { state ->
                     val updated = state.streamingTools.map { trace ->
-                        if (trace.callId == callId) {
+                        if (trace.callId == parsed.callId) {
                             trace.copy(
                                 finished = true,
-                                output = output ?: trace.output,
+                                isError = parsed.isError,
+                                summary = parsed.summary ?: trace.summary,
+                                output = parsed.outputText ?: trace.output,
                             )
                         } else {
                             trace
@@ -879,21 +951,20 @@ class ChatSessionViewModel @Inject constructor(
                     .onFailure { if (it is CancellationException) throw it }
             }
             SessionEventType.APPROVAL_RESOLVED -> {
-                val summary = event.payload["summary"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["outcome"]?.jsonPrimitive?.contentOrNull
-                val outcome = event.payload["outcome"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val itemId = event.payload["item_id"]?.jsonPrimitive?.contentOrNull ?: "sse_${event.seq}"
-                val receiptText = if (!summary.isNullOrBlank()) "已回答 · $summary" else "已处理审批"
+                val parsed = SessionSseEventParser.parseApprovalResolved(event)
+                parsed.inboxItemId?.let { resolvedInboxId ->
+                    hostState.onApprovalResolved(host.id, resolvedInboxId)
+                }
                 _uiState.update { state ->
-                    val alreadyHas = state.sessionReceipts.any { it.id == "rcpt_$itemId" }
+                    val alreadyHas = state.sessionReceipts.any { it.id == parsed.receiptId }
                     if (alreadyHas) {
                         state
                     } else {
                         state.copy(
                             sessionReceipts = state.sessionReceipts + ChatApprovalReceipt(
-                                id = "rcpt_$itemId",
-                                text = receiptText,
-                                isPositive = outcome != "denied" && outcome != "rejected",
+                                id = parsed.receiptId,
+                                text = parsed.receiptText,
+                                isPositive = parsed.approved,
                             ),
                         )
                     }
@@ -902,9 +973,7 @@ class ChatSessionViewModel @Inject constructor(
                     .onFailure { if (it is CancellationException) throw it }
             }
             SessionEventType.ERROR -> {
-                val message = event.payload["detail"]?.jsonPrimitive?.contentOrNull
-                    ?: event.payload["message"]?.jsonPrimitive?.contentOrNull
-                    ?: "执行遇到异常"
+                val message = SessionSseEventParser.parseErrorMessage(event.payload)
                 _uiState.update { it.copy(isRunning = false, errorBanner = message) }
             }
             else -> Unit
@@ -948,6 +1017,11 @@ class ChatSessionViewModel @Inject constructor(
     }
 
     companion object {
+        private const val KEY_BOT_ID = "chat_bot_id"
+        private const val KEY_ACTIVE_SESSION_ID = "chat_active_session_id"
+        private const val KEY_COMPOSER_TEXT = "chat_composer_text"
+        private const val KEY_INITIAL_DRAFT_APPLIED = "chat_initial_draft_applied"
+
         /**
          * Selects pending in-chat floating approval candidates for `(botId, sessionId)`,
          * strictly prioritizing high-risk command / browser / GUI approvals bound to this session.
@@ -988,7 +1062,7 @@ class ChatSessionViewModel @Inject constructor(
                         subtitle = s.lastMessagePreview.ifBlank { ElloUiFormatters.formatRelativeTime(s.updatedAt) },
                         kind = SessionSwitcherSectionKind.HOME,
                         isCurrent = s.id == currentSessionId,
-                        isRunning = s.activeRunStatus == "running" || s.activeRunStatus == "queued",
+                        isRunning = RunStatus.isActiveWireStatus(s.activeRunStatus),
                         needsYouCount = s.pendingInboxCount,
                     )
                 }
@@ -1010,7 +1084,7 @@ class ChatSessionViewModel @Inject constructor(
                             subtitle = subtitle,
                             kind = SessionSwitcherSectionKind.DELEGATED,
                             isCurrent = del.sessionId == currentSessionId,
-                            isRunning = del.status == "running",
+                            isRunning = RunStatus.isActiveWireStatus(del.status),
                             needsYouCount = if (del.status == "needs_you" || !del.pendingInboxItemId.isNullOrBlank()) 1 else 0,
                             trailingStatusText = if (del.status == "completed") "已完成" else null,
                         ),
@@ -1032,7 +1106,7 @@ class ChatSessionViewModel @Inject constructor(
                                 subtitle = subtitle,
                                 kind = SessionSwitcherSectionKind.DELEGATED,
                                 isCurrent = s.id == currentSessionId,
-                                isRunning = s.activeRunStatus == "running" || s.activeRunStatus == "queued",
+                                isRunning = RunStatus.isActiveWireStatus(s.activeRunStatus),
                                 needsYouCount = s.pendingInboxCount,
                             ),
                         )
@@ -1048,7 +1122,7 @@ class ChatSessionViewModel @Inject constructor(
                         subtitle = ElloUiFormatters.formatRelativeTime(s.updatedAt),
                         kind = SessionSwitcherSectionKind.RECENT,
                         isCurrent = s.id == currentSessionId,
-                        isRunning = s.activeRunStatus == "running" || s.activeRunStatus == "queued",
+                        isRunning = RunStatus.isActiveWireStatus(s.activeRunStatus),
                         needsYouCount = s.pendingInboxCount,
                     )
                 }

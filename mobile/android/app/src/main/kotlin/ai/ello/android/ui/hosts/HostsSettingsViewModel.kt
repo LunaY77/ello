@@ -37,6 +37,7 @@ data class PairedHostRowUi(
     val subtitle: String,
     val isActive: Boolean,
     val dotKind: StatusDotKind,
+    val canTryRemoteUnbind: Boolean = false,
 )
 
 /** Display projection of a dynamic provider usage bar in Group 2 (`24 小时引擎用量`). */
@@ -68,15 +69,20 @@ data class HostsSettingsUiState(
     val deviceRows: List<PairedDeviceRowUi> = emptyList(),
     val pendingRevokeDevice: PairedDeviceRowUi? = null,
     val isRevokingDevice: Boolean = false,
+    val pendingRemoveHost: PairedHostRowUi? = null,
+    val isRemovingHost: Boolean = false,
+    val removeHostRemoteFailed: Boolean = false,
     val errorMessage: String? = null,
 )
 
 /**
  * ViewModel for `12-hosts-usage-settings`:
- * - Multi-host switching across all paired autonomous Ello hosts;
+ * - Multi-host switching and safe unbind/local removal (including offline / 401 dead hosts);
  * - Dynamic 24h multi-engine usage rendering from `GET /v1/usage` and AGY quota buckets
- *   (never fabricates rows when empty);
- * - Real-time `ThemeMode` persistence (`跟随` / `浅色` / `深色`) and background alert switch;
+ *   (filtering `concurrent_runs`, deduplicating AGY quota buckets by normalized ID, and
+ *   always surfacing active `by_harness` 24h usage without fabricating rows when empty);
+ * - Real-time `ThemeMode` persistence (`跟随` / `浅色` / `深色`) and permission-backed
+ *   approval notification toggle;
  * - Two-step device revocation (`DELETE /v1/devices/{id}`) with local cleanup when revoking self.
  */
 @HiltViewModel
@@ -87,10 +93,19 @@ class HostsSettingsViewModel @Inject constructor(
     private data class LocalDialogState(
         val pendingRevokeDeviceId: String? = null,
         val isRevokingDevice: Boolean = false,
+        val pendingRemoveHostId: String? = null,
+        val isRemovingHost: Boolean = false,
+        val removeHostRemoteFailed: Boolean = false,
         val errorMessage: String? = null,
     )
 
     private val localState = MutableStateFlow(LocalDialogState())
+
+    init {
+        if (hostSettings.backgroundApprovalAlerts.value && !hostSettings.canPostApprovalNotifications()) {
+            hostSettings.setBackgroundApprovalAlerts(false)
+        }
+    }
 
     val uiState: StateFlow<HostsSettingsUiState> = combine(
         hostSettings.hosts,
@@ -149,6 +164,9 @@ class HostsSettingsViewModel @Inject constructor(
         val pendingRevoke = local.pendingRevokeDeviceId?.let { targetId ->
             deviceRows.firstOrNull { it.id == targetId && !it.isRevoked }
         }
+        val pendingRemoveHost = local.pendingRemoveHostId?.let { targetHostId ->
+            hostRows.firstOrNull { it.id == targetHostId }
+        }
 
         HostsSettingsUiState(
             hostRows = hostRows,
@@ -160,6 +178,9 @@ class HostsSettingsViewModel @Inject constructor(
             deviceRows = deviceRows,
             pendingRevokeDevice = pendingRevoke,
             isRevokingDevice = local.isRevokingDevice,
+            pendingRemoveHost = pendingRemoveHost,
+            isRemovingHost = local.isRemovingHost,
+            removeHostRemoteFailed = local.removeHostRemoteFailed,
             errorMessage = local.errorMessage,
         )
     }.stateIn(
@@ -179,7 +200,92 @@ class HostsSettingsViewModel @Inject constructor(
     }
 
     fun setBackgroundApprovalAlerts(enabled: Boolean) {
+        if (enabled && !hostSettings.canPostApprovalNotifications()) {
+            onNotificationPermissionDenied()
+            return
+        }
+        localState.update { it.copy(errorMessage = null) }
         hostSettings.setBackgroundApprovalAlerts(enabled)
+    }
+
+    /** Called when Android 13+ notification permission or OS channel notification setting is denied. */
+    fun onNotificationPermissionDenied() {
+        hostSettings.setBackgroundApprovalAlerts(false)
+        localState.update {
+            it.copy(errorMessage = "未获得系统通知权限，请在系统设置中允许 Ello 发送通知")
+        }
+    }
+
+    /** Re-syncs the persisted switch when returning from system notification settings. */
+    fun syncSystemNotificationAvailability(canPostNotifications: Boolean) {
+        if (!canPostNotifications && hostSettings.backgroundApprovalAlerts.value) {
+            hostSettings.setBackgroundApprovalAlerts(false)
+        }
+    }
+
+    fun requestRemoveHost(hostProfileId: String) {
+        localState.update {
+            it.copy(
+                pendingRemoveHostId = hostProfileId,
+                isRemovingHost = false,
+                removeHostRemoteFailed = false,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun dismissRemoveHostDialog() {
+        if (localState.value.isRemovingHost) return
+        localState.update {
+            it.copy(
+                pendingRemoveHostId = null,
+                removeHostRemoteFailed = false,
+            )
+        }
+    }
+
+    /**
+     * Unbinds or locally removes a paired host without affecting any other paired hosts.
+     *
+     * When [localOnly] is false and the host is currently active & connected, attempts remote
+     * `DELETE /v1/devices/{self}` first; if the remote call fails (offline, uninstalled, or 401),
+     * keeps the dialog open with an explicit one-tap local-only removal option.
+     */
+    fun confirmRemoveHost(localOnly: Boolean = false) {
+        val targetHostId = localState.value.pendingRemoveHostId ?: return
+        if (localState.value.isRemovingHost) return
+        val targetHost = hostSettings.hosts.value.firstOrNull { it.id == targetHostId } ?: run {
+            localState.update { it.copy(pendingRemoveHostId = null, removeHostRemoteFailed = false) }
+            return
+        }
+        val shouldTryRemote = !localOnly &&
+            targetHost.id == hostSettings.activeHost.value?.id &&
+            hostSettings.calmConnectionState.value is CalmConnectionState.Connected &&
+            targetHost.deviceId.isNotBlank()
+
+        localState.update { it.copy(isRemovingHost = true, errorMessage = null) }
+        viewModelScope.launch {
+            if (shouldTryRemote) {
+                val remoteResult = hostSettings.revokeDeviceForHost(targetHost.id, targetHost.deviceId)
+                if (remoteResult.isFailure) {
+                    localState.update {
+                        it.copy(
+                            isRemovingHost = false,
+                            removeHostRemoteFailed = true,
+                        )
+                    }
+                    return@launch
+                }
+            }
+            hostSettings.removeHostLocally(targetHost.id)
+            localState.update {
+                it.copy(
+                    pendingRemoveHostId = null,
+                    isRemovingHost = false,
+                    removeHostRemoteFailed = false,
+                )
+            }
+        }
     }
 
     fun refreshUsage() {
@@ -284,12 +390,18 @@ class HostsSettingsViewModel @Inject constructor(
                 subtitle = subtitle,
                 isActive = isActive,
                 dotKind = dotKind,
+                canTryRemoteUnbind = isActive && calmState is CalmConnectionState.Connected && host.deviceId.isNotBlank(),
             )
         }
 
         /**
          * Dynamically builds provider usage rows from `GET /v1/usage` (`limits` / `by_harness`)
-         * and `GET /v1/harnesses/agy/quota` (`buckets`). Never invents placeholder bars when empty.
+         * and `GET /v1/harnesses/agy/quota` (`buckets`):
+         * - Excludes `unit == "concurrent_runs"` concurrency slots;
+         * - Deduplicates `quota_percent` limits and AGY quota buckets by normalized bucket ID
+         *   (stripping `"agy:"` prefix) while preserving richer reset time and group labels;
+         * - Always surfaces active `by_harness` 24h usage alongside quota buckets;
+         * - Never fabricates rows when no real data exists.
          */
         fun buildEngineUsageRows(
             usageReport: UsageReportResponse?,
@@ -298,17 +410,30 @@ class HostsSettingsViewModel @Inject constructor(
             zoneId: ZoneId = ZoneId.systemDefault(),
         ): List<EngineUsageRowUi> {
             val rows = mutableListOf<EngineUsageRowUi>()
-            val seenKeys = mutableSetOf<String>()
+            val seenQuotaBucketIds = mutableSetOf<String>()
+            val agyByNormId = agyQuota?.buckets.orEmpty().associateBy { normalizeQuotaBucketId(it.id) }
 
             usageReport?.limits.orEmpty().forEach { limit ->
-                val pct = limit.usedPercent.roundToInt().coerceIn(0, 100)
-                val name = formatProviderName(limit.label.ifBlank { limit.harness.orEmpty() })
-                val key = name.lowercase(Locale.ROOT)
-                if (name.isNotBlank() && seenKeys.add(key)) {
+                val normalizedUnit = limit.unit.trim().lowercase(Locale.ROOT)
+                if (normalizedUnit == "concurrent_runs") return@forEach
+                if (normalizedUnit.isNotEmpty() && normalizedUnit != "quota_percent") return@forEach
+
+                val normId = normalizeQuotaBucketId(limit.id)
+                if (normId.isEmpty() || !seenQuotaBucketIds.add(normId)) return@forEach
+
+                val matchedAgy = agyByNormId[normId]
+                val pct = (matchedAgy?.usedPercent ?: limit.usedPercent.roundToInt()).coerceIn(0, 100)
+                val name = if (matchedAgy != null) {
+                    formatQuotaBucketName(matchedAgy.group, matchedAgy.label)
+                } else {
+                    formatProviderName(limit.label.ifBlank { limit.harness.orEmpty() })
+                }
+                val resetsAt = matchedAgy?.resetsAt?.takeIf { it.isNotBlank() } ?: limit.resetsAt
+                if (name.isNotBlank()) {
                     rows += EngineUsageRowUi(
-                        id = "limit_${limit.id}",
+                        id = "quota_$normId",
                         providerName = name,
-                        resetHint = formatResetHint(limit.resetsAt, now, zoneId),
+                        resetHint = formatResetHint(resetsAt, now, zoneId),
                         usedPercent = pct,
                         fraction = pct / 100f,
                     )
@@ -316,12 +441,13 @@ class HostsSettingsViewModel @Inject constructor(
             }
 
             agyQuota?.buckets.orEmpty().forEach { bucket ->
+                val normId = normalizeQuotaBucketId(bucket.id)
+                if (normId.isEmpty() || !seenQuotaBucketIds.add(normId)) return@forEach
                 val pct = bucket.usedPercent.coerceIn(0, 100)
-                val name = formatProviderName(bucket.label.ifBlank { bucket.group })
-                val key = name.lowercase(Locale.ROOT)
-                if (name.isNotBlank() && seenKeys.add(key)) {
+                val name = formatQuotaBucketName(bucket.group, bucket.label)
+                if (name.isNotBlank()) {
                     rows += EngineUsageRowUi(
-                        id = "agy_${bucket.id}",
+                        id = "quota_$normId",
                         providerName = name,
                         resetHint = formatResetHint(bucket.resetsAt, now, zoneId),
                         usedPercent = pct,
@@ -330,23 +456,70 @@ class HostsSettingsViewModel @Inject constructor(
                 }
             }
 
-            if (rows.isEmpty()) {
-                usageReport?.byHarness.orEmpty().forEach { item ->
-                    val pct = (item.tokenShare * 100.0).roundToInt().coerceIn(0, 100)
-                    val name = formatProviderName(item.harness)
-                    if (name.isNotBlank()) {
-                        rows += EngineUsageRowUi(
-                            id = "harness_${item.harness}",
-                            providerName = name,
-                            resetHint = formatCompactTokens(item.totalTokens),
-                            usedPercent = pct,
-                            fraction = pct / 100f,
-                        )
-                    }
+            val activeHarnesses = usageReport?.byHarness.orEmpty().filter { item ->
+                item.totalTokens > 0L || item.runCount > 0L || item.costUsdEst > 0.0
+            }
+            val totalActiveTokens = activeHarnesses.sumOf { it.totalTokens.coerceAtLeast(0L) }
+            activeHarnesses.forEach { item ->
+                val name = formatProviderName(item.harness)
+                if (name.isBlank()) return@forEach
+                val computedShare = when {
+                    item.tokenShare > 0.0 -> item.tokenShare
+                    totalActiveTokens > 0L -> item.totalTokens.toDouble() / totalActiveTokens.toDouble()
+                    else -> 0.0
                 }
+                val pct = (computedShare * 100.0).roundToInt().coerceIn(0, 100)
+                val hint = formatHarnessUsageHint(
+                    totalTokens = item.totalTokens,
+                    runCount = item.runCount,
+                    costUsdEst = item.costUsdEst,
+                )
+                rows += EngineUsageRowUi(
+                    id = "harness_${item.harness.trim().lowercase(Locale.ROOT)}",
+                    providerName = name,
+                    resetHint = hint,
+                    usedPercent = pct,
+                    fraction = pct / 100f,
+                )
             }
 
             return rows
+        }
+
+        private fun normalizeQuotaBucketId(rawId: String): String =
+            rawId.trim()
+                .lowercase(Locale.ROOT)
+                .removePrefix("agy:")
+                .trim()
+
+        private fun formatQuotaBucketName(group: String, label: String): String {
+            val cleanGroup = group.trim()
+            val cleanLabel = label.trim()
+            return when {
+                cleanLabel.isEmpty() -> formatProviderName(cleanGroup)
+                cleanGroup.isEmpty() -> formatProviderName(cleanLabel)
+                cleanLabel.contains(cleanGroup, ignoreCase = true) || cleanLabel.contains('·') ->
+                    formatProviderName(cleanLabel)
+                else -> "${formatProviderName(cleanGroup)} · $cleanLabel"
+            }
+        }
+
+        private fun formatHarnessUsageHint(
+            totalTokens: Long,
+            runCount: Long,
+            costUsdEst: Double,
+        ): String {
+            val parts = buildList {
+                if (totalTokens > 0L) {
+                    add(formatCompactTokens(totalTokens))
+                } else if (runCount > 0L) {
+                    add("$runCount 次运行")
+                }
+                if (costUsdEst >= 0.01) {
+                    add(String.format(Locale.US, "$%.2f", costUsdEst))
+                }
+            }
+            return parts.joinToString(" · ").ifBlank { "24h" }
         }
 
         fun buildDeviceRow(
@@ -442,6 +615,7 @@ class HostsSettingsViewModel @Inject constructor(
             DevicePlatform.WINDOWS -> "Windows"
             DevicePlatform.LINUX -> "Linux"
             DevicePlatform.WEB -> "Web"
+            DevicePlatform.UNKNOWN -> "其他设备"
         }
 
         private fun formatCompactTokens(tokens: Long): String = when {

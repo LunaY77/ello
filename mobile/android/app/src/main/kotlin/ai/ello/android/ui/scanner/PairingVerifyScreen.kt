@@ -11,8 +11,6 @@ import ai.ello.android.core.designsystem.StatusDot
 import ai.ello.android.core.designsystem.StatusDotKind
 import ai.ello.android.core.model.InboxReviewField
 import ai.ello.android.core.model.ParsedPairingUri
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -68,15 +65,10 @@ fun PairingVerifyScreen(
     onRescan: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    isOnline: Boolean = true,
 ) {
     val elloColors = ElloTheme.colors
-    val context = LocalContext.current
-
-    val isDeviceOffline = remember(context, isSubmitting, errorMessage) {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
-    }
+    val isDeviceOffline = !isOnline
 
     val hostTitle = remember(parsed.endpoint) { QrScannerViewModel.deriveHostDisplayTitle(parsed.endpoint) }
     val addressText = remember(parsed.endpoint) { QrScannerViewModel.formatEndpointAddress(parsed.endpoint) }

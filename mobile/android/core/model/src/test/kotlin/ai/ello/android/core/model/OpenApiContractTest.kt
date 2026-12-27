@@ -398,22 +398,22 @@ class OpenApiContractTest {
 
     @Test
     fun mobileEnumsAndErrorCodesMatchOpenApiWireValues() {
-        assertEnumValues("DeviceRole", DeviceRole.entries.map { serializeEnum(it) })
-        assertEnumValues("DevicePlatform", DevicePlatform.entries.map { serializeEnum(it) })
+        assertEnumValues("DeviceRole", DeviceRole.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("DevicePlatform", DevicePlatform.knownEntries().map { serializeEnum(it) })
         assertEnumValues("HarnessId", HarnessId.knownEntries().map { it.wireValue })
         assertEnumValues("SessionKind", SessionKind.knownEntries().map { it.wireValue })
         assertEnumValues("DelegationStatus", DelegationStatus.knownEntries().map { it.wireValue })
-        assertEnumValues("RunStatus", RunStatus.entries.map { serializeEnum(it) })
-        assertEnumValues("DeliveryMode", DeliveryMode.entries.map { serializeEnum(it) })
-        assertEnumValues("SubmissionDisposition", SubmissionDisposition.entries.map { serializeEnum(it) })
-        assertEnumValues("StreamChannel", StreamChannel.entries.map { serializeEnum(it) })
+        assertEnumValues("RunStatus", RunStatus.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("DeliveryMode", DeliveryMode.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("SubmissionDisposition", SubmissionDisposition.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("StreamChannel", StreamChannel.knownEntries().map { serializeEnum(it) })
         assertEnumValues("InboxKind", InboxKind.knownEntries().map { it.wireValue })
         assertEnumValues("InboxState", InboxState.knownEntries().map { it.wireValue })
-        assertEnumValues("InboxDecidedVia", InboxDecidedVia.entries.map { serializeEnum(it) })
-        assertEnumValues("InboxResolutionOutcome", InboxResolutionOutcome.entries.map { serializeEnum(it) })
-        assertEnumValues("ResumeMode", ResumeMode.entries.map { serializeEnum(it) })
-        assertEnumValues("WorkItemStatus", WorkItemStatus.entries.map { serializeEnum(it) })
-        assertEnumValues("WorkItemPriority", WorkItemPriority.entries.map { serializeEnum(it) })
+        assertEnumValues("InboxDecidedVia", InboxDecidedVia.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("InboxResolutionOutcome", InboxResolutionOutcome.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("ResumeMode", ResumeMode.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("WorkItemStatus", WorkItemStatus.knownEntries().map { serializeEnum(it) })
+        assertEnumValues("WorkItemPriority", WorkItemPriority.knownEntries().map { serializeEnum(it) })
         assertEnumValues("ErrorCode", ApiProblemDetail.REGISTERED_ERROR_CODES.toList())
     }
 

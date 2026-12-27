@@ -10,44 +10,68 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Locale
 
-/** Device authorization role issued by `ello-server` (`DeviceRole` in OpenAPI). */
-@Serializable
-enum class DeviceRole {
-    @SerialName("ui_client")
-    UI_CLIENT,
+/** Device authorization role issued by `ello-server` (`DeviceRole` in OpenAPI), with unknown fallback. */
+@Serializable(with = DeviceRoleSerializer::class)
+enum class DeviceRole(val wireValue: String) {
+    UI_CLIENT("ui_client"),
+    EXECUTION_NODE("execution_node"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("execution_node")
-    EXECUTION_NODE,
+    companion object {
+        fun knownEntries(): List<DeviceRole> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** Device operating system platform (`DevicePlatform` in OpenAPI). */
-@Serializable
-enum class DevicePlatform {
-    @SerialName("macos")
-    MACOS,
+object DeviceRoleSerializer : FallbackEnumSerializer<DeviceRole>(
+    serialName = "ai.ello.android.core.model.DeviceRole",
+    wireValueOf = { it.wireValue },
+    entries = DeviceRole.entries,
+    fallback = DeviceRole.UNKNOWN,
+)
 
-    @SerialName("windows")
-    WINDOWS,
+/** Device operating system platform (`DevicePlatform` in OpenAPI), with unknown fallback. */
+@Serializable(with = DevicePlatformSerializer::class)
+enum class DevicePlatform(val wireValue: String) {
+    MACOS("macos"),
+    WINDOWS("windows"),
+    LINUX("linux"),
+    ANDROID("android"),
+    WEB("web"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("linux")
-    LINUX,
-
-    @SerialName("android")
-    ANDROID,
-
-    @SerialName("web")
-    WEB,
+    companion object {
+        fun knownEntries(): List<DevicePlatform> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** Transport hint encoded in `ello://pair` QR codes (`m` query param). */
-@Serializable
-enum class PairingTransportHint {
-    @SerialName("direct")
-    DIRECT,
+object DevicePlatformSerializer : FallbackEnumSerializer<DevicePlatform>(
+    serialName = "ai.ello.android.core.model.DevicePlatform",
+    wireValueOf = { it.wireValue },
+    entries = DevicePlatform.entries,
+    fallback = DevicePlatform.UNKNOWN,
+)
 
-    @SerialName("relay")
-    RELAY,
+/** Transport hint encoded in `ello://pair` QR codes (`m` query param), with unknown fallback. */
+@Serializable(with = PairingTransportHintSerializer::class)
+enum class PairingTransportHint(val wireValue: String) {
+    DIRECT("direct"),
+    RELAY("relay"),
+    UNKNOWN("unknown"),
+    ;
+
+    companion object {
+        fun knownEntries(): List<PairingTransportHint> = entries.filter { it != UNKNOWN }
+    }
 }
+
+object PairingTransportHintSerializer : FallbackEnumSerializer<PairingTransportHint>(
+    serialName = "ai.ello.android.core.model.PairingTransportHint",
+    wireValueOf = { it.wireValue },
+    entries = PairingTransportHint.entries,
+    fallback = PairingTransportHint.UNKNOWN,
+)
 
 /** Validated fields parsed from an `ello://pair?v=1&...` QR URI. */
 data class ParsedPairingUri(

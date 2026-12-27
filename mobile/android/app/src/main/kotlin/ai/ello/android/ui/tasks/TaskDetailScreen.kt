@@ -348,7 +348,7 @@ fun TaskDetailScreen(
                                 }
                             }
 
-                            detail.githubPrSnapshot?.takeIf { it.number > 0 }?.let { pr ->
+                            detail.resolveGitHubPrDisplay()?.let { pr ->
                                 FlatPrStatusLine(
                                     pr = pr,
                                     onClick = {
@@ -499,7 +499,7 @@ private fun FlatPrStatusLine(
     onClick: () -> Unit,
 ) {
     val label = buildList {
-        add("PR #${pr.number}")
+        if (pr.number > 0) add("PR #${pr.number}")
         if (pr.title.isNotBlank()) add(pr.title)
         val ci = pr.ciSummary.ifBlank {
             when (pr.ciStatus) {
@@ -623,49 +623,67 @@ private fun WorkItemTimelineEntry(
     val progressPayload = comment.progress
     when {
         comment.kind == "progress" && progressPayload != null -> {
-            val pct = progressPayload.percent.coerceIn(0, 100)
+            val rawPercent = progressPayload.percent
             val label = progressPayload.note?.takeIf { it.isNotBlank() }
                 ?: comment.body.ifBlank { "执行进度" }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            if (rawPercent == null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    StatusDot(kind = StatusDotKind.RUNNING)
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "$pct%",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = elloColors.link,
                     )
                 }
-                Box(
+            } else {
+                val pct = rawPercent.coerceIn(0, 100)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(elloColors.translucentFill),
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = elloColors.link,
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(pct / 100f)
+                            .fillMaxWidth()
+                            .height(5.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(elloColors.dotRunning),
-                    )
+                            .background(elloColors.translucentFill),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(pct / 100f)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(elloColors.dotRunning),
+                        )
+                    }
                 }
             }
         }

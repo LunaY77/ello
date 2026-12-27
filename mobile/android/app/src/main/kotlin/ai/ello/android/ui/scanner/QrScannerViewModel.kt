@@ -4,6 +4,7 @@ import ai.ello.android.core.model.Base64UrlCodec
 import ai.ello.android.core.model.PairingTransportHint
 import ai.ello.android.core.model.PairingUriException
 import ai.ello.android.core.model.ParsedPairingUri
+import ai.ello.android.core.network.ConnectivityObserver
 import ai.ello.android.data.PairingDataSource
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +20,7 @@ import javax.inject.Inject
 /** Immutable UI state for offline QR scanning and `13-pairing-verify` fingerprint verification. */
 data class QrScannerUiState(
     val pendingConfirmation: ParsedPairingUri? = null,
+    val isOnline: Boolean = true,
     val isSubmitting: Boolean = false,
     val isLoopbackBlocked: Boolean = false,
     val errorMessage: String? = null,
@@ -32,16 +34,28 @@ data class QrScannerUiState(
  * Enforces:
  * - Zero network requests during QR / album image / manual URI parsing;
  * - Immediate local interception of `127.0.0.1` / `localhost` / `::1` loopback pairing URIs;
+ * - Live connectivity observation so disabling airplane mode clears the offline hint immediately;
  * - Keeping the user on `PairingVerifyScreen` with an inline red error + `重新扫码` action if
  *   Ed25519 signature verification, role validation, or pairing code expiry fails during handshake.
  */
 @HiltViewModel
 class QrScannerViewModel @Inject constructor(
     private val pairingDataSource: PairingDataSource,
+    private val connectivityObserver: ConnectivityObserver,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(QrScannerUiState())
+    private val _uiState = MutableStateFlow(
+        QrScannerUiState(isOnline = connectivityObserver.isOnline.value),
+    )
     val uiState: StateFlow<QrScannerUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            connectivityObserver.isOnline.collect { online ->
+                _uiState.update { it.copy(isOnline = online) }
+            }
+        }
+    }
 
     /** Parses scanned, album-decoded, or pasted `ello://pair?v=1&...` locally without network I/O. */
     fun onRawUriReceived(rawUri: String) {

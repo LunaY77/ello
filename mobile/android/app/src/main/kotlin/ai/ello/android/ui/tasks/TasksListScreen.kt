@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Primary Tab 3 (`03-tasks-flat-list`): 100% flat left-aligned task list with a lightweight
@@ -278,19 +283,63 @@ fun TasksListScreen(
                     }
                 }
             } else {
+                val listState = rememberLazyListState()
+                val lastIdx = state.items.lastIndex
+
+                LaunchedEffect(listState) {
+                    snapshotFlow {
+                        val layout = listState.layoutInfo
+                        val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        lastVisible to layout.totalItemsCount
+                    }
+                        .distinctUntilChanged()
+                        .collect { (lastVisible, totalCount) ->
+                            if (totalCount > 0 && lastVisible >= totalCount - 4) {
+                                viewModel.loadNextPage()
+                            }
+                        }
+                }
+
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
                 ) {
-                    item(key = "flat_tasks_group") {
-                        BorderlessListGroup {
-                            state.items.forEachIndexed { idx, row ->
-                                if (idx > 0) {
-                                    IndentedHairlineDivider(startIndent = HairlineIndents.StatusDot7)
-                                }
-                                FlatTaskListRow(
-                                    row = row,
-                                    onClick = { onOpenTaskDetail(row.id, state.filteredItemIds) },
+                    itemsIndexed(items = state.items, key = { _, row -> row.id }) { idx, row ->
+                        val shape = RoundedCornerShape(
+                            topStart = if (idx == 0) ElloRadii.ListGroup else 0.dp,
+                            topEnd = if (idx == 0) ElloRadii.ListGroup else 0.dp,
+                            bottomStart = if (idx == lastIdx) ElloRadii.ListGroup else 0.dp,
+                            bottomEnd = if (idx == lastIdx) ElloRadii.ListGroup else 0.dp,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(elloColors.surfaceGroup),
+                        ) {
+                            if (idx > 0) {
+                                IndentedHairlineDivider(startIndent = HairlineIndents.StatusDot7)
+                            }
+                            FlatTaskListRow(
+                                row = row,
+                                onClick = { onOpenTaskDetail(row.id, state.filteredItemIds) },
+                            )
+                        }
+                    }
+
+                    if (state.isLoadingMore) {
+                        item(key = "tasks_loading_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = elloColors.dotRunning,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }

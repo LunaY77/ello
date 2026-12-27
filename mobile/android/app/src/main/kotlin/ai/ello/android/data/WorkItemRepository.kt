@@ -50,20 +50,41 @@ class WorkItemRepository @Inject constructor(
         status: WorkItemStatus? = null,
         ownerBotId: String? = null,
         query: String? = null,
-    ): Result<List<WorkItemEntity>> = runCatching {
+    ): Result<List<WorkItemEntity>> = fetchWorkItemsPage(
+        host = host,
+        status = status,
+        ownerBotId = ownerBotId,
+        query = query,
+        cursor = null,
+    ).map { it.items }
+
+    override suspend fun fetchWorkItemsPage(
+        host: HostProfile,
+        status: WorkItemStatus?,
+        ownerBotId: String?,
+        query: String?,
+        cursor: String?,
+        limit: Int,
+    ): Result<WorkItemPageResult> = runCatching {
         val resp = apiClient.listWorkItems(
             host = host,
             status = status,
             ownerBotId = ownerBotId,
             query = query,
+            cursor = cursor,
+            limit = limit,
         )
         val entities = resp.items.map { it.toEntity(host.id) }
-        if (status == null && ownerBotId == null && query.isNullOrBlank()) {
+        if (cursor.isNullOrBlank() && status == null && ownerBotId == null && query.isNullOrBlank()) {
             workItemDao.replaceWorkItemsForHost(host.id, entities)
-        } else {
+        } else if (entities.isNotEmpty()) {
             workItemDao.upsertWorkItems(entities)
         }
-        entities
+        WorkItemPageResult(
+            items = entities,
+            hasMore = resp.hasMore,
+            nextCursor = resp.nextCursor,
+        )
     }.onFailure { handleAuthFailure(host, it) }
 
     /**
@@ -194,7 +215,7 @@ class WorkItemRepository @Inject constructor(
         )
     }.onFailure { handleAuthFailure(host, it) }
 
-    /** Downloads raw attachment/artifact bytes (`GET /v1/items/{id}/attachments/{filename}`). */
+    /** Downloads raw attachment bytes (`GET /v1/items/{id}/attachments/{filename}`). */
     override suspend fun downloadAttachmentBytes(
         host: HostProfile,
         itemId: String,
@@ -203,11 +224,21 @@ class WorkItemRepository @Inject constructor(
         apiClient.downloadWorkItemAttachmentBytes(host, itemId, filename)
     }.onFailure { handleAuthFailure(host, it) }
 
+    /** Downloads raw shared artifact bytes preserving subdirectory relative paths (`screenshots/01.png`). */
+    override suspend fun downloadArtifactBytes(
+        host: HostProfile,
+        itemId: String,
+        artifact: WorkItemArtifactView,
+    ): Result<ByteArray> = runCatching {
+        apiClient.downloadWorkItemArtifactBytes(host, itemId, artifact)
+    }.onFailure { handleAuthFailure(host, it) }
+
     private suspend fun persistDetailSnapshot(hostProfileId: String, detail: WorkItemDetailView) {
         val latestProgressPct = detail.comments
-            .lastOrNull { it.kind == "progress" && it.progress != null }
+            .lastOrNull { it.kind == "progress" && it.progress?.percent != null }
             ?.progress
             ?.percent
+        val resolvedPr = detail.resolveGitHubPrDisplay()
 
         val summaryEntity = WorkItemEntity(
             hostProfileId = hostProfileId,
@@ -218,11 +249,8 @@ class WorkItemRepository @Inject constructor(
             originBotName = detail.originBotName?.removePrefix("@"),
             title = detail.title,
             description = detail.description,
-            status = ElloJson.encodeToString(WorkItemStatus.serializer(), detail.status).trim('"'),
-            priority = ElloJson.encodeToString(
-                ai.ello.android.core.model.WorkItemPriority.serializer(),
-                detail.priority,
-            ).trim('"'),
+            status = detail.status.wireValue,
+            priority = detail.priority.wireValue,
             doneMeans = detail.doneMeans,
             waitingNote = detail.waitingNote,
             waitingSince = detail.waitingSince,
@@ -233,10 +261,10 @@ class WorkItemRepository @Inject constructor(
             sourceSeq = detail.source?.seq,
             artifactCount = detail.artifacts.size,
             progressPercent = latestProgressPct,
-            prNumber = detail.githubPrSnapshot?.number?.takeIf { it > 0 },
-            prState = detail.githubPrSnapshot?.state,
-            prCiStatus = detail.githubPrSnapshot?.ciStatus,
-            prUrl = detail.githubPrSnapshot?.url,
+            prNumber = resolvedPr?.number?.takeIf { it > 0 },
+            prState = resolvedPr?.state?.takeIf { it.isNotBlank() },
+            prCiStatus = resolvedPr?.ciStatus?.takeIf { it.isNotBlank() },
+            prUrl = resolvedPr?.url?.takeIf { it.isNotBlank() },
             revision = detail.revision,
             createdAt = detail.createdAt,
             updatedAt = detail.updatedAt,

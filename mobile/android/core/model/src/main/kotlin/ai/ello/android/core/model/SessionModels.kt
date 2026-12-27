@@ -1,22 +1,14 @@
 package ai.ello.android.core.model
 
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
 /**
@@ -41,77 +33,95 @@ enum class SessionKind(val wireValue: String) {
     }
 }
 
-object SessionKindSerializer : KSerializer<SessionKind> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("ai.ello.android.core.model.SessionKind", PrimitiveKind.STRING)
+object SessionKindSerializer : FallbackEnumSerializer<SessionKind>(
+    serialName = "ai.ello.android.core.model.SessionKind",
+    wireValueOf = { it.wireValue },
+    entries = SessionKind.entries,
+    fallback = SessionKind.UNKNOWN,
+)
 
-    override fun serialize(encoder: Encoder, value: SessionKind) {
-        encoder.encodeString(value.wireValue)
+/** Run lifecycle status (`RunStatus` in OpenAPI), with unknown fallback. */
+@Serializable(with = RunStatusSerializer::class)
+enum class RunStatus(val wireValue: String) {
+    QUEUED("queued"),
+    RUNNING("running"),
+    WAITING_FOR_USER("waiting_for_user"),
+    WAITING_FOR_PEER("waiting_for_peer"),
+    COMPLETED("completed"),
+    FAILED("failed"),
+    CANCELLED("cancelled"),
+    INTERRUPTED("interrupted"),
+    UNKNOWN("unknown"),
+    ;
+
+    val isActive: Boolean
+        get() = this == QUEUED || this == RUNNING || this == WAITING_FOR_USER || this == WAITING_FOR_PEER
+
+    companion object {
+        private val activeWireStatuses = setOf(
+            "queued",
+            "running",
+            "waiting_for_user",
+            "waiting_for_peer",
+        )
+
+        fun knownEntries(): List<RunStatus> = entries.filter { it != UNKNOWN }
+
+        fun isActiveWireStatus(raw: String?): Boolean =
+            raw?.trim()?.lowercase(Locale.ROOT) in activeWireStatuses
     }
-
-    override fun deserialize(decoder: Decoder): SessionKind =
-        SessionKind.fromWire(decoder.decodeString())
 }
 
-/** Run lifecycle status (`RunStatus` in OpenAPI). */
-@Serializable
-enum class RunStatus {
-    @SerialName("queued")
-    QUEUED,
+object RunStatusSerializer : FallbackEnumSerializer<RunStatus>(
+    serialName = "ai.ello.android.core.model.RunStatus",
+    wireValueOf = { it.wireValue },
+    entries = RunStatus.entries,
+    fallback = RunStatus.UNKNOWN,
+)
 
-    @SerialName("running")
-    RUNNING,
+/** Message delivery mode (`DeliveryMode` in OpenAPI), with unknown fallback. */
+@Serializable(with = DeliveryModeSerializer::class)
+enum class DeliveryMode(val wireValue: String) {
+    AUTO("auto"),
+    STEER("steer"),
+    QUEUE("queue"),
+    INTERRUPT("interrupt"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("waiting_for_user")
-    WAITING_FOR_USER,
-
-    @SerialName("waiting_for_peer")
-    WAITING_FOR_PEER,
-
-    @SerialName("completed")
-    COMPLETED,
-
-    @SerialName("failed")
-    FAILED,
-
-    @SerialName("cancelled")
-    CANCELLED,
-
-    @SerialName("interrupted")
-    INTERRUPTED,
+    companion object {
+        fun knownEntries(): List<DeliveryMode> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** Message delivery mode (`DeliveryMode` in OpenAPI). */
-@Serializable
-enum class DeliveryMode {
-    @SerialName("auto")
-    AUTO,
+object DeliveryModeSerializer : FallbackEnumSerializer<DeliveryMode>(
+    serialName = "ai.ello.android.core.model.DeliveryMode",
+    wireValueOf = { it.wireValue },
+    entries = DeliveryMode.entries,
+    fallback = DeliveryMode.UNKNOWN,
+)
 
-    @SerialName("steer")
-    STEER,
+/** Message ingress disposition (`SubmissionDisposition` in OpenAPI), with unknown fallback. */
+@Serializable(with = SubmissionDispositionSerializer::class)
+enum class SubmissionDisposition(val wireValue: String) {
+    STARTED("started"),
+    STEERED("steered"),
+    QUEUED("queued"),
+    INTERRUPTING("interrupting"),
+    UNKNOWN("unknown"),
+    ;
 
-    @SerialName("queue")
-    QUEUE,
-
-    @SerialName("interrupt")
-    INTERRUPT,
+    companion object {
+        fun knownEntries(): List<SubmissionDisposition> = entries.filter { it != UNKNOWN }
+    }
 }
 
-/** Message ingress disposition (`SubmissionDisposition` in OpenAPI). */
-@Serializable
-enum class SubmissionDisposition {
-    @SerialName("started")
-    STARTED,
-
-    @SerialName("steered")
-    STEERED,
-
-    @SerialName("queued")
-    QUEUED,
-
-    @SerialName("interrupting")
-    INTERRUPTING,
-}
+object SubmissionDispositionSerializer : FallbackEnumSerializer<SubmissionDisposition>(
+    serialName = "ai.ello.android.core.model.SubmissionDisposition",
+    wireValueOf = { it.wireValue },
+    entries = SubmissionDisposition.entries,
+    fallback = SubmissionDisposition.UNKNOWN,
+)
 
 /** Child delegation session status (`DelegationStatus` in OpenAPI). */
 @Serializable(with = DelegationStatusSerializer::class)
@@ -131,17 +141,12 @@ enum class DelegationStatus(val wireValue: String) {
     }
 }
 
-object DelegationStatusSerializer : KSerializer<DelegationStatus> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("ai.ello.android.core.model.DelegationStatus", PrimitiveKind.STRING)
-
-    override fun serialize(encoder: Encoder, value: DelegationStatus) {
-        encoder.encodeString(value.wireValue)
-    }
-
-    override fun deserialize(decoder: Decoder): DelegationStatus =
-        DelegationStatus.fromWire(decoder.decodeString())
-}
+object DelegationStatusSerializer : FallbackEnumSerializer<DelegationStatus>(
+    serialName = "ai.ello.android.core.model.DelegationStatus",
+    wireValueOf = { it.wireValue },
+    entries = DelegationStatus.entries,
+    fallback = DelegationStatus.UNKNOWN,
+)
 
 /** Pending decision summary attached to a delegated child session (`DelegationPendingDecisionView`). */
 @Serializable
@@ -187,6 +192,7 @@ data class ActiveRunSummary(
     val id: String,
     val status: RunStatus,
     @SerialName("started_at") val startedAt: String? = null,
+    @SerialName("current_activity") val currentActivity: String? = null,
 )
 
 /** Unified session view (`SessionView` in OpenAPI). */
@@ -841,7 +847,7 @@ object SessionRecordParser {
         } else {
             rawText
         }
-        val thinking = data["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val thinking = data["thinking"].asStringOrNull().orEmpty()
         if (cleanText.isBlank() && thinking.isBlank()) return null
 
         return ParsedSessionRecord(
@@ -1181,7 +1187,7 @@ object SessionRecordParser {
         return obj.stringOrNull("question") ?: obj.stringOrNull("prompt")
     }
 
-    private fun buildNaturalToolActionTitle(toolName: String, argsJson: String): String {
+    fun buildNaturalToolActionTitle(toolName: String, argsJson: String): String {
         val argsObj = runCatching {
             if (argsJson.trim().startsWith("{")) {
                 ElloJson.decodeFromString(JsonObject.serializer(), argsJson)

@@ -21,12 +21,18 @@ import ai.ello.android.core.model.ParsedPairingUri
 import ai.ello.android.core.model.SessionDelegationView
 import ai.ello.android.core.model.ThemeMode
 import ai.ello.android.core.model.UsageReportResponse
+import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemAttachmentView
 import ai.ello.android.core.model.WorkItemCommentView
 import ai.ello.android.core.model.WorkItemDetailView
+import ai.ello.android.core.model.WorkItemStatus
+import ai.ello.android.core.network.ConnectivityObserver
+import ai.ello.android.data.ApprovalDeepLink
+import ai.ello.android.data.ApprovalNotifier
 import ai.ello.android.data.ChatDataSource
 import ai.ello.android.data.HostSettingsSource
 import ai.ello.android.data.HostStateSource
+import ai.ello.android.data.HostsLoadState
 import ai.ello.android.data.InboxActionResult
 import ai.ello.android.data.InboxActionSource
 import ai.ello.android.data.OutgoingChatImage
@@ -34,6 +40,8 @@ import ai.ello.android.data.PairingDataSource
 import ai.ello.android.data.RecordSyncResult
 import ai.ello.android.data.SessionStreamUpdate
 import ai.ello.android.data.WorkItemDataSource
+import ai.ello.android.data.WorkItemPageResult
+import ai.ello.android.data.WorkItemPaginationCursor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -70,6 +78,7 @@ class FakeHostStateSource(
     initialActiveHost: HostProfile? = initialHosts.firstOrNull(),
     initialCalmState: CalmConnectionState = CalmConnectionState.Connected,
 ) : HostStateSource {
+    val hostsLoadStateFlow = MutableStateFlow<HostsLoadState>(HostsLoadState.Ready(initialHosts))
     val hostsFlow = MutableStateFlow(initialHosts)
     val activeHostFlow = MutableStateFlow(initialActiveHost)
     val calmFlow = MutableStateFlow(initialCalmState)
@@ -78,11 +87,15 @@ class FakeHostStateSource(
     val botsFlow = MutableStateFlow<List<BotEntity>>(emptyList())
     val pendingInboxFlow = MutableStateFlow<List<InboxItemEntity>>(emptyList())
     val workItemsFlow = MutableStateFlow<List<WorkItemEntity>>(emptyList())
+    val workItemsPaginationFlow = MutableStateFlow(WorkItemPaginationCursor())
+    val pendingApprovalDeepLinkFlow = MutableStateFlow<ApprovalDeepLink?>(null)
 
     var refreshAllCalls: Int = 0
     var refreshInboxCalls: Int = 0
     var onRefreshInbox: (suspend () -> Unit)? = null
+    val resolvedApprovals = mutableListOf<Pair<String, String>>()
 
+    override val hostsLoadState: StateFlow<HostsLoadState> = hostsLoadStateFlow.asStateFlow()
     override val hosts: StateFlow<List<HostProfile>> = hostsFlow.asStateFlow()
     override val activeHost: StateFlow<HostProfile?> = activeHostFlow.asStateFlow()
     override val calmConnectionState: StateFlow<CalmConnectionState> = calmFlow.asStateFlow()
@@ -92,6 +105,8 @@ class FakeHostStateSource(
     override val pendingInbox: Flow<List<InboxItemEntity>> = pendingInboxFlow
     override val pendingInboxCount: Flow<Int> = pendingInboxFlow.map { it.size }
     override val workItems: Flow<List<WorkItemEntity>> = workItemsFlow
+    override val workItemsPagination: StateFlow<WorkItemPaginationCursor> = workItemsPaginationFlow.asStateFlow()
+    override val pendingApprovalDeepLink: StateFlow<ApprovalDeepLink?> = pendingApprovalDeepLinkFlow.asStateFlow()
 
     override fun switchHost(hostProfileId: String) {
         activeHostFlow.value = hostsFlow.value.firstOrNull { it.id == hostProfileId }
@@ -112,6 +127,16 @@ class FakeHostStateSource(
 
     override suspend fun handleUnauthorized401(hostProfileId: String) {
         calmFlow.value = CalmConnectionState.Unauthorized401(hostProfileId)
+    }
+
+    override fun consumeApprovalDeepLink(nonce: Long) {
+        if (pendingApprovalDeepLinkFlow.value?.nonce == nonce) {
+            pendingApprovalDeepLinkFlow.value = null
+        }
+    }
+
+    override fun onApprovalResolved(hostProfileId: String, inboxItemId: String) {
+        resolvedApprovals += hostProfileId to inboxItemId
     }
 }
 
@@ -214,6 +239,7 @@ class FakeInboxActionSource : InboxActionSource {
 
     var nextResolveResult: InboxActionResult = InboxActionResult.AlreadyResolvedElsewhere
     var nextRefreshItem: InboxItemView? = null
+    var nextRefreshResult: Result<InboxItemView?>? = null
     val resolvedRequests = mutableListOf<Pair<String, InboxResolveRequest>>()
     val receivedIdempotencyKeys = mutableListOf<String?>()
     var refreshedItemIds = mutableListOf<String>()
@@ -242,6 +268,11 @@ class FakeInboxActionSource : InboxActionSource {
 
     override suspend fun refreshSingleItem(host: HostProfile, itemId: String): Result<InboxItemView?> {
         refreshedItemIds += itemId
+        val override = nextRefreshResult
+        if (override != null) {
+            if (override.isSuccess) _needsRefresh.update { it - itemId }
+            return override
+        }
         _needsRefresh.update { it - itemId }
         return Result.success(nextRefreshItem)
     }
@@ -283,9 +314,13 @@ class FakeHostSettingsSource(
     val bgAlertsFlow = MutableStateFlow(false)
 
     val revokedDeviceIds = mutableListOf<String>()
+    val revokedHostDevices = mutableListOf<Pair<String, String>>()
     val removedHostIds = mutableListOf<String>()
+    val removedLocallyHostIds = mutableListOf<String>()
     var refreshUsageCalls: Int = 0
+    var canPostNotificationsResult: Boolean = true
     var nextRevokeResult: Result<Unit> = Result.success(Unit)
+    var nextRevokeForHostResult: Result<Unit> = Result.success(Unit)
 
     override val hosts: StateFlow<List<HostProfile>> = hostsFlow.asStateFlow()
     override val activeHost: StateFlow<HostProfile?> = activeHostFlow.asStateFlow()
@@ -309,6 +344,8 @@ class FakeHostSettingsSource(
         bgAlertsFlow.value = enabled
     }
 
+    override fun canPostApprovalNotifications(): Boolean = canPostNotificationsResult
+
     override fun refreshUsage() {
         refreshUsageCalls += 1
     }
@@ -321,12 +358,22 @@ class FakeHostSettingsSource(
         return nextRevokeResult
     }
 
+    override suspend fun revokeDeviceForHost(hostProfileId: String, deviceId: String): Result<Unit> {
+        revokedHostDevices += hostProfileId to deviceId
+        return nextRevokeForHostResult
+    }
+
     override fun removeHost(hostProfileId: String) {
         removedHostIds += hostProfileId
         hostsFlow.update { list -> list.filterNot { it.id == hostProfileId } }
         if (activeHostFlow.value?.id == hostProfileId) {
             activeHostFlow.value = hostsFlow.value.firstOrNull()
         }
+    }
+
+    override suspend fun removeHostLocally(hostProfileId: String) {
+        removedLocallyHostIds += hostProfileId
+        removeHost(hostProfileId)
     }
 
     override fun retrySync() {
@@ -364,12 +411,35 @@ class FakeWorkItemDataSource(
     private val detailsById: MutableMap<String, WorkItemDetailView> = mutableMapOf(),
 ) : WorkItemDataSource {
     val addedComments = mutableListOf<Triple<String, String, Boolean>>()
+    val downloadedArtifacts = mutableListOf<Pair<String, WorkItemArtifactView>>()
+    val requestedCursors = mutableListOf<String?>()
+    var nextPageProvider: (
+        (
+            status: WorkItemStatus?,
+            ownerBotId: String?,
+            query: String?,
+            cursor: String?,
+        ) -> Result<WorkItemPageResult>
+    )? = null
 
     override fun observeWorkItems(hostProfileId: String): Flow<List<WorkItemEntity>> =
         MutableStateFlow(emptyList())
 
     override fun observeArtifacts(hostProfileId: String, itemId: String): Flow<List<WorkItemArtifactEntity>> =
         MutableStateFlow(emptyList())
+
+    override suspend fun fetchWorkItemsPage(
+        host: HostProfile,
+        status: WorkItemStatus?,
+        ownerBotId: String?,
+        query: String?,
+        cursor: String?,
+        limit: Int,
+    ): Result<WorkItemPageResult> {
+        requestedCursors += cursor
+        return nextPageProvider?.invoke(status, ownerBotId, query, cursor)
+            ?: Result.success(WorkItemPageResult(items = emptyList(), hasMore = false, nextCursor = null))
+    }
 
     override suspend fun loadWorkItemDetail(host: HostProfile, itemId: String): Result<WorkItemDetailView> {
         val found = detailsById[itemId]
@@ -419,6 +489,52 @@ class FakeWorkItemDataSource(
         itemId: String,
         filename: String,
     ): Result<ByteArray> = Result.success(byteArrayOf(1, 2, 3))
+
+    override suspend fun downloadArtifactBytes(
+        host: HostProfile,
+        itemId: String,
+        artifact: WorkItemArtifactView,
+    ): Result<ByteArray> {
+        downloadedArtifacts += itemId to artifact
+        return Result.success(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+    }
+}
+
+/** Deterministic in-memory [ConnectivityObserver] for ViewModel unit tests. */
+class FakeConnectivityObserver(initialOnline: Boolean = true) : ConnectivityObserver {
+    val onlineFlow = MutableStateFlow(initialOnline)
+    override val isOnline: StateFlow<Boolean> = onlineFlow.asStateFlow()
+}
+
+/** Deterministic in-memory [ApprovalNotifier] for notification deduplication & cancellation tests. */
+class FakeApprovalNotifier(var canPost: Boolean = true) : ApprovalNotifier {
+    var ensureChannelCalls: Int = 0
+    val notifiedItems = mutableListOf<Triple<String, String, InboxItemView>>()
+    val cancelledItems = mutableListOf<Pair<String, String>>()
+    val cancelledHosts = mutableListOf<String>()
+
+    override fun ensureChannel() {
+        ensureChannelCalls += 1
+    }
+
+    override fun canPostNotifications(): Boolean = canPost
+
+    override fun notifyNewApproval(
+        hostProfileId: String,
+        hostName: String,
+        botName: String,
+        item: InboxItemView,
+    ) {
+        notifiedItems += Triple(hostProfileId, botName, item)
+    }
+
+    override fun cancelApproval(hostProfileId: String, inboxItemId: String) {
+        cancelledItems += hostProfileId to inboxItemId
+    }
+
+    override fun cancelAllForHost(hostProfileId: String) {
+        cancelledHosts += hostProfileId
+    }
 }
 
 fun sampleHostProfile(

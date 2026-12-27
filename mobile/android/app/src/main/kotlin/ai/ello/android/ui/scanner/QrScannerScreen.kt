@@ -184,6 +184,7 @@ fun QrScannerScreen(
     state.pendingConfirmation?.let { parsed ->
         PairingVerifyScreen(
             parsed = parsed,
+            isOnline = state.isOnline,
             isSubmitting = state.isSubmitting,
             errorMessage = state.verifyErrorMessage,
             onCancel = viewModel::dismissConfirmation,

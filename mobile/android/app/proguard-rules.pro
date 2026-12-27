@@ -13,13 +13,18 @@
 }
 
 -keep,includedescriptorclasses class ai.ello.android.**$$serializer { *; }
--keepclassmembers class ai.ello.android.core.model.** {
+-keepclassmembers class ai.ello.android.** {
     *** Companion;
 }
--keepclasseswithmembers class ai.ello.android.core.model.** {
+-keepclasseswithmembers class ai.ello.android.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep @kotlinx.serialization.Serializable class ai.ello.android.** { *; }
+-keepclassmembers enum ai.ello.android.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep class * implements kotlinx.serialization.KSerializer { *; }
 
 # ---------------------------------------------------------------------------
 # Hilt / Dagger DI
