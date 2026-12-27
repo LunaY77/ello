@@ -16,6 +16,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 const (
@@ -339,22 +340,12 @@ type HTTPClient struct {
 }
 
 func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
-	if base == nil {
-		return &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-	cloned := *base
-	if cloned.Timeout <= 0 {
-		cloned.Timeout = timeout
-	}
-	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return &cloned
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:                       base,
+		Policy:                     netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Timeout:                    timeout,
+		PreserveCustomRoundTripper: true,
+	})
 }
 
 // NewGitHubHTTPClient constructs a HTTPClient with optional custom transport.

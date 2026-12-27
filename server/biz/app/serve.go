@@ -174,6 +174,7 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 	backoff := 5 * time.Millisecond
 	const maxBackoff = 50 * time.Millisecond
 
+	dialer := net.Dialer{Timeout: 100 * time.Millisecond}
 	for {
 		select {
 		case err := <-runErrCh:
@@ -185,7 +186,7 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 			return ctx.Err()
 		default:
 		}
-		conn, err := net.DialTimeout(network, dialTarget, 100*time.Millisecond)
+		conn, err := dialer.DialContext(ctx, network, dialTarget)
 		if err == nil {
 			_ = conn.Close()
 			return nil

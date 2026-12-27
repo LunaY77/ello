@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync/atomic"
@@ -447,5 +448,60 @@ func TestWrapRoundTripperWithPolicyBlocksInjectedDialTLSContext(t *testing.T) {
 	}
 	if customTLSCalled.Load() {
 		t.Fatal("injected DialTLSContext was unexpectedly called")
+	}
+}
+
+func TestNewHTTPClientAndLoopbackClient(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// 1. NewLoopbackHTTPClient reaches 127.0.0.1, blocks 3xx redirects, and blocks non-loopback targets.
+	loopClient := NewLoopbackHTTPClient(2 * time.Second)
+	reqOK, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/ok", nil)
+	respOK, err := loopClient.Do(reqOK)
+	if err != nil {
+		t.Fatalf("NewLoopbackHTTPClient loopback GET failed: %v", err)
+	}
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK {
+		t.Fatalf("loopback status = %d, want 200", respOK.StatusCode)
+	}
+
+	reqRedir, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/redirect", nil)
+	respRedir, err := loopClient.Do(reqRedir)
+	if err != nil {
+		t.Fatalf("NewLoopbackHTTPClient redirect response error: %v", err)
+	}
+	_ = respRedir.Body.Close()
+	if respRedir.StatusCode != http.StatusFound {
+		t.Fatalf("expected redirect to stop with 302, got %d", respRedir.StatusCode)
+	}
+
+	reqLAN, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://10.0.0.1:80/probe", nil)
+	respLAN, err := loopClient.Do(reqLAN)
+	if respLAN != nil && respLAN.Body != nil {
+		_ = respLAN.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for non-loopback target on NewLoopbackHTTPClient, got %v", err)
+	}
+
+	// 2. NewHTTPClient with default policy blocks loopback and redirects by default.
+	pubClient := NewHTTPClient(HTTPClientOptions{Timeout: 2 * time.Second})
+	reqBlocked, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/ok", nil)
+	respBlocked, err := pubClient.Do(reqBlocked)
+	if respBlocked != nil && respBlocked.Body != nil {
+		_ = respBlocked.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected default NewHTTPClient to block loopback, got %v", err)
 	}
 }

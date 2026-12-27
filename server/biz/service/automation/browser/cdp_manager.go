@@ -51,6 +51,7 @@ import (
 
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
@@ -475,7 +476,9 @@ func startCDPSession(
 	// before launching so DevToolsActivePort polling only accepts the new process.
 	_ = os.Remove(filepath.Join(profileDir, "DevToolsActivePort"))
 
-	cmd := exec.Command(chromeBin, args...)
+	// Detach from the caller's single-action request context so request completion
+	// never SIGKILLs the long-lived Chromium process; proc.TreeGuard owns teardown.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), chromeBin, args...)
 	cmd.Env = buildCleanDriverEnv(os.Environ())
 	guard.ConfigureCmd(cmd)
 
@@ -695,12 +698,7 @@ func resolveCDPPageWSURL(ctx context.Context, browserWSURL string) (string, erro
 	if !ok || hostPort == "" {
 		return "", fmt.Errorf("malformed DevTools URL %q", browserWSURL)
 	}
-	httpClient := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			Proxy: nil,
-		},
-	}
+	httpClient := netguard.NewLoopbackHTTPClient(5 * time.Second)
 	listURL := "http://" + hostPort + "/json/list"
 
 	deadline := time.Now().Add(5 * time.Second)

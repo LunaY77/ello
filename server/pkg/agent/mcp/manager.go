@@ -300,7 +300,8 @@ func dialStdioServer(ctx context.Context, client *mcpsdk.Client, cfg ServerConfi
 	if err != nil {
 		return nil, agent.WrapError(agent.ErrKindMCP, "create process tree guard", err)
 	}
-	cmd := exec.Command(cfg.Command, cfg.Args...)
+	// Detach from dial ctx so proc.TreeGuard.Terminate owns subprocess teardown.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), cfg.Command, cfg.Args...)
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
 	}

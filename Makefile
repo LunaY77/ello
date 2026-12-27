@@ -1,6 +1,50 @@
-.PHONY: check go-check client-check storybook-check magpie-check openapi build app-go-e2e app-desktop langfuse-up langfuse-down
+.PHONY: check pre-pr pre-pr-go pre-pr-client go-check client-check storybook-check magpie-check openapi build app-go-e2e app-desktop langfuse-up langfuse-down
 
 check: go-check client-check magpie-check
+
+# 提单前高信噪比聚合预检：
+# - 本机原生全并发满速执行：Go 代码格式整理、IDL/OpenAPI 与 TS 客户端契约零漂移校验、前端 TypeScript/ESLint/Prettier 静态门禁；
+# - 重型 Go 门禁默认自动路由至 go-test-cloud 云测试机（check_arch.sh、server/cli 双平台 golangci-lint 与 Windows 交叉编译校验）；
+#   当未安装 go-test-cloud 或显式设置 ELLO_LOCAL_GATE=1 时平滑回退本机执行。
+# - 重型 Go -race 单测与 server/tests/live L1 双二进制真机套件请通过 go-test-cloud 运行。
+pre-pr: pre-pr-go pre-pr-client
+	@printf '\n[pre-pr] All static, contract-sync, and lint preflight checks passed.\n'
+	@printf '[pre-pr] Run Go -race unit tests and L1 compiled-binary live suite on cloud runner via:\n'
+	@printf '  go-test-cloud -race ./...\n'
+	@printf '  cd server && go-test-cloud -tags live_l1 -v -count=1 -parallel 4 -timeout 180s ./tests/live/...\n'
+
+pre-pr-go:
+	cd server && golangci-lint fmt ./...
+	cd cli && golangci-lint fmt ./...
+	bash server/script/gen_idl.sh
+	rm -f go.work.sum
+	git diff --exit-code -- docs/openapi.json server/biz/model server/biz/router cli/internal/api cli/internal/schemadata/openapi.json.gz
+	@if [ "$${ELLO_LOCAL_GATE:-0}" != "1" ] && command -v go-test-cloud >/dev/null 2>&1; then \
+		echo "[pre-pr-go] Routing heavy Go gates to go-test-cloud (set ELLO_LOCAL_GATE=1 for local fallback)..."; \
+		go-test-cloud --exec bash server/script/check_arch.sh && \
+		(cd server && go-test-cloud --exec golangci-lint run --build-tags=live_l1 ./...) && \
+		(cd server && go-test-cloud --exec env GOOS=windows CGO_ENABLED=0 golangci-lint run --build-tags=live_l1 ./...) && \
+		(cd cli && go-test-cloud --lint) && \
+		(cd cli && go-test-cloud --exec env GOOS=windows CGO_ENABLED=0 golangci-lint run ./...) && \
+		go-test-cloud --exec bash -c 'tmp="$$(mktemp -d)" && trap '\''rm -rf "$$tmp"'\'' EXIT && bash server/script/build.sh --target windows/amd64 --out-dir "$$tmp"'; \
+	else \
+		echo "[pre-pr-go] Running Go gates locally..."; \
+		bash server/script/check_arch.sh && \
+		(cd server && golangci-lint run --build-tags=live_l1 ./...) && \
+		(cd server && GOOS=windows CGO_ENABLED=0 golangci-lint run --build-tags=live_l1 ./...) && \
+		(cd cli && golangci-lint run ./...) && \
+		(cd cli && GOOS=windows CGO_ENABLED=0 golangci-lint run ./...) && \
+		tmp_bin="$$(mktemp -d)" && trap 'rm -rf "$$tmp_bin"' EXIT && \
+		bash server/script/build.sh --target "$$(go env GOOS)/$$(go env GOARCH)" --target windows/amd64 --out-dir "$$tmp_bin"; \
+	fi
+
+pre-pr-client:
+	@if [ ! -d client/node_modules ]; then pnpm --dir client install --frozen-lockfile; fi
+	pnpm --dir client --filter @ello/desktop-contract build
+	pnpm --dir client --filter @ello/app gen:api
+	git diff --exit-code -- client/packages/app/src/lib/api/schema.d.ts
+	pnpm --dir client typecheck
+	pnpm --dir client lint
 
 magpie-check:
 	cd integrations/magpie && node --test

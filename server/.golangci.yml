@@ -24,15 +24,17 @@ formatters:
 linters:
   default: none
   enable:
+    - bodyclose
+    - contextcheck
     - depguard
     - dupl
     - errcheck
     - errorlint
-    - contextcheck
     - govet
     - ineffassign
     - nakedret
     - nilnil
+    - noctx
     - revive
     - staticcheck
     - unused
@@ -102,4 +104,6 @@ linters:
     rules:
       - path: _test\.go
         linters:
+          - bodyclose
           - dupl
+          - noctx

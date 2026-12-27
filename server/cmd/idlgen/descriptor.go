@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -74,7 +76,9 @@ func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*desc
 		}
 		args = append(args, filepath.ToSlash(rel))
 	}
-	cmd := exec.Command("protoc", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "protoc", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("protoc descriptor_set_out failed: %w\n%s", err, string(out))

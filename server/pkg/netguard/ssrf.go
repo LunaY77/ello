@@ -376,7 +376,7 @@ func NewSafeHTTPTransport(dialTimeout time.Duration, policy DialPolicy) *http.Tr
 // bypass SSRF policy or environment proxy restrictions:
 //   - nil or *http.Transport values are rebuilt into a clean *http.Transport
 //     copying only safe connection/TLS settings (preserving TLSClientConfig)
-//     while forcing Proxy: nil, leaving all legacy/TLS dial hooks unset, and
+//     while forcing Proxy: nil, leaving all unpinned/TLS dial hooks unset, and
 //     enforcing DialContext via NewSafeDialContext.
 //   - Custom RoundTripper implementations are wrapped with a pre-flight
 //     ResolveVerifiedIPs check before delegating RoundTrip.
@@ -465,6 +465,131 @@ func NewPublicSSRFHTTPClient(timeout time.Duration, requireHTTPS bool) *http.Cli
 				StripSensitiveHeaders(req.Header)
 			}
 			return nil
+		},
+	}
+}
+
+// HTTPClientOptions configures an SSRF- and redirect-hardened *http.Client
+// built via NewHTTPClient.
+type HTTPClientOptions struct {
+	// Base optionally supplies a caller-injected *http.Client (such as a test
+	// transport or custom TLS configuration) to clone and harden.
+	Base *http.Client
+	// Policy controls which non-public IP tiers DialContext permits.
+	Policy DialPolicy
+	// Resolver overrides DNS resolution when non-nil (defaults to net.DefaultResolver).
+	Resolver IPResolver
+	// Timeout sets http.Client.Timeout when positive (preserving Base.Timeout
+	// when already positive unless OverrideBaseTimeout is true). Leave 0 for
+	// long-lived streaming clients.
+	Timeout time.Duration
+	// OverrideBaseTimeout applies Timeout unconditionally even when Base.Timeout > 0.
+	OverrideBaseTimeout bool
+	// ResponseHeaderTimeout sets Transport.ResponseHeaderTimeout when creating
+	// a fresh *http.Transport (useful for SSE streams with Timeout == 0).
+	ResponseHeaderTimeout time.Duration
+	// CheckRedirect overrides HTTP 3xx handling. When nil, all redirects stop
+	// immediately via http.ErrUseLastResponse.
+	CheckRedirect func(req *http.Request, via []*http.Request) error
+	// PreserveCustomRoundTripper keeps non-*http.Transport custom RoundTrippers
+	// on Base unwrapped so offline in-memory test transports do not trigger DNS
+	// lookups, while still hardening nil and *http.Transport transports.
+	PreserveCustomRoundTripper bool
+}
+
+// NewHTTPClient constructs an *http.Client with environment proxies disabled,
+// SSRF-hardened DialContext enforcement, and a no-redirect default policy.
+func NewHTTPClient(opts HTTPClientOptions) *http.Client {
+	checkRedirect := opts.CheckRedirect
+	if checkRedirect == nil {
+		checkRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	resolver := opts.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	dialTimeout := 10 * time.Second
+	if opts.Timeout > 0 && opts.Timeout < dialTimeout {
+		dialTimeout = opts.Timeout
+	}
+	if opts.Base == nil {
+		tr := NewSafeHTTPTransport(dialTimeout, opts.Policy)
+		if opts.ResponseHeaderTimeout > 0 {
+			tr.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
+		}
+		return &http.Client{
+			Transport:     tr,
+			Timeout:       opts.Timeout,
+			CheckRedirect: checkRedirect,
+		}
+	}
+	cloned := *opts.Base
+	if opts.OverrideBaseTimeout {
+		cloned.Timeout = opts.Timeout
+	} else if cloned.Timeout <= 0 && opts.Timeout > 0 {
+		cloned.Timeout = opts.Timeout
+	}
+	if opts.PreserveCustomRoundTripper && cloned.Transport != nil {
+		if _, isStdTransport := cloned.Transport.(*http.Transport); isStdTransport {
+			cloned.Transport = WrapRoundTripperWithPolicy(cloned.Transport, resolver, opts.Policy)
+		}
+	} else {
+		cloned.Transport = WrapRoundTripperWithPolicy(cloned.Transport, resolver, opts.Policy)
+	}
+	cloned.CheckRedirect = checkRedirect
+	return &cloned
+}
+
+// NewLoopbackHTTPClient constructs an *http.Client restricted strictly to
+// loopback hosts (localhost, 127.0.0.0/8, ::1) with environment proxies and
+// HTTP redirects disabled.
+func NewLoopbackHTTPClient(timeout time.Duration) *http.Client {
+	dialTimeout := 5 * time.Second
+	if timeout > 0 && timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, fmt.Errorf("%w: invalid loopback address %q", ErrSSRFBlocked, addr)
+				}
+				if !IsLoopbackHost(host) {
+					return nil, fmt.Errorf("%w: target host %q must be loopback", ErrSSRFBlocked, host)
+				}
+				if ip, ok := NormalizeIP(host); ok {
+					if !IsLoopback(ip) {
+						return nil, fmt.Errorf("%w: target IP %s is not loopback", ErrSSRFBlocked, ip)
+					}
+					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				}
+				ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				if err != nil || len(ips) == 0 {
+					return nil, fmt.Errorf("%w: failed to resolve loopback host %q", ErrSSRFBlocked, host)
+				}
+				var lastErr error
+				for _, ip := range ips {
+					u := ip.Unmap()
+					if !IsLoopback(u) {
+						return nil, fmt.Errorf("%w: host %q resolved to non-loopback IP %s", ErrSSRFBlocked, host, u)
+					}
+					conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+					if dErr == nil {
+						return conn, nil
+					}
+					lastErr = dErr
+				}
+				return nil, lastErr
+			},
 		},
 	}
 }

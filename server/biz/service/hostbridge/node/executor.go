@@ -21,6 +21,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
@@ -262,7 +263,7 @@ func (e *Executor) StartExec(
 		return protocol.ExecStartResult{Accepted: true, Deduplicated: false}, nil
 	}
 
-	cmd, guard, stdoutPipe, stderrPipe, err := e.spawnSubprocess(params)
+	cmd, guard, stdoutPipe, stderrPipe, err := e.spawnSubprocess(ctx, params)
 	if err != nil {
 		e.rollbackFailedStart(params.CallID, params.IdempotencyKey)
 		return protocol.ExecStartResult{}, err
@@ -558,7 +559,7 @@ func (e *Executor) runLocalFSJob(
 	e.completeJob(ctx, job, status, &exitCode, resJSON, artifacts, emitFinish)
 }
 
-func (e *Executor) spawnSubprocess(params protocol.ExecStartParams) (*exec.Cmd, proc.TreeGuard, io.ReadCloser, io.ReadCloser, error) {
+func (e *Executor) spawnSubprocess(ctx context.Context, params protocol.ExecStartParams) (*exec.Cmd, proc.TreeGuard, io.ReadCloser, io.ReadCloser, error) {
 	spec, err := protocol.BuildCommandSpec(params)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -574,11 +575,14 @@ func (e *Executor) spawnSubprocess(params protocol.ExecStartParams) (*exec.Cmd, 
 		cwd = validatedCwd
 	}
 
+	// Detach from request cancellation so proc.TreeGuard.Terminate coordinates
+	// graceful SIGTERM -> tree-wide kill instead of an uncoordinated root SIGKILL.
+	procCtx := context.WithoutCancel(ctx)
 	var cmd *exec.Cmd
 	if len(spec.Argv) > 0 {
-		cmd = exec.Command(spec.Argv[0], spec.Argv[1:]...)
+		cmd = exec.CommandContext(procCtx, spec.Argv[0], spec.Argv[1:]...)
 	} else {
-		cmd = buildShellCommand(spec.ShellCommand)
+		cmd = buildShellCommand(procCtx, spec.ShellCommand)
 	}
 	cmd.Dir = cwd
 	if len(params.EnvOverrides) > 0 {
@@ -619,11 +623,11 @@ func (e *Executor) spawnSubprocess(params protocol.ExecStartParams) (*exec.Cmd, 
 	return cmd, guard, stdoutPipe, stderrPipe, nil
 }
 
-func buildShellCommand(shellCmd string) *exec.Cmd {
+func buildShellCommand(ctx context.Context, shellCmd string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
-		return exec.Command("cmd.exe", "/C", shellCmd)
+		return exec.CommandContext(ctx, "cmd.exe", "/C", shellCmd)
 	}
-	return exec.Command("/bin/sh", "-c", shellCmd)
+	return exec.CommandContext(ctx, "/bin/sh", "-c", shellCmd)
 }
 
 func (e *Executor) superviseSubprocessJob(
@@ -763,10 +767,12 @@ func resolveSubprocessStatus(cancelled, timedOut bool, exitCode *int) protocol.E
 func NewHTTPArtifactUploader(endpoint, hostID, deviceToken string, client *http.Client) ArtifactUploader {
 	baseURL := strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	targetURL := fmt.Sprintf("%s/v1/hosts/%s/artifacts", baseURL, hostID)
-	httpClient := client
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 120 * time.Second}
-	}
+	httpClient := netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:                       client,
+		Policy:                     netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Timeout:                    120 * time.Second,
+		PreserveCustomRoundTripper: true,
+	})
 	return func(ctx context.Context, data []byte, name, mimeType string) (protocol.ExecArtifactRef, error) {
 		normMime := protocol.NormalizeArtifactMimeType(mimeType)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(data))

@@ -70,19 +70,30 @@ func newBaseHTTPClient(cfg ServerConfig) *http.Client {
 
 	if cfg.HTTPClient != nil {
 		// External HTTPClients must never bypass Proxy: nil or SSRF dial policy.
-		cp := *cfg.HTTPClient
-		cp.Transport = netguard.WrapRoundTripperWithPolicy(cp.Transport, net.DefaultResolver, policy)
-		return &cp
+		var callerRedirect func(*http.Request, []*http.Request) error
+		if cfg.HTTPClient.CheckRedirect != nil {
+			callerRedirect = cfg.HTTPClient.CheckRedirect
+		} else {
+			callerRedirect = func(*http.Request, []*http.Request) error { return nil }
+		}
+		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+			Base:          cfg.HTTPClient,
+			Policy:        policy,
+			CheckRedirect: callerRedirect,
+		})
 	}
-	dialTimeout := min(cfg.EffectiveTimeout(), 15*time.Second)
-	tr := netguard.NewSafeHTTPTransport(dialTimeout, policy)
 	if cfg.Transport == TransportSSE {
 		// SSE streams are long-lived; enforce dial/handshake/header timeouts
 		// without setting http.Client.Timeout so active streams are never killed.
-		tr.ResponseHeaderTimeout = cfg.EffectiveTimeout()
-		return &http.Client{Transport: tr, Timeout: 0}
+		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+			Policy:                policy,
+			ResponseHeaderTimeout: cfg.EffectiveTimeout(),
+		})
 	}
-	return &http.Client{Transport: tr, Timeout: cfg.EffectiveTimeout()}
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Policy:  policy,
+		Timeout: cfg.EffectiveTimeout(),
+	})
 }
 
 // newMCPDialContext builds a unified netguard SSRF-hardened DialContext that
