@@ -17,7 +17,6 @@ import {
   isDismissibleDelegation,
   isEditableKeyboardTarget,
   isElementInertOrHidden,
-  isImeComposingKeyboardEvent,
   isToggleDelegationShortcutEvent,
   partitionDelegations,
   selectStackedDelegationAvatars,
@@ -39,6 +38,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { getOverlaysState } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
@@ -239,15 +239,9 @@ export function LiveDelegationPill({
     };
   }, [isNodeInsideOwnWidget, isOpen, setOpenState]);
 
-  // 键盘交互：完整守卫前景弹窗、[inert]/隐藏态、defaultPrevented、修饰键、可编辑目标与 IME/repeat
-  useEffect(() => {
-    if (!hasDelegations) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (isImeComposingKeyboardEvent(event)) return;
-      if (event.repeat) return;
-
+  // 键盘交互：统一经 useGlobalKeydown 叠加五重标准守卫与本组件外部浮层识别
+  useGlobalKeydown(
+    (event) => {
       const triggerEl = triggerRef.current;
       const triggerWrapEl = triggerWrapRef.current;
       const popoverEl = popoverHostRef.current;
@@ -366,25 +360,13 @@ export function LiveDelegationPill({
           handleSelect(targetItem);
         }
       }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [
-    enableToggleShortcut,
-    handleDismiss,
-    handleSelect,
-    handleToggle,
-    hasDelegations,
-    isNodeInsideOwnWidget,
-    isOpen,
-    onDismissDelegation,
-    safeHighlightedIndex,
-    setOpenState,
-    visibleRows,
-  ]);
+    },
+    {
+      enabled: hasDelegations,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   if (!hasDelegations) {
     if (!leadingSlot) return null;

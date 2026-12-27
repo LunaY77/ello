@@ -1,0 +1,287 @@
+// @vitest-environment jsdom
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { useRef } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  useGlobalKeydown,
+  type UseGlobalKeydownOptions,
+} from './use-global-keydown';
+
+function dispatchWindowKey(
+  key: string,
+  init: Omit<KeyboardEventInit, 'keyCode'> & { legacyKeyCode?: number } = {},
+): KeyboardEvent {
+  const { legacyKeyCode, ...rest } = init;
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...rest,
+  });
+  if (typeof legacyKeyCode === 'number') {
+    Object.defineProperty(event, 'keyCode', { value: legacyKeyCode });
+  }
+  window.dispatchEvent(event);
+  return event;
+}
+
+describe('useGlobalKeydown five-layer guards', () => {
+  it('guard 1: skips defaultPrevented events by default and allows explicit override', () => {
+    const blockedHandler = vi.fn();
+    const allowedHandler = vi.fn();
+
+    const first = renderHook(() => {
+      useGlobalKeydown(blockedHandler);
+    });
+    const second = renderHook(() => {
+      useGlobalKeydown(allowedHandler, { allowDefaultPrevented: true });
+    });
+
+    const canceled = new KeyboardEvent('keydown', {
+      key: 'k',
+      bubbles: true,
+      cancelable: true,
+    });
+    canceled.preventDefault();
+    window.dispatchEvent(canceled);
+
+    expect(blockedHandler).not.toHaveBeenCalled();
+    expect(allowedHandler).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    second.unmount();
+  });
+
+  it('guard 2: skips key repeat by default and allows allowRepeat override', () => {
+    const defaultHandler = vi.fn();
+    const repeatHandler = vi.fn();
+
+    const a = renderHook(() => {
+      useGlobalKeydown(defaultHandler);
+    });
+    const b = renderHook(() => {
+      useGlobalKeydown(repeatHandler, { allowRepeat: true });
+    });
+
+    dispatchWindowKey('j', { repeat: true });
+    expect(defaultHandler).not.toHaveBeenCalled();
+    expect(repeatHandler).toHaveBeenCalledTimes(1);
+
+    dispatchWindowKey('j', { repeat: false });
+    expect(defaultHandler).toHaveBeenCalledTimes(1);
+    expect(repeatHandler).toHaveBeenCalledTimes(2);
+
+    a.unmount();
+    b.unmount();
+  });
+
+  it('guard 3: unconditionally blocks IME composition (isComposing, Process, keyCode 229)', () => {
+    const handler = vi.fn();
+    const hook = renderHook(() => {
+      useGlobalKeydown(handler, {
+        allowRepeat: true,
+        allowInEditable: true,
+        allowWhenModalOpen: true,
+      });
+    });
+
+    dispatchWindowKey('Enter', { isComposing: true });
+    dispatchWindowKey('Process');
+    dispatchWindowKey('Enter', { legacyKeyCode: 229 });
+
+    expect(handler).not.toHaveBeenCalled();
+
+    dispatchWindowKey('Enter');
+    expect(handler).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  it('guard 4: blocks [inert] / hidden keep-alive scopeRef or [inert] event targets while allowing foreground scope', () => {
+    const inertScopedHandler = vi.fn();
+    const activeScopedHandler = vi.fn();
+    const unscopedHandler = vi.fn();
+
+    function ScopeHarness() {
+      const inertRef = useRef<HTMLDivElement>(null);
+      const activeRef = useRef<HTMLDivElement>(null);
+
+      useGlobalKeydown(inertScopedHandler, { scopeRef: inertRef });
+      useGlobalKeydown(activeScopedHandler, { scopeRef: activeRef });
+      useGlobalKeydown(unscopedHandler);
+
+      return (
+        <div>
+          <div inert>
+            <div ref={inertRef} data-testid="inert-scope">
+              <button type="button" data-testid="inert-btn">
+                Background session
+              </button>
+            </div>
+          </div>
+          <div ref={activeRef} data-testid="active-scope">
+            <button type="button" data-testid="active-btn">
+              Foreground session
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const view = render(<ScopeHarness />);
+
+    // Global keydown only reaches active foreground scope and unscoped listener
+    dispatchWindowKey('j');
+    expect(inertScopedHandler).not.toHaveBeenCalled();
+    expect(activeScopedHandler).toHaveBeenCalledTimes(1);
+    expect(unscopedHandler).toHaveBeenCalledTimes(1);
+
+    // Event originating inside an [inert] subtree is blocked everywhere
+    fireEvent.keyDown(screen.getByTestId('inert-btn'), { key: 'j' });
+    expect(inertScopedHandler).not.toHaveBeenCalled();
+    expect(activeScopedHandler).toHaveBeenCalledTimes(1);
+    expect(unscopedHandler).toHaveBeenCalledTimes(1);
+
+    // Unscoped listener also blocks when document.activeElement sits inside [inert]
+    const inertBtn = screen.getByTestId('inert-btn');
+    inertBtn.focus();
+    dispatchWindowKey('k');
+    expect(unscopedHandler).toHaveBeenCalledTimes(1);
+    expect(activeScopedHandler).toHaveBeenCalledTimes(2);
+
+    inertBtn.blur();
+    view.unmount();
+  });
+
+  it('guard 5A: blocks non-modal shortcuts when Dialog / AlertDialog / Popover menu is open, allows topmost modal scope or allowWhenModalOpen, and ignores tooltips & closed poppers', () => {
+    const backgroundHandler = vi.fn();
+    const modalInternalHandler = vi.fn();
+    const modalOverrideHandler = vi.fn();
+
+    function ModalHarness({
+      showDialog,
+      showChildPopover,
+      showTooltipOnly,
+      showClosedPopper,
+    }: {
+      showDialog: boolean;
+      showChildPopover?: boolean;
+      showTooltipOnly?: boolean;
+      showClosedPopper?: boolean;
+    }) {
+      const bgRef = useRef<HTMLDivElement>(null);
+      const modalInnerRef = useRef<HTMLDivElement>(null);
+
+      useGlobalKeydown(backgroundHandler, { scopeRef: bgRef });
+      useGlobalKeydown(modalInternalHandler, { scopeRef: modalInnerRef });
+      useGlobalKeydown(modalOverrideHandler, { allowWhenModalOpen: true });
+
+      return (
+        <div>
+          <div ref={bgRef}>Background page</div>
+          {showTooltipOnly ? (
+            <div data-radix-popper-content-wrapper="">
+              <div data-slot="tooltip-content" data-state="open">
+                Tooltip hint
+              </div>
+            </div>
+          ) : null}
+          {showClosedPopper ? (
+            <div data-radix-popper-content-wrapper="">
+              <div data-state="closed">Exiting menu</div>
+            </div>
+          ) : null}
+          {showDialog ? (
+            <div role="dialog" aria-modal="true">
+              <div ref={modalInnerRef}>Inside modal</div>
+            </div>
+          ) : null}
+          {showChildPopover ? (
+            <div data-radix-popper-content-wrapper="">
+              <div role="menu" data-state="open">
+                Dropdown menu on top of dialog
+              </div>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    // Tooltip and closed Radix popper must NOT block background shortcuts
+    const view = render(
+      <ModalHarness showDialog={false} showTooltipOnly showClosedPopper />,
+    );
+    dispatchWindowKey('1');
+    expect(backgroundHandler).toHaveBeenCalledTimes(1);
+    expect(modalOverrideHandler).toHaveBeenCalledTimes(1);
+
+    // Open Dialog blocks background listener, allows listener scoped inside the Dialog and allowWhenModalOpen
+    view.rerender(<ModalHarness showDialog />);
+    dispatchWindowKey('1');
+    expect(backgroundHandler).toHaveBeenCalledTimes(1);
+    expect(modalInternalHandler).toHaveBeenCalledTimes(1);
+    expect(modalOverrideHandler).toHaveBeenCalledTimes(2);
+
+    // Child Popover/DropdownMenu stacked above Dialog blocks Dialog's internal shortcut too
+    view.rerender(<ModalHarness showDialog showChildPopover />);
+    dispatchWindowKey('1');
+    expect(backgroundHandler).toHaveBeenCalledTimes(1);
+    expect(modalInternalHandler).toHaveBeenCalledTimes(1);
+    expect(modalOverrideHandler).toHaveBeenCalledTimes(3);
+
+    view.unmount();
+  });
+
+  it('guard 5B: skips INPUT, TEXTAREA, SELECT, and contentEditable by default and honors allowInEditable', () => {
+    const strictHandler = vi.fn();
+    const editableAllowedHandler = vi.fn();
+
+    function EditableHarness({ opts }: { opts?: UseGlobalKeydownOptions }) {
+      useGlobalKeydown(strictHandler, opts);
+      useGlobalKeydown(editableAllowedHandler, { allowInEditable: true });
+      return (
+        <div>
+          <input data-testid="ed-input" />
+          <textarea data-testid="ed-textarea" />
+          <select data-testid="ed-select">
+            <option value="a">A</option>
+          </select>
+          <div
+            data-testid="ed-rich"
+            contentEditable
+            suppressContentEditableWarning
+          />
+        </div>
+      );
+    }
+
+    const view = render(<EditableHarness />);
+    for (const testId of ['ed-input', 'ed-textarea', 'ed-select', 'ed-rich']) {
+      const el = screen.getByTestId(testId);
+      fireEvent.keyDown(el, { key: 'b' });
+    }
+
+    expect(strictHandler).not.toHaveBeenCalled();
+    expect(editableAllowedHandler).toHaveBeenCalledTimes(4);
+
+    // Also respects enabled=false and clean unmount
+    const toggleHook = renderHook(
+      ({ enabled }) => {
+        useGlobalKeydown(strictHandler, { enabled });
+      },
+      { initialProps: { enabled: false } },
+    );
+    view.unmount();
+
+    dispatchWindowKey('b');
+    expect(strictHandler).not.toHaveBeenCalled();
+
+    toggleHook.rerender({ enabled: true });
+    dispatchWindowKey('b');
+    expect(strictHandler).toHaveBeenCalledTimes(1);
+
+    toggleHook.unmount();
+    dispatchWindowKey('b');
+    expect(strictHandler).toHaveBeenCalledTimes(1);
+  });
+});

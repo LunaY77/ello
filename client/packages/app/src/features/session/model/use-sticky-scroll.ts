@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from 'react';
 
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   getWorkbenchActions,
   getWorkbenchState,
@@ -19,14 +20,6 @@ const LOAD_THRESHOLD = 160;
 const FALLBACK_RECT = { width: 800, height: 4000 };
 /** 显式用户向上滚动意图窗口（ms），覆盖滚轮/触摸/键盘后异步触发的浏览器 scroll 事件，零 setTimeout。 */
 const USER_SCROLL_INTENT_WINDOW_MS = 400;
-
-function isEditableKeyTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  return target.closest('[contenteditable="true"]') !== null;
-}
 
 /**
  * 虚拟列表容器尺寸观察器：真实浏览器用 ResizeObserver + getBoundingClientRect；
@@ -250,9 +243,34 @@ export function useStickyScroll({
       touchStartYRef.current = null;
     };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    node.addEventListener('wheel', handleWheel, { passive: true });
+    node.addEventListener('touchstart', handleTouchStart, { passive: true });
+    node.addEventListener('touchmove', handleTouchMove, { passive: true });
+    node.addEventListener('touchend', handleTouchEnd, { passive: true });
+    node.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    node.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp, { passive: true });
+    window.addEventListener('pointercancel', handlePointerUp, {
+      passive: true,
+    });
+    window.addEventListener('blur', handleWindowBlur);
+
+    return () => {
+      node.removeEventListener('wheel', handleWheel);
+      node.removeEventListener('touchstart', handleTouchStart);
+      node.removeEventListener('touchmove', handleTouchMove);
+      node.removeEventListener('touchend', handleTouchEnd);
+      node.removeEventListener('touchcancel', handleTouchEnd);
+      node.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [scrollerRef]);
+
+  useGlobalKeydown(
+    (event) => {
       if (!paneActiveRef.current) return;
-      if (isEditableKeyTarget(event.target)) return;
       if (
         event.key === 'PageUp' ||
         event.key === 'Home' ||
@@ -266,34 +284,13 @@ export function useStickyScroll({
       ) {
         userScrollUpAtRef.current = -Infinity;
       }
-    };
-
-    node.addEventListener('wheel', handleWheel, { passive: true });
-    node.addEventListener('touchstart', handleTouchStart, { passive: true });
-    node.addEventListener('touchmove', handleTouchMove, { passive: true });
-    node.addEventListener('touchend', handleTouchEnd, { passive: true });
-    node.addEventListener('touchcancel', handleTouchEnd, { passive: true });
-    node.addEventListener('pointerdown', handlePointerDown, { passive: true });
-    window.addEventListener('pointerup', handlePointerUp, { passive: true });
-    window.addEventListener('pointercancel', handlePointerUp, {
-      passive: true,
-    });
-    window.addEventListener('blur', handleWindowBlur);
-    window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      node.removeEventListener('wheel', handleWheel);
-      node.removeEventListener('touchstart', handleTouchStart);
-      node.removeEventListener('touchmove', handleTouchMove);
-      node.removeEventListener('touchend', handleTouchEnd);
-      node.removeEventListener('touchcancel', handleTouchEnd);
-      node.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('pointerup', handlePointerUp);
-      window.removeEventListener('pointercancel', handlePointerUp);
-      window.removeEventListener('blur', handleWindowBlur);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [scrollerRef]);
+    },
+    {
+      enabled: paneActive,
+      scopeRef: scrollerRef,
+      allowRepeat: true,
+    },
+  );
 
   // 打开或切换会话时：仅当明确停在历史位置（atBottom: false）才恢复像素，否则一律贴底进入；离开时保存快照。
   useLayoutEffect(() => {

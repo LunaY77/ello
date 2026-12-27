@@ -86,6 +86,7 @@ import {
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   extractClipboardFiles,
   hasTransferFiles,
@@ -1036,9 +1037,8 @@ export function DeckDialog({
 
   // 严格分级 `Esc` 退让与 `Tab` 兜底：
   // 处于 `[inert]` / 隐藏保活容器或被更高层可见前景模态遮挡时完全放行，不误关、不抢焦。
-  useEffect(() => {
-    if (!open) return;
-    const handleWindowKeyDown = (event: KeyboardEvent) => {
+  useGlobalKeydown(
+    (event) => {
       const container = dialogRef.current;
       if (
         !container ||
@@ -1049,11 +1049,7 @@ export function DeckDialog({
       }
 
       if (event.key === 'Escape') {
-        if (
-          event.defaultPrevented ||
-          isImeComposingEvent(event) ||
-          event.repeat
-        ) {
+        if (isImeComposingEvent(event) || event.repeat) {
           return;
         }
 
@@ -1106,20 +1102,15 @@ export function DeckDialog({
           focusables[0]?.focus();
         }
       }
-    };
-
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
-    };
-  }, [
-    anyMenuOpen,
-    currentDraft,
-    inlineOverflowMode,
-    onClose,
-    open,
-    presentation,
-  ]);
+    },
+    {
+      enabled: open,
+      scopeRef: dialogRef,
+      allowRepeat: true,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab') return;

@@ -1,9 +1,48 @@
 import { Popover as PopoverPrimitive } from 'radix-ui';
-import type { ComponentProps } from 'react';
+import { useCallback, useState, type ComponentProps } from 'react';
 
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
-export const Popover = PopoverPrimitive.Root;
+/**
+ * 共享 Radix `Popover` 根原语：
+ * 统一托管受控（`open`）与非受控（`defaultOpen` + `onOpenChange`）两种形态下的
+ * Electron 原生浏览器视口遮挡计数（`useNativeBrowserOcclusion`），关闭或卸载自动归零。
+ */
+export function Popover({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: ComponentProps<typeof PopoverPrimitive.Root>) {
+  const isControlled = open !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(
+    defaultOpen ?? false,
+  );
+  const isOpen = isControlled ? open : uncontrolledOpen;
+
+  useNativeBrowserOcclusion(isOpen);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!isControlled) {
+        setUncontrolledOpen(nextOpen);
+      }
+      onOpenChange?.(nextOpen);
+    },
+    [isControlled, onOpenChange],
+  );
+
+  return (
+    <PopoverPrimitive.Root
+      open={open}
+      defaultOpen={defaultOpen}
+      onOpenChange={handleOpenChange}
+      {...props}
+    />
+  );
+}
+
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 export const PopoverAnchor = PopoverPrimitive.Anchor;
 

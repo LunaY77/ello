@@ -38,6 +38,7 @@ import { LiveUsageSection } from '@/features/usage';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { navigateTo } from '@/lib/navigation';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   getOverlaysActions,
   getOverlaysState,
@@ -121,30 +122,6 @@ export interface SettingsPageProps {
   viewportWidthOverride?: number;
   /** 供 Storybook 模拟 macOS 红绿灯安全区状态。 */
   simulateMacTrafficLights?: boolean;
-}
-
-function hasOpenOverlayLayer(): boolean {
-  if (typeof document === 'undefined') return false;
-  const roleMatches = document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-  );
-  for (const el of roleMatches) {
-    if (el.getAttribute('aria-hidden') === 'true') continue;
-    if (el.getAttribute('data-state') === 'closed') continue;
-    return true;
-  }
-  const poppers = document.body.querySelectorAll(
-    '[data-radix-popper-content-wrapper]',
-  );
-  for (const wrapper of poppers) {
-    if (wrapper.querySelector('[data-slot="tooltip-content"]')) continue;
-    const closed = wrapper.querySelector('[data-state="closed"]');
-    const open = wrapper.querySelector('[data-state="open"]');
-    if (open || !closed) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -278,10 +255,9 @@ export function SettingsPage({
     navigateTo(target);
   }, [onBack]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (hasOpenOverlayLayer()) return;
+  useGlobalKeydown(
+    (event) => {
+      if (event.key !== 'Escape') return;
       if (searchQuery.trim().length > 0) {
         event.preventDefault();
         event.stopPropagation();
@@ -290,12 +266,13 @@ export function SettingsPage({
       }
       event.preventDefault();
       handleBackToApp();
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [handleBackToApp, searchQuery]);
+    },
+    {
+      capture: true,
+      scopeRef: containerRef,
+      allowInEditable: true,
+    },
+  );
 
   const trimmedQuery = searchQuery.trim();
 

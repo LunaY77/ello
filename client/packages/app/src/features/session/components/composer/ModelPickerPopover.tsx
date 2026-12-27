@@ -38,7 +38,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { HarnessId, ReasoningEffort } from '@/lib/api';
 import {
   defaultEffortForModel,
@@ -167,9 +166,6 @@ export function ModelPickerPopover({
         item.id.toLowerCase().includes(q),
     );
   }, [allModels, searchQuery, showSearch]);
-
-  // 展开时对称递增 nativeBrowserOccludedCount，避让右侧 Electron 原生 WebContentsView
-  useNativeBrowserOcclusion(open);
 
   // 切页失活自动收起
   useEffect(() => {

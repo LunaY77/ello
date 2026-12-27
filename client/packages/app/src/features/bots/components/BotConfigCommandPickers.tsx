@@ -21,6 +21,7 @@ import { BotConfigBrandIcon } from './BotConfigBrandIcons';
 
 import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { cn } from '@/utils/cn';
 
 /** 共享悬浮弹层五阶中性表面类名（L3 `--popover` + 暗色提亮与细腻内高光，严禁硬编码颜色字面量）。 */
@@ -111,22 +112,29 @@ export function HarnessCommandPicker({
         onOpenChange(false);
       }
     };
-    const handleDocKeyDown = (event: globalThis.KeyboardEvent) => {
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [open, onOpenChange]);
+
+  useGlobalKeydown(
+    (event) => {
       if (event.target === searchInputRef.current) return;
-      if (isImeComposingKeyEvent(event)) return;
-      if (event.key === 'Escape' && !event.repeat) {
+      if (event.key === 'Escape') {
         event.preventDefault();
         onOpenChange(false);
         triggerRef.current?.focus();
       }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleDocKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleDocKeyDown);
-    };
-  }, [open, onOpenChange]);
+    },
+    {
+      enabled: open,
+      target: 'document',
+      scopeRef: anchorRef,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const effectiveHighlight =
     grouped.flat.length === 0
@@ -592,22 +600,29 @@ export function ModelCommandPicker({
         onOpenChange(false);
       }
     };
-    const handleDocKeyDown = (event: globalThis.KeyboardEvent) => {
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [open, onOpenChange]);
+
+  useGlobalKeydown(
+    (event) => {
       if (event.target === searchInputRef.current) return;
-      if (isImeComposingKeyEvent(event)) return;
-      if (event.key === 'Escape' && !event.repeat) {
+      if (event.key === 'Escape') {
         event.preventDefault();
         onOpenChange(false);
         triggerRef.current?.focus();
       }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleDocKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleDocKeyDown);
-    };
-  }, [open, onOpenChange]);
+    },
+    {
+      enabled: open,
+      target: 'document',
+      scopeRef: anchorRef,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const effectiveHighlight =
     grouped.flat.length === 0

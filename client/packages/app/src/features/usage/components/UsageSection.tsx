@@ -54,7 +54,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { HARNESS_ORDER, type HarnessId } from '@/lib/api';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
@@ -127,10 +126,6 @@ export function UsageSection({
     useState<UsageBreakdownTab>(defaultBreakdownTab);
   const [botMenuOpen, setBotMenuOpen] = useState(false);
   const [harnessMenuOpen, setHarnessMenuOpen] = useState(false);
-
-  // 对称维护 Electron 原生 WebContentsView 遮罩避让计数，确保下拉浮层不被原生浏览器视口遮挡
-  useNativeBrowserOcclusion(botMenuOpen);
-  useNativeBrowserOcclusion(harnessMenuOpen);
 
   const activeWindow = controlledWindow ?? uncontrolledWindow;
   const activeBotFilter = controlledBotFilter ?? uncontrolledBotFilter;

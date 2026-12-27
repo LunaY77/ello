@@ -8,6 +8,7 @@ import {
   resolveBotAvatarSrc,
   resolveBotAvatarWithFallback,
 } from './avatar-presets';
+import { sanitizeAvatarRef, type SafeAvatarUrl } from './avatar-ref';
 import { BotAvatar } from './BotAvatar';
 
 describe('bot avatar system', () => {
@@ -27,16 +28,17 @@ describe('bot avatar system', () => {
     ];
 
     for (const [key, alias] of pairs) {
-      const byKey = resolveBotAvatarSrc(key);
-      const byAlias = resolveBotAvatarSrc(alias);
+      const byKey: SafeAvatarUrl | null = sanitizeAvatarRef(key);
+      const byAlias = sanitizeAvatarRef(alias);
       expect(byKey).toBeTruthy();
       expect(byAlias).toBe(byKey);
+      expect(resolveBotAvatarSrc(key)).toBe(byKey);
       expect(normalizeBotAvatarPresetKey(alias)).toBe(key);
     }
 
-    expect(resolveBotAvatarSrc(null)).toBeNull();
-    expect(resolveBotAvatarSrc(undefined)).toBeNull();
-    expect(resolveBotAvatarSrc('preset:unknown')).toBeNull();
+    expect(sanitizeAvatarRef(null)).toBeNull();
+    expect(sanitizeAvatarRef(undefined)).toBeNull();
+    expect(sanitizeAvatarRef('preset:unknown')).toBeNull();
   });
 
   it('deterministically resolves C04 illustration fallback and honors explicit preset or custom URL', () => {
@@ -163,6 +165,10 @@ describe('bot avatar system', () => {
       'https://cdn.example.com/a\x00.png',
     ];
     for (const bad of blocked) {
+      expect(
+        sanitizeAvatarRef(bad),
+        `expected blocked by sanitizeAvatarRef: ${bad.slice(0, 60)}`,
+      ).toBeNull();
       expect(
         resolveBotAvatarSrc(bad),
         `expected blocked: ${bad.slice(0, 60)}`,

@@ -222,8 +222,8 @@ function LiveAppSidebarInner({
     };
   }, []);
 
-  // 严格对称避让 Electron 原生浏览器：仅非固定悬停展开或主机弹层激活期间持有避让计数，关闭或卸载归零。
-  useNativeBrowserOcclusion((!pinned && hoverPeek) || hostMenuOpen);
+  // 严格对称避让 Electron 原生浏览器：非固定悬停展开期间持有避让计数（主机弹层由共享 Popover 原语内置遮挡托管）。
+  useNativeBrowserOcclusion(!pinned && hoverPeek);
 
   const botsData = useChromeBots(api, botsOverride);
   const foldersData = useChromeBotFolders(api, foldersOverride);

@@ -90,6 +90,7 @@ import { describeError } from '@/lib/errors';
 import { translate } from '@/lib/i18n';
 import { navigateTo } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   matchNavHistoryShortcut,
   matchNavMouseButton,
@@ -241,9 +242,8 @@ export function LiveDeckOverlay() {
 
   // 捕获阶段拦截返回快捷键（⌘[ / Alt+←）与鼠标返回侧键（button === 3）：
   // 存在前景模态弹窗（dialog !== null）时放行；复用 store 跨源去重直接关闭一叠
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
+  useGlobalKeydown(
+    (event) => {
       if (getOverlaysState().dialog !== null) return;
       const direction = matchNavHistoryShortcut(event, { mac: isMac() });
       if (direction === 'back') {
@@ -251,7 +251,18 @@ export function LiveDeckOverlay() {
         event.stopImmediatePropagation();
         goBackOrCloseDeck('keydown');
       }
-    };
+    },
+    {
+      enabled: open,
+      capture: true,
+      allowDefaultPrevented: true,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
+
+  useEffect(() => {
+    if (!open) return;
     const onMouseUp = (event: MouseEvent) => {
       if (getOverlaysState().dialog !== null) return;
       const direction = matchNavMouseButton(event);
@@ -261,10 +272,8 @@ export function LiveDeckOverlay() {
         goBackOrCloseDeck('mouse');
       }
     };
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('mouseup', onMouseUp, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mouseup', onMouseUp, true);
     };
   }, [goBackOrCloseDeck, open]);
