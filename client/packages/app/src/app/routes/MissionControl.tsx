@@ -1,13 +1,18 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { usePaneActive } from '@/components/layouts';
 import { paths } from '@/config/paths';
-import { useAttention } from '@/features/approvals';
+import {
+  extractMemoryCandidateFromInbox,
+  useAttention,
+} from '@/features/approvals';
 import {
   invalidateWorkItemQueries,
   useBots,
+  useProjects,
+  useShell,
   useWorkItemInfiniteList,
   useWorkItemRealtimeSync,
   useWorkItems,
@@ -60,8 +65,46 @@ export default function MissionControlRoute() {
   const [debouncedQuery, setDebouncedQuery] = useState('');
 
   const isSearchMode = debouncedQuery.length > 0;
+  const shell = useShell();
   const { bots } = useBots({ include_paused: true });
+  const { projects } = useProjects();
   const attention = useAttention();
+
+  const memoryCandidateInboxQuery = useQuery({
+    queryKey: ['inbox', 'memory-candidates', 'pending'] as const,
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('Disconnected');
+      return shell.api.listInbox(
+        {
+          state: 'pending',
+          kind: 'memory_candidate',
+          limit: 20,
+        },
+        signal,
+      );
+    },
+    enabled: shell !== null,
+    staleTime: 10_000,
+  });
+
+  const pendingMemoryCandidates = useMemo(() => {
+    const items = memoryCandidateInboxQuery.data?.items ?? [];
+    if (items.length === 0) return [];
+    const botNameById = new Map(bots.map((b) => [b.id, b.name]));
+    const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+    return items.map((item) => {
+      const payload =
+        typeof item.payload === 'object'
+          ? (item.payload as Record<string, unknown>)
+          : {};
+      const pid =
+        typeof payload.project_id === 'string' ? payload.project_id : '';
+      return extractMemoryCandidateFromInbox(item, {
+        botName: botNameById.get(item.bot_id) ?? item.bot_id,
+        projectName: pid ? (projectNameById.get(pid) ?? pid) : null,
+      });
+    });
+  }, [bots, memoryCandidateInboxQuery.data?.items, projects]);
 
   const itemsQuery = useWorkItemInfiniteList({
     q: debouncedQuery || undefined,
@@ -181,6 +224,7 @@ export default function MissionControlRoute() {
       onScopeChange={setScope}
       onDebouncedQueryChange={setDebouncedQuery}
       onChatWithBot={handleChatWithBot}
+      memoryCandidates={pendingMemoryCandidates}
     />
   );
 }

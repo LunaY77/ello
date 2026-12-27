@@ -49,6 +49,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   DeckDialog,
+  MemoryCandidateCard,
   formatSelectedOptionLabels,
   getNextDeckItemId,
   isDeckOpenable,
@@ -123,6 +124,7 @@ export function MissionControlPage({
   onFollowUpSubmit,
   onOverflowAction,
   onJumpToSource,
+  memoryCandidates = [],
   className,
 }: MissionControlPageProps) {
   const { locale, pick } = useI18n();
@@ -777,11 +779,19 @@ export function MissionControlPage({
     return targetId ? (botsById.get(targetId) ?? null) : null;
   }, [botsById, selectedBotIds]);
 
+  const visibleMemoryCandidates = useMemo(() => {
+    if (memoryCandidates.length === 0) return [];
+    if (selectedBotIds.length === 0) return memoryCandidates;
+    const allowed = new Set(selectedBotIds);
+    return memoryCandidates.filter((c) => allowed.has(c.botId));
+  }, [memoryCandidates, selectedBotIds]);
+
   const showAllClearStrip =
     !loading &&
     !hasError &&
     !isSearchMode &&
     needsYouCount === 0 &&
+    visibleMemoryCandidates.length === 0 &&
     totalSectionRows > 0;
 
   const bucketLabel = (bucket: MissionControlBucket): string => {
@@ -838,6 +848,28 @@ export function MissionControlPage({
             searchInputRef={searchInputRef}
             headingLevel={headingLevel}
           />
+
+          {/* 待审批记忆草稿（kind === 'memory_candidate'） */}
+          {visibleMemoryCandidates.length > 0 ? (
+            <section
+              aria-label={pick({
+                zh: '待审批记忆草稿',
+                en: 'Pending memory candidates',
+              })}
+              data-testid="mc-memory-candidates"
+              className="flex flex-col gap-2"
+            >
+              <div className="px-1 text-2xs font-medium text-muted-foreground">
+                {pick({
+                  zh: `待审批记忆草稿 (${visibleMemoryCandidates.length})`,
+                  en: `Pending memory candidates (${visibleMemoryCandidates.length})`,
+                })}
+              </div>
+              {visibleMemoryCandidates.map((cand) => (
+                <MemoryCandidateCard key={cand.inboxItemId} candidate={cand} />
+              ))}
+            </section>
+          ) : null}
 
           {/* All clear 安静绿勾条（仅当 0 待处理且存在进行中/等待中/已规划工作项时渲染，避免与全局 0 任务空态重复） */}
           {showAllClearStrip ? (

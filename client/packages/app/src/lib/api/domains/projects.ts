@@ -3,12 +3,18 @@ import type {
   CloneJob,
   DirectoryListing,
   ListeningPortListResponse,
+  MemoryRebuildResponse,
+  MemoryTopicDetail,
   Project,
   ProjectCloneRequest,
   ProjectCreateRequest,
   ProjectInitRequest,
   ProjectInitResponse,
   ProjectListResponse,
+  ProjectMemoryList,
+  ProjectMemoryTopicArchiveRequest,
+  ProjectMemoryTopicPatchRequest,
+  ProjectMemoryTopicPutRequest,
   ProjectPatchRequest,
   ProjectReposResponse,
   Worktree,
@@ -270,6 +276,116 @@ export function createProjectsApi(transport: ApiTransport) {
       return transport.unwrap(
         transport.client.GET('/v1/worktrees/{wid}/ports', {
           params: { path: { wid }, query: { refresh } },
+          signal,
+        }),
+      );
+    },
+
+    listProjectMemory: (
+      projectId: string,
+      query: {
+        cursor?: string | null;
+        limit?: number;
+        include_archived?: boolean;
+      } = {},
+      signal?: AbortSignal,
+    ): Promise<ProjectMemoryList> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/projects/{project_id}/memory', {
+          params: { path: { project_id: projectId }, query },
+          signal,
+        }),
+      );
+    },
+
+    getProjectMemoryTopic: (
+      projectId: string,
+      topic: string,
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/projects/{project_id}/memory/{topic}', {
+          params: { path: { project_id: projectId, topic } },
+          signal,
+        }),
+      );
+    },
+
+    putProjectMemoryTopic: (
+      projectId: string,
+      topic: string,
+      body: ProjectMemoryTopicPutRequest,
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.PUT('/v1/projects/{project_id}/memory/{topic}', {
+          params: { path: { project_id: projectId, topic } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    patchProjectMemoryTopic: (
+      projectId: string,
+      topic: string,
+      body: ProjectMemoryTopicPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.POST(
+          '/v1/projects/{project_id}/memory/{topic}/patch',
+          {
+            params: { path: { project_id: projectId, topic } },
+            body,
+            signal,
+          },
+        ),
+      );
+    },
+
+    archiveProjectMemoryTopic: (
+      projectId: string,
+      topic: string,
+      body: ProjectMemoryTopicArchiveRequest = {},
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.POST(
+          '/v1/projects/{project_id}/memory/{topic}/archive',
+          {
+            params: { path: { project_id: projectId, topic } },
+            body,
+            signal,
+          },
+        ),
+      );
+    },
+
+    deleteProjectMemoryTopic: (
+      projectId: string,
+      topic: string,
+      expectedRevision: string,
+      signal?: AbortSignal,
+    ): Promise<void> => {
+      return transport.unwrapVoid(
+        transport.client.DELETE('/v1/projects/{project_id}/memory/{topic}', {
+          params: {
+            path: { project_id: projectId, topic },
+            query: { expected_revision: expectedRevision },
+          },
+          signal,
+        }),
+      );
+    },
+
+    rebuildProjectMemory: (
+      projectId: string,
+      signal?: AbortSignal,
+    ): Promise<MemoryRebuildResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/projects/{project_id}/memory/rebuild', {
+          params: { path: { project_id: projectId } },
           signal,
         }),
       );

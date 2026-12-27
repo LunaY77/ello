@@ -999,6 +999,7 @@ export function parseMemoryIndexFacts(
       body = dated[2].trim();
     }
 
+    let topicSlug: string | undefined;
     const withSource = body.match(SOURCE_SUFFIX_RE);
     if (withSource && withSource[1] && withSource[2]) {
       body = withSource[1].trim();
@@ -1010,11 +1011,11 @@ export function parseMemoryIndexFacts(
         const desc = (topicLink[3] ?? '').trim();
         body = desc ? `${slugName} — ${desc}` : slugName;
         source = { zh: '主题索引', en: 'Topic index' };
+        topicSlug = stripMdSuffix(slugName);
       }
     }
 
-    // 使用内容哈希 + 相同行出现次序生成稳定 ID，确保删除某行后其余行 ID 不漂移，
-    // 从而让 6s 遗忘撤销条在受控后端回写刷新后保持稳定展示。
+    // 使用内容哈希 + 相同行出现次序生成稳定 ID，确保操作后其余行 ID 不漂移。
     const occurrence = occurrenceByRawLine.get(rawLine) ?? 0;
     occurrenceByRawLine.set(rawLine, occurrence + 1);
 
@@ -1024,6 +1025,7 @@ export function parseMemoryIndexFacts(
         date,
         text: body,
         source,
+        ...(topicSlug ? { topicSlug } : {}),
       },
       rawLine,
       lineIndex,
@@ -1110,6 +1112,19 @@ function mapMemoryTypeCategory(type: MemoryTopicItem['type']): LocalizedText {
   }
 }
 
+function normalizeTopicStatus(
+  raw?: string | null,
+): 'active' | 'archived' | 'superseded' {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'archived':
+      return 'archived';
+    case 'superseded':
+      return 'superseded';
+    default:
+      return 'active';
+  }
+}
+
 /** 将 `GET /v1/bots/{id}/memory` 摘要与按需拉取的详情合并为 `BotConfigTopicNote[]`。 */
 export function mapTopicNotesToConfigItems(
   items: readonly MemoryTopicItem[],
@@ -1124,26 +1139,36 @@ export function mapTopicNotesToConfigItems(
       lines: countDocumentLines(body),
       updatedAt: formatShortTimestamp(detail?.updated_at ?? item.updated_at),
       locked: (detail?.maintenance ?? item.maintenance) === 'manual',
+      status: normalizeTopicStatus(detail?.status ?? item.status),
+      supersededBy: detail?.superseded_by ?? item.superseded_by ?? null,
+      source: detail?.source ?? item.source,
+      codeRefs: detail?.code_refs ?? item.code_refs,
       content: body,
     };
   });
 }
 
-/** 将授权项目共享记忆列表与详情合并为只读 `BotConfigProjectMemory[]`。 */
+/** 将授权项目共享记忆列表与详情合并为 `BotConfigProjectMemory[]`（含 `member` 可写标识）。 */
 export function mapProjectMemoryToConfigItems(
   entries: readonly {
+    readonly projectId?: string;
     readonly projectName: string;
+    readonly writable?: boolean;
     readonly item: MemoryTopicItem;
     readonly detail?: MemoryTopicDetail;
   }[],
 ): readonly BotConfigProjectMemory[] {
-  return entries.map(({ projectName, item, detail }) => {
+  return entries.map(({ projectId, projectName, writable, item, detail }) => {
     const body = detail?.body ?? item.description;
     return {
+      ...(projectId ? { projectId } : {}),
       project: projectName,
       slug: `${item.name}.md`,
       updatedAt: formatShortTimestamp(detail?.updated_at ?? item.updated_at),
       lines: countDocumentLines(body),
+      writable: writable ?? false,
+      status: normalizeTopicStatus(detail?.status ?? item.status),
+      source: detail?.source ?? item.source,
       content: body,
     };
   });

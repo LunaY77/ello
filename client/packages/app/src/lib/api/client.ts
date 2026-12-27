@@ -107,9 +107,14 @@ export class ApiClient {
   readonly revokeBotProject: BotsApi['revokeBotProject'];
   readonly getBotSoul: BotsApi['getBotSoul'];
   readonly putBotSoul: BotsApi['putBotSoul'];
+  readonly getBotMemoryIndex: BotsApi['getBotMemoryIndex'];
   readonly listBotMemory: BotsApi['listBotMemory'];
   readonly getBotMemoryTopic: BotsApi['getBotMemoryTopic'];
   readonly putBotMemoryTopic: BotsApi['putBotMemoryTopic'];
+  readonly patchBotMemoryTopic: BotsApi['patchBotMemoryTopic'];
+  readonly archiveBotMemoryTopic: BotsApi['archiveBotMemoryTopic'];
+  readonly restoreBotMemoryTopic: BotsApi['restoreBotMemoryTopic'];
+  readonly rebuildBotMemory: BotsApi['rebuildBotMemory'];
   readonly deleteBotMemoryTopic: BotsApi['deleteBotMemoryTopic'];
   readonly listBotMemoryTidyRuns: BotsApi['listBotMemoryTidyRuns'];
   readonly getBotMemoryTidyRun: BotsApi['getBotMemoryTidyRun'];
@@ -138,6 +143,13 @@ export class ApiClient {
   readonly wakeWorktree: ProjectsApi['wakeWorktree'];
   readonly handoverWorktree: ProjectsApi['handoverWorktree'];
   readonly listWorktreePorts: ProjectsApi['listWorktreePorts'];
+  readonly listProjectMemory: ProjectsApi['listProjectMemory'];
+  readonly getProjectMemoryTopic: ProjectsApi['getProjectMemoryTopic'];
+  readonly putProjectMemoryTopic: ProjectsApi['putProjectMemoryTopic'];
+  readonly patchProjectMemoryTopic: ProjectsApi['patchProjectMemoryTopic'];
+  readonly archiveProjectMemoryTopic: ProjectsApi['archiveProjectMemoryTopic'];
+  readonly deleteProjectMemoryTopic: ProjectsApi['deleteProjectMemoryTopic'];
+  readonly rebuildProjectMemory: ProjectsApi['rebuildProjectMemory'];
 
   // ---- D. 工作区研发工具与 PTY 终端 ----
   readonly getWorktreeTree: WorkspaceApi['getWorktreeTree'];
@@ -305,9 +317,14 @@ export class ApiClient {
     this.revokeBotProject = bots.revokeBotProject;
     this.getBotSoul = bots.getBotSoul;
     this.putBotSoul = bots.putBotSoul;
+    this.getBotMemoryIndex = bots.getBotMemoryIndex;
     this.listBotMemory = bots.listBotMemory;
     this.getBotMemoryTopic = bots.getBotMemoryTopic;
     this.putBotMemoryTopic = bots.putBotMemoryTopic;
+    this.patchBotMemoryTopic = bots.patchBotMemoryTopic;
+    this.archiveBotMemoryTopic = bots.archiveBotMemoryTopic;
+    this.restoreBotMemoryTopic = bots.restoreBotMemoryTopic;
+    this.rebuildBotMemory = bots.rebuildBotMemory;
     this.deleteBotMemoryTopic = bots.deleteBotMemoryTopic;
     this.listBotMemoryTidyRuns = bots.listBotMemoryTidyRuns;
     this.getBotMemoryTidyRun = bots.getBotMemoryTidyRun;
@@ -335,6 +352,13 @@ export class ApiClient {
     this.wakeWorktree = projects.wakeWorktree;
     this.handoverWorktree = projects.handoverWorktree;
     this.listWorktreePorts = projects.listWorktreePorts;
+    this.listProjectMemory = projects.listProjectMemory;
+    this.getProjectMemoryTopic = projects.getProjectMemoryTopic;
+    this.putProjectMemoryTopic = projects.putProjectMemoryTopic;
+    this.patchProjectMemoryTopic = projects.patchProjectMemoryTopic;
+    this.archiveProjectMemoryTopic = projects.archiveProjectMemoryTopic;
+    this.deleteProjectMemoryTopic = projects.deleteProjectMemoryTopic;
+    this.rebuildProjectMemory = projects.rebuildProjectMemory;
 
     this.getWorktreeTree = workspace.getWorktreeTree;
     this.getWorktreeFile = workspace.getWorktreeFile;
