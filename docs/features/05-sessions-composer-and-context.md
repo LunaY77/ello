@@ -262,13 +262,13 @@ erDiagram
 | `PATCH /v1/sessions/{sid}` / `DELETE /v1/sessions/{sid}` | `local_admin`, `ui_client` | `api:write`（幂等） | 乐观锁更新标题/置顶/静音/已读水位/会话级运行覆盖 / 停止运行并彻底删除会话。 |
 | `GET /v1/sessions/{sid}/records` | `local_admin`, `ui_client` | `api:read` | 支持 `after_seq`、`before_seq` 与居中窗口 `around_seq`（配 `before_limit`/`after_limit`）读取 `.v4.jsonl` 记录。 |
 | `POST /v1/sessions/{sid}/messages` | `local_admin`, `ui_client` | `api:write`（幂等） | 提交多模态用户输入与批注，返回 HTTP `202 Accepted`（`started`/`steered`/`queued`）。 |
-| `GET` / `PATCH` / `DELETE /v1/sessions/{sid}/queue[/{qid}]` | `local_admin`, `ui_client` | `api:read` / `api:write` | 查看排队消息、在出队前修改内容/模式或撤回排队项。 |
+| `GET /v1/sessions/{sid}/queue`<br>`PATCH` / `DELETE /v1/sessions/{sid}/queue/{qid}` | `local_admin`, `ui_client` | `api:read` / `api:write` | 查看排队消息、在出队前修改内容/模式或撤回排队项。 |
 | `POST /v1/sessions/{sid}/queue/{qid}/promote` | `local_admin`, `ui_client` | `api:write`（幂等） | 提权插队（支持 `interrupt=true` 打断当前运行立即派发），返回真实 `promote_outcome`。 |
-| `POST /v1/sessions/{sid}/stop`（别名 `/cancel`） / `/resume` | `local_admin`, `ui_client` | `api:write`（幂等） | 优雅终止当前活跃 Run / 从中断或失败处续跑（可选切换 `fallback_model`）。 |
+| `POST /v1/sessions/{sid}/stop`（别名 `POST /v1/sessions/{sid}/cancel`）<br>`POST /v1/sessions/{sid}/resume` | `local_admin`, `ui_client` | `api:write`（幂等） | 优雅终止当前活跃 Run / 从中断或失败处续跑（可选切换 `fallback_model`）。 |
 | `POST /v1/sessions/{sid}/compact` | `local_admin`, `ui_client` | `api:write`（幂等） | 手动执行上下文压缩，返回 `tokens_before`、`tokens_after`、`saved_tokens` 与摘要预览。 |
-| `POST /v1/sessions/{sid}/rewind` / `/restore` | `local_admin`, `ui_client` | `api:write`（幂等） | 非破坏性时光回退至指定节点之前（可选 `revert_files`） / 按 `rewind_id` 原子复原。 |
-| `POST /v1/sessions/{sid}/fork` / `GET .../branches` | `local_admin`, `ui_client` | `api:write` / `api:read` | 从头节点或任意历史节点分叉（含 `btw` 旁问） / 查询按分叉锚点分组的兄弟分支族谱。 |
-| `POST /v1/sessions/{sid}/promote` / `.../side-chats/{side_id}/merge[-preview]` | `local_admin`, `ui_client` | `api:write`（幂等） | 将临时 `btw` 旁问转正为持久会话 / 蒸馏旁问结论预览并合并回父会话。 |
+| `POST /v1/sessions/{sid}/rewind`<br>`POST /v1/sessions/{sid}/restore` | `local_admin`, `ui_client` | `api:write`（幂等） | 非破坏性时光回退至指定节点之前（可选 `revert_files`） / 按 `rewind_id` 原子复原。 |
+| `POST /v1/sessions/{sid}/fork`<br>`GET /v1/sessions/{sid}/branches` | `local_admin`, `ui_client` | `api:write` / `api:read` | 从头节点或任意历史节点分叉（含 `btw` 旁问） / 查询按分叉锚点分组的兄弟分支族谱。 |
+| `POST /v1/sessions/{sid}/promote`<br>`POST /v1/sessions/{sid}/side-chats/{side_id}/merge-preview`<br>`POST /v1/sessions/{sid}/side-chats/{side_id}/merge` | `local_admin`, `ui_client` | `api:write`（幂等） | 将临时 `btw` 旁问转正为持久会话 / 蒸馏旁问结论预览并合并回父会话。 |
 | `GET /v1/sessions/{sid}/prompt-preview` | `local_admin`, `ui_client` | `api:read` | 实时生成与运行态一致的脱敏 Host System Prompt 分层透视图（`PromptPreviewView`）。 |
 
 ### 5.2 Per-Session SSE 实时流（`GET /v1/sessions/{sid}/stream`）
@@ -285,7 +285,7 @@ ello session list --bot developer --limit 20
 
 # 创建新会话、发送消息、流式订阅输出与强停当前活跃运行
 ello session new --bot developer --title '排查连接池慢查询'
-ello session send sess_01JXYZ... --text '请先检查 WriterDB 慢事务告警阈值' --idempotency-key msg-001
+ello session send sess_01JXYZ... --body '请先检查 WriterDB 慢事务告警阈值' --idempotency-key msg-001
 ello session stream sess_01JXYZ...
 ello session stop sess_01JXYZ...
 

@@ -36,7 +36,7 @@ Ello 在工具装配层划分出两道清晰边界：
 | 8 | `memory_read` | 只读并发 | 随 `ctx` | — | `name` (省略列目录摘要，传入读指定主题全文，支持 `project:<topic>`) | 调用注入的 `MemoryStore` 读取 Bot 或关联 Project 的两层记忆（详见 [两层记忆、`SOUL.md` 与整理](../features/11-layered-memory-soul-and-tidying.md)） |
 | 9 | `memory_write` | **串行写** | 随 `ctx` | `name`, `description`, `type`, `body` | `scope` (`global`\|`project`), `expected_revision` | `type` 限定 `user\|feedback\|project\|reference`；带 `expected_revision` 乐观锁创建或更新主题文件，未变更时幂等返回 `unchanged: true` |
 | 10 | `memory_delete` | **串行写** | 随 `ctx` | `name`, `expected_revision` | — | 校验乐观锁 `expected_revision` 一致后删除目标记忆主题，防并发误删新写入内容 |
-| 11 | `plan_update` | **串行写** | 随 `ctx` | `steps` (`[{title, status}]`) | `status` (`pending\|in_progress\|done\|blocked`) | 原子替换 `compaction.WorkingLedger` 中的结构化步骤进度，确保多轮上下文压缩后当前执行计划完整留存 |
+| 11 | `plan_update` | **串行写** | 随 `ctx` | `steps` (`[{title, status?}]`) | `steps[].status` (`pending\|in_progress\|done\|blocked`，默认 `pending`) | 原子替换 `compaction.WorkingLedger` 中的结构化步骤进度，确保多轮上下文压缩后当前执行计划完整留存 |
 | 12 | `skill` | 只读并发 | 随 `ctx` | `skill` (技能名称) | — | 按控制面五级覆盖顺序读取目标 `SKILL.md` 正文与基准目录路径；未命中时返回可用技能列表辅助模型自纠错 |
 
 ### 2.2 `pkg/agent/builtin` 5 个条件注入工具与 `harness/native` 5 个域控制工具

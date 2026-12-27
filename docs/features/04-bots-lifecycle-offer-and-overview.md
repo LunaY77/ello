@@ -209,12 +209,12 @@ erDiagram
 | `GET /v1/bots/{bot_id}` | `local_admin`, `ui_client` | `api:read` | 获取完整 `BotDetailView`（含 `runtime_summary` 与 `memory_stats`）。 |
 | `PATCH /v1/bots/{bot_id}` | `local_admin`, `ui_client` | `api:write`（幂等） | 携带 `expected_revision` 局部更新身份、模型、权限、目录授权或文件夹位置。 |
 | `DELETE /v1/bots/{bot_id}` | `local_admin`, `ui_client` | `api:write`（幂等） | `mode=archive`（默认软归档）或 `mode=hard`（配合 `reassign_to_bot_id` 或 `allow_orphan_archive=true`）。 |
-| `POST /v1/bots/{bot_id}/pause` / `resume` | `local_admin`, `ui_client` | `api:write`（幂等） | 暂停或恢复指定 Bot 的后台自动唤醒与调度。 |
-| `POST /v1/bots/{bot_id}/mute` / `unmute` | `local_admin`, `ui_client` | `api:write`（幂等） | 切换指定 Bot 的桌面通知静音开关。 |
+| `POST /v1/bots/{bot_id}/pause`<br>`POST /v1/bots/{bot_id}/resume` | `local_admin`, `ui_client` | `api:write`（幂等） | 暂停或恢复指定 Bot 的后台自动唤醒与调度。 |
+| `POST /v1/bots/{bot_id}/mute`<br>`POST /v1/bots/{bot_id}/unmute` | `local_admin`, `ui_client` | `api:write`（幂等） | 切换指定 Bot 的桌面通知静音开关。 |
 | `POST /v1/bots/{bot_id}/home-session/reset` | `local_admin`, `ui_client` | `api:write`（幂等） | 归档当前主对话并原子生成新主对话（支持 `force_stop`）。 |
-| `GET` / `PUT` / `DELETE /v1/bots/{bot_id}/projects[/{project_id}]` | `local_admin`, `ui_client` | `api:read` / `api:write` | 查询、授予（`member`\|`readonly`）或撤销 Bot 对项目的访问授权。 |
+| `GET /v1/bots/{bot_id}/projects`<br>`PUT` / `DELETE /v1/bots/{bot_id}/projects/{project_id}` | `local_admin`, `ui_client` | `api:read` / `api:write` | 查询、授予（`member`\|`readonly`）或撤销 Bot 对项目的访问授权。 |
 | `POST /v1/bots/offer` | `agent_run` | `approvals:write`（幂等） | Agent 在当前会话内提交建 Bot 提案卡（返回 HTTP `201 Created` 与 `offer_id`）。 |
-| `GET /v1/bots/offers[/{offer_id}]` / `POST .../cancel` | `agent_run` | `approvals:read` / `write` | Agent 查询或主动撤回当前会话内由自己发起的建 Bot 提案。 |
+| `GET /v1/bots/offers`<br>`GET /v1/bots/offers/{offer_id}`<br>`POST /v1/bots/offers/{offer_id}/cancel` | `agent_run` | `approvals:read` / `approvals:write` | Agent 查询或主动撤回当前会话内由自己发起的建 Bot 提案。 |
 | `POST /v1/sessions/{sid}/bot-offers/{offer_id}` | `local_admin`, `ui_client` | `api:write`（幂等） | 人类批准（支持 `override_proposal` 覆写参数并单事务建 Bot）或拒绝提案（亦可经统一 `POST /v1/inbox/{item_id}/resolve` 处理）。 |
 
 ### 5.2 实时流事件与 `ello bot` CLI 契约
@@ -226,16 +226,16 @@ erDiagram
   # 列举所有活跃 Bot（可被人类或运行中的 Agent 调用）
   ello bot list --fields id,name,role,default_harness_id
 
-  # 宿主机管理员直接创建或归档删除 Bot
+  # 宿主机管理员直接创建或归档删除 Bot（删除操作强制要求显式 --yes）
   ello bot create --name qa-runner --role '端到端回归测试工程师' --harness codex
-  ello bot delete qa-runner
+  ello bot delete qa-runner --yes
 
   # 运行中 Agent 通过 --offer 发起 Bot 创建提案（调 POST /v1/bots/offer）
   ello bot create --offer --name qa-runner --role '端到端回归测试工程师' --harness codex
 
   # 读取当前人设，或由运行中 Agent 提交/撤回 SOUL.md 修改提案
   ello bot soul show --bot developer
-  ello bot soul propose-edit --file ./proposed-soul.md --reason '补充测试门禁约定'
+  ello bot soul propose-edit --content-file ./proposed-soul.md --reason '补充测试门禁约定'
   ello bot soul cancel inb_01JXYZ...
   ```
   退出码：`0` 成功；`2` 名称含非法字符或硬删除未传过户策略；`3` 越权调用宿主机专属管理操作（如 `agent_run` 调用 `bot delete`，或非 `agent_run` 宿主机受限令牌调用不带 `--offer` 的 `bot create`）；`4` 目标 Bot 不存在；`5` `agent_run` 下调用 `bot create` 漏传 `--offer`（`reason: offer_required`）、同名活跃 Bot 已存在、提案已终结或 `expected_revision` 冲突。

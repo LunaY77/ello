@@ -69,7 +69,7 @@ sequenceDiagram
 
         User->>UI: 在 .security-surface 隔离面审阅完整命令与风险原因，点击「允许执行」
         UI->>Inbox: POST /v1/inbox/{item_id}/resolve (decision="allow", expected_args_hash, expected_revision)
-        Inbox->>Inbox: WriteTx 恒定时间核验 stored args_hash == expected_args_hash，CAS 更新 state="approved"
+        Inbox->>Inbox: WriteTx 恒定时间核验 stored args_hash == expected_args_hash，CAS 更新 state="resolved" (outcome="approved")
         Inbox-->>UI: Global SSE + Session SSE approval.resolved (原位更新卡片终态)
         Inbox-->>Harness: 在线流直接回调放行 (resumed_via="inline")，或重启后触发 trigger_kind="approval_resume" 新 Run
     end
@@ -110,22 +110,22 @@ sequenceDiagram
 | **`computer_foreground`** | 抢占宿主机前台焦点的桌面 GUI 操作 | **是** | `allow` → `approved`；`deny` → `denied` |
 | **`choice`** | `POST /v1/ask` 结构化单选/多选业务提问 | 存摘要防篡改 | 提交 `selected_option_ids` / `note` → `selected`；`dismiss` → `dismissed` |
 | **`browser_handoff`** | 网页遇到登录/CAPTCHA/Passkey/支付需人工接手 | 存摘要防篡改 | 人类接管完成后点 `completed` → `approved`；`cancel` → `denied` |
-| **`soul_edit`** | Bot 调用 `POST /v1/bots/soul/propose` 提议修改 `SOUL.md` | 存摘要 + `base_sha256` | `accept`（校验 `SOUL.md` 未并发漂移并原子写盘）→ `approved`；`reject` → `denied` |
-| **`bot_offer`** | Bot 调用 `POST /v1/bots/offer` 提议新建协作 Bot | 存摘要防篡改 | `accept`（支持 `override_proposal` 单事务建 Bot）→ `approved`；`reject` → `denied` |
-| **`memory_candidate`** | 记忆提取候选条目待人工确认入库 | 存摘要防篡改 | `accept`（支持 `edited_body`）→ `approved`；`ignore` → `dismissed` |
-| **`fail`** | 关键后台自动化或外部投递异常需人工处置 | 存摘要防篡改 | `retry` → `approved`；`ignore` / `cancel` → `dismissed` |
+| **`soul_edit`** | Bot 调用 `POST /v1/bots/soul/propose` 提议修改 `SOUL.md` | 存摘要 + `base_sha256` | `allow` / `approve`（可选 `force: true` 跳过并发基线拦截并原子写盘）→ `approved`；`deny` / `reject` → `denied` |
+| **`bot_offer`** | Bot 调用 `POST /v1/bots/offer` 提议新建协作 Bot | 存摘要防篡改 | `accept` / `approve` / `allow`（支持 `override_proposal` 单事务建 Bot）→ `approved`；`reject` / `deny` → `denied`；`dismiss` → `dismissed` |
+| **`memory_candidate`** | 记忆提取候选条目待人工确认入库 | 存摘要防篡改 | `accept` / `edit_accept`（配 `edited_body`）→ `approved`；`reject` → `denied` |
+| **`fail`** | 关键后台自动化或外部投递异常需人工处置 | 存摘要防篡改 | `retry` / `mark_handled` → `approved`；`ignore` → `dismissed` |
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending: "CreateItem (校验 Payload + 计算规范化 SHA-256 args_hash)"
 
-    pending --> approved: "人类批准 (cmd / browser_write / computer_foreground / soul_edit / bot_offer / handoff)"
-    pending --> rejected: "人类拒绝 (deny / reject)"
-    pending --> resolved: "人类提交选项或处置动作 (choice / fail / memory_candidate)"
+    pending --> resolved: "人类批准或提交决议 (cmd / browser_write / computer_foreground / choice / browser_handoff / soul_edit / memory_candidate / fail)"
+    pending --> approved: "人类批准建 Bot 提案 (bot_offer 专属已批态，同事务原子建 Bot)"
+    pending --> rejected: "人类拒绝 (deny / reject / browser_handoff cancel)"
 
     pending --> superseded: "同工作项新提问覆盖旧提问"
     pending --> cancelled: "发起方 Agent 主动撤回 (ask cancel / soul cancel / offer cancel)"
-    pending --> ignored: "会话执行 Rewind 回退、强制重置主对话或手动忽略"
+    pending --> ignored: "忽略或作废 (choice dismissed / fail ignore / 会话 Rewind / 强制重置主对话)"
     pending --> expired: "当前时间超过 expires_at 截止时刻"
 ```
 
@@ -204,7 +204,7 @@ erDiagram
 | `POST /v1/inbox/{item_id}/resolve` | `local_admin`, `ui_client` | `api:write`（幂等） | 提交带 `kind` 区分的批复结果（支持 `expected_args_hash`、`expected_revision`、`decided_via`），返回 `{ item, outcome, resolution, resumed_via }`。 |
 | `PATCH /v1/sessions/{sid}` | `local_admin`, `ui_client` | `api:write`（幂等） | 更新 `permission_mode_override` 实时切换当前会话权限档位。 |
 | `PATCH /v1/bots/{bot_id}` / `PATCH /v1/settings` | `local_admin`, `ui_client` | `api:write`（幂等） | 更新 Bot 默认权限档位 `default_permission_mode` 或全局默认权限档位。 |
-| `POST /v1/bots/soul/propose` / `POST .../proposals/{id}/cancel` | `agent_run` | `approvals:write`（幂等） | 运行中 Agent 提交或撤回带 Unified Diff 的 `SOUL.md` 修改提案卡。 |
+| `POST /v1/bots/soul/propose`<br>`POST /v1/bots/soul/proposals/{inbox_item_id}/cancel` | `agent_run` | `approvals:write`（幂等） | 运行中 Agent 提交或撤回带 Unified Diff 的 `SOUL.md` 修改提案卡。 |
 
 > 注：`agent_run` 角色严禁调用 `POST /v1/inbox/{item_id}/resolve` 自己批准自己的权限卡（路由层直接拦截返回 `403 auth.host_token_required`）。
 

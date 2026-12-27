@@ -15,7 +15,7 @@
 ```yaml
 server:
   addr: "127.0.0.1:18421"          # 必填非空；默认 --refuse-public=true 拒绝直接绑定公网网卡
-  mode: "prod"                     # dev | prod | test
+  mode: "dev"                      # dev | prod | test（DefaultConfig 与 conf/dev.yaml 默认 dev；conf/prod.yaml 为 prod）
   sse_heartbeat_interval_ms: 15000 # 强校验 > 0：Global/Session SSE ': ping' 半开连接探测周期
   read_timeout_ms: 30000           # HTTP 请求头/体读超时（毫秒；Hijack WS 与 SSE 写流不受此截断）
   write_timeout_ms: 0              # 固定 0：不截断长连接 SSE 响应写出

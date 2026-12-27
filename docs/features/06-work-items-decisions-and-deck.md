@@ -203,12 +203,12 @@ erDiagram
 | `GET /v1/items` / `POST /v1/items` | `local_admin`, `ui_client`, `agent_run` | `items:read` / `items:write` | 游标分页查询工作项 / 创建扁平工作项（幂等）。 |
 | `GET /v1/items/{item_id}` | `local_admin`, `ui_client`, `agent_run` | `items:read` | 获取完整 `WorkItemDetailView`（含 `comments`、`links`、`artifacts`、`active_ask`、`github_pr_snapshot`）。 |
 | `PATCH /v1/items/{item_id}` / `DELETE /v1/items/{item_id}` | `local_admin`, `ui_client`, `agent_run` | `items:write`（幂等） | 乐观锁更新字段与状态（支持 `force` + `force_reason`） / 删除工作项。 |
-| `GET` / `POST /v1/items/{item_id}/comments` | `local_admin`, `ui_client`, `agent_run` | `items:read` / `items:write` | 分页读取时间线 / 追加评论、里程碑进度（`kind="progress"`）或回答提问。 |
-| `POST /v1/items/{item_id}/share` / `DELETE .../share/{bot_id}` | `local_admin`, `ui_client`, `agent_run` | `items:write`（幂等） | 授予或撤销其他命名 Bot 对该工作项的 `read` / `write` 共享访问权。 |
-| `POST` / `DELETE /v1/items/{item_id}/links[/{link_id}]` | `local_admin`, `ui_client`, `agent_run` | `items:write`（幂等） | 绑定或解绑外部 GitHub PR/Issue、会话、委派任务或网页标签引用。 |
-| `GET` / `POST /v1/items/{item_id}/artifacts`（及 `/metadata`） | `local_admin`, `ui_client`, `agent_run` | `items:read` / `items:write` | 列举、写入/注册或查询 `items/<item_id>/artifacts/` 下的共享交付产物。 |
-| `POST` / `GET /v1/items/{item_id}/attachments[/{filename}]` | `local_admin`, `ui_client`, `agent_run` | `items:write` / `items:read` | 上传评论附件（上限 `50 MiB`）或带 HTTP `Range` 分片流式下载附件。 |
-| `POST /v1/ask` / `GET /v1/ask` / `POST /v1/ask/{inbox_item_id}/cancel` | `agent_run` | `approvals:write` / `read` | 运行中 Agent 发起单选/多选业务提问（可选 `--wait` 与 `cancel_on_timeout`）、列举或主动撤回提问。 |
+| `GET /v1/items/{item_id}/comments`<br>`POST /v1/items/{item_id}/comments` | `local_admin`, `ui_client`, `agent_run` | `items:read` / `items:write` | 分页读取时间线 / 追加评论、里程碑进度（`kind="progress"`）或回答提问。 |
+| `POST /v1/items/{item_id}/share`<br>`DELETE /v1/items/{item_id}/share/{bot_id}` | `local_admin`, `ui_client`, `agent_run` | `items:write`（幂等） | 授予或撤销其他命名 Bot 对该工作项的 `read` / `write` 共享访问权。 |
+| `POST /v1/items/{item_id}/links`<br>`DELETE /v1/items/{item_id}/links/{link_id}` | `local_admin`, `ui_client`, `agent_run` | `items:write`（幂等） | 绑定或解绑外部 GitHub PR/Issue、会话、委派任务或网页标签引用。 |
+| `GET /v1/items/{item_id}/artifacts`<br>`GET /v1/items/{item_id}/artifacts/metadata`<br>`POST /v1/items/{item_id}/artifacts` | `local_admin`, `ui_client`, `agent_run` | `items:read` / `items:write` | 列举、查询元数据或写入/注册 `items/<item_id>/artifacts/` 下的共享交付产物。 |
+| `POST /v1/items/{item_id}/attachments`<br>`GET /v1/items/{item_id}/attachments/{filename}` | `local_admin`, `ui_client`, `agent_run` | `items:write` / `items:read` | 上传评论附件（上限 `50 MiB`）或带 HTTP `Range` 分片流式下载附件。 |
+| `POST /v1/ask`<br>`GET /v1/ask`<br>`POST /v1/ask/{inbox_item_id}/cancel` | `agent_run` | `approvals:write` / `approvals:read` | 运行中 Agent 发起单选/多选业务提问（可选 `--wait` 与 `cancel_on_timeout`）、列举或主动撤回提问。 |
 
 ### 5.2 实时流事件与 `ello items` / `ello ask` CLI 契约
 

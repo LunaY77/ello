@@ -195,7 +195,7 @@ flowchart TD
 | `401 auth.unauthenticated`（Web 连接页反复退回） | 连接地址填成了 `http://127.0.0.1:18421/v1`（多加了 `/v1`），或服务端运行在另一套 `--data-dir` | 地址统一填 `http://127.0.0.1:18421`；用 `ello doctor --ping` 核对 `data_dir` |
 | `403 auth.host_token_required` | 在 Agent 子进程环境（携带 `ELLO_RUN_TOKEN=ert_*`）中调用了 `ello token`、`ello logs`、`ello devices` 等宿主机专属命令 | `agent_run` 角色仅拥有 25 项最小 Scope（可调 100 个 RPC），宿主机运维操作须在宿主终端由 `local_admin` 执行 |
 | `409 common.revision_conflict` | 多端并发修改同一 Bot、`SOUL.md`、记忆或工作项导致 `expected_revision` / ETag 失配 | 重新读取最新实体拿到新 `revision` 后合并提交 |
-| `409 common.conflict`（`STALE_DISPATCH`） | 委派任务（`delegation_tasks`）已推进到新一轮 `active_dispatch_id`，旧派发会话仍尝试上报结果 | 单写围栏已生效，旧派发直接退出即可，无需重试 |
+| `409 common.conflict`（过期派发冲突） | 委派任务（`delegation_tasks`）已推进到新一轮 `active_dispatch_id`，旧派发会话仍尝试上报结果（`details` 含 `task_id`、`dispatch_id`、`active_dispatch_id`） | 单写围栏已生效，旧派发直接退出即可，无需重试 |
 | `502 harness.auth_required` / `connector.auth_error` | 外部引擎（`claude`/`codex`/`agy`）或飞书/GitHub 连接器凭据过期（注意：`origin: 'upstream'`，并非 Ello 控制面 401） | 按界面内联登录引导卡重新登录对应引擎，或更新连接器密钥 |
 | `503 session.stop_unknown` | 取消会话或释放委派锁时，底层子进程树尚未确认完全退出 | 控制面拒绝在进程存活未明时提前释放 `worktree_leases`，稍后调用 `ello delegate status` 或重试 `stop` |
 | `db_slow_transaction`（日志告警 `> 100ms`） | 在 `DBPair.WriteTx` 闭包内混入了网络请求、子进程调用或大目录扫描 | 将所有外部 IO 移出 `WriteTx`，写事务内只做纯 SQL 读写与组装 `OutboxEvent` |

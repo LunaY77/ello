@@ -44,7 +44,7 @@ sequenceDiagram
 
     Note over Worker,UI: 人类可在 PeekPane 围观流式输出，甚至直接向子会话发消息纠偏（不打扰主控）
     Worker->>Server: POST /v1/delegate/done (task_id, dispatch_id, status="completed", summary, artifacts)
-    Server->>DB: 校验 active_dispatch_id == dispatch_id (不匹配返 409 STALE_DISPATCH)
+    Server->>DB: 校验 active_dispatch_id == dispatch_id (不匹配返 409 common.conflict)
     Server->>DB: 同事务更新 task/dispatch="completed" + 释放 worktree_leases + 投递回执 bot_messages
     Server->>DB: 同事务调用 ResolveMatchingInTx 将 event_waits 置为 resolved_by_event (作废 1800s 闹钟)
     Server-->>UI: Global SSE swarm.task_updated + Session SSE 更新胶囊计数
@@ -103,13 +103,13 @@ stateDiagram-v2
 ### 3.2 四大并发防护与强一致性不变量
 
 1. **`active_dispatch_id` 原子单写围栏（防幽灵 Worker 写污染）**：
-   `delegation_tasks.active_dispatch_id` 指向当前唯一合法的派发尝试（`delegation_dispatches.id`）。当主控发起重派或改派时，`WriteTx` 原子将旧尝试标记为 `stale` 并把 `active_dispatch_id` 切向新尝试 `attempt + 1`。此后旧尝试若延迟调用 `POST /v1/delegate/done` 上报进度或结果，服务端比对 `dispatch_id != task.active_dispatch_id`，立即拒绝写入并返回 HTTP `409`（`reason = "STALE_DISPATCH"`）。嵌套委派同时受 `NestedWorkerMaxDepth = 4` 与单任务 `max_attempts <= 10`（默认 `3`）硬上限保护，阻断无限递归派单。
+   `delegation_tasks.active_dispatch_id` 指向当前唯一合法的派发尝试（`delegation_dispatches.id`）。当主控发起重派或改派时，`WriteTx` 原子将旧尝试标记为 `stale` 并把 `active_dispatch_id` 切向新尝试 `attempt + 1`。此后旧尝试若延迟调用 `POST /v1/delegate/done` 上报进度或结果，服务端比对 `dispatch_id != task.active_dispatch_id`，立即拒绝写入并返回扁平 RFC 9457 HTTP `409`（`code: "common.conflict"`，`details` 携带 `task_id`、`dispatch_id`、`active_dispatch_id`）。嵌套委派同时受 `NestedWorkerMaxDepth = 4` 与单任务 `max_attempts <= 10`（默认 `3`）硬上限保护，阻断无限递归派单。
 2. **4 种 `followup` 会话续跑模式与会话级局部模型覆盖**：
    调用 `POST /v1/delegate/followup` 时，服务端按目标会话真实状态返回明确的 `session_reuse_mode`：
-   - `live_reuse`：原目标会话正处于活跃可注入态，直接向原会话追加新指令；
-   - `resumed`：原目标会话处于休眠空闲态，原位唤醒并完整保留此前上下文与引擎线程句柄；
-   - `fresh_with_handoff`：改派给另一位 Bot 或原会话已归档不可用时，自动新建子会话并在首条上下文顶部注入前序进展交接摘要；
-   - `fresh_blank`：调用方显式传入 `--fresh`，彻底丢弃旧上下文开启全新空白子会话。
+   - `live_reuse`：未传 `--fresh`、目标仍是同一只 Bot 且原会话正处于活跃可注入态，直接向原会话追加新指令；
+   - `resumed`：未传 `--fresh`、目标仍是同一只 Bot 且原会话处于可恢复休眠态（原生引擎或未过期的外部 `harness_ref`），原位唤醒并完整保留此前上下文与引擎线程句柄；
+   - `fresh_with_handoff`：仅当未传 `--fresh`、目标仍是同一只 Bot 且原会话未归档（`!in.Fresh && sameBot && sess.ArchivedAt == nil`），但底层外部引擎无法直接续跑原线程时触发，自动新建子会话并在首条上下文顶部注入前序交付摘要与产物句柄；
+   - `fresh_blank`：当调用方显式传入 `--fresh`、改派给另一只 Bot（`!sameBot`）或原会话已归档（`sess.ArchivedAt != nil`）时触发，彻底丢弃旧上下文开启全新空白子会话（不注入前序交接摘要）。
    无论首次启动还是续跑，传入的 `--harness`、`--model`、`--thinking` 在经主人已配置模型池校验合法后，**仅写入该子 `sessions` 行的 `harness_id` / `model_override` / `effort_override` 列**，绝不修改目标 Bot 全局默认配置，避免污染该 Bot 并行处理的其他会话。
 3. **强取消子进程确认与 `503 session.stop_unknown`**：
    执行 `POST /v1/delegate/cancel` 时，服务端**绝不在子进程生死未卜时提前落库 `cancelled` 或释放 `worktree_leases`**。服务层必须先调用 `RunCancelPort` 确认底层引擎进程树已退出，随后才在 `WriteTx` 中将任务置为 `cancelled` 并释放独占工作树锁；若操作系统进程回收超时或状态未知，接口诚实向上返回 **`503 session.stop_unknown`**（CLI 退出码 `6`，`retryable: true`），绝不吞掉异常伪装成 `200 OK`。服务重启恢复时，原处于 `running` 但底层进程已消失的任务统一标记为 `failed` 并附带 `OrphanTaskFailureSummary` 指引通过 `followup` 续跑。
@@ -249,7 +249,7 @@ erDiagram
 | `ello mail {inbox,reply}` | `inbox [--consume] [--include-queued]`；`reply <msg_id> --body '...'`（写 `NO_REPLY` 静默结单不唤醒对方） | `0` 成功；`4` 原消息不存在 |
 | `ello delegate start` | `--to <bot> --title '...' [--instruction '...' \| --instruction-file <p>] [--worktree-mode none\|new_child\|existing_exclusive\|existing_shared_readonly] [--harness/--model/--thinking] [--wait-timeout 600]`；支持 `--stdin-jsonl` / `--stdin-lines` 批量扇出 | `0` 已派发；`2` 模型不在池内或超最大嵌套深度 `4`；`5` 工作树独占锁忙 |
 | `ello delegate followup` | `<delegation_id> [--instruction '...'] [--to <new_bot>] [--fresh] [--wait-timeout 600]` | `0` 已续跑（返回 `session_reuse_mode`）；`4` 任务不存在 |
-| `ello delegate {status,wait,done,cancel}` | `done <id> --status completed\|failed\|blocked [--summary '...']`；`cancel <id> [--reason '...']` | `0` 成功；`5` `STALE_DISPATCH` 或任务已终态；**`6` 取消未证实（`503 session.stop_unknown`）** |
+| `ello delegate {status,wait,done,cancel}` | `done <id> --status completed\|failed\|blocked [--summary '...']`；`cancel <id> [--reason '...']` | `0` 成功；`5` 过期派发冲突（`409 common.conflict`）或任务已终态；**`6` 取消未证实（`503 session.stop_unknown`）** |
 | `ello wait {create,list,cancel}` | `create --kind delegate_settled\|mail_reply\|timer\|external_event [--ref <id>] [--timeout 600] [--note '...']` | `0` 成功；`2` 非 `timer` 漏传 `--ref` 或超 7 天上限 |
 
 ---

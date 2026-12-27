@@ -47,7 +47,7 @@ sequenceDiagram
     Server->>FS: 读取当前 SOUL.md 计算 base_sha256 并生成 unified_diff
     Server->>DB: 创建 inbox_items (kind="soul_edit", state="pending")
     Server-->>UI: Global SSE entity.changed + Session SSE approval.requested
-    UI->>Server: POST /v1/inbox/:item_id/resolve (decision="approve" 或附带 edited_body)
+    UI->>Server: POST /v1/inbox/:item_id/resolve (kind="soul_edit", decision="approve"|"reject", 可选 force=true)
     Server->>FS: keylock("bot:"+bot_id) 加锁 + 校验 ETag + 临时文件 fsync 原子替换 SOUL.md
     Server->>DB: 更新 bots.soul_revision + 结单 inbox_items + 唤醒挂起会话
 
@@ -79,7 +79,7 @@ stateDiagram-v2
 
     state "人设与候选记忆审批 (inbox_items)" as ApprovalSM {
         [*] --> pending : soul_edit 提案 / memory_candidate 候选生成
-        pending --> approved : 人类批准 (accept / edit_accept) -> 原子落盘并重建索引
+        pending --> resolved : 人类批准 (soul_edit allow/approve 或 memory_candidate accept/edit_accept，outcome=approved) -> 原子落盘并重建索引
         pending --> rejected : 人类拒绝 -> 不改任何磁盘文件
         pending --> cancelled : Agent 主动调用 ello bot soul cancel
     }
@@ -203,7 +203,7 @@ maintenance: manual
 | `GET /v1/projects/{project_id}/memory`<br>`GET\|PUT\|DELETE /v1/projects/{project_id}/memory/{topic}` | `local_admin`, `ui_client`, `agent_run` | `memory:read` / `memory:write` | 项目共享记忆主题 CRUD；`agent_run` 须满足对该项目的三层可见性授权 |
 | `POST /v1/memory/search` | `local_admin`, `ui_client`, `agent_run` | `memory:read` | 在 `bot` 或 `project` 作用域内全文检索记忆主题与匹配片段（`limit 1..50`） |
 | `POST /v1/bots/{bot_id}/memory/tidy`<br>`GET /v1/bots/{bot_id}/memory/tidy-runs`<br>`GET /v1/bots/{bot_id}/memory/tidy-runs/{run_id}`<br>`POST /v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo` | `local_admin`, `ui_client` | `api:write` / `api:read` | 异步触发记忆整理（`202 Accepted`）、查询整理历史与 Diff 摘要、按 `index_only` 或 `full` 撤回整理 |
-| `POST /v1/inbox/{item_id}/resolve` | `local_admin`, `ui_client` | `api:write` | 审批 `soul_edit`（支持批准原稿、编辑后批准或拒绝）与 `memory_candidate`（`accept` / `edit_accept` / `reject`） |
+| `POST /v1/inbox/{item_id}/resolve` | `local_admin`, `ui_client` | `api:write` | 审批 `soul_edit`（`decision`/`action` 取 `allow` / `approve` / `deny` / `reject`，可选 `force: true`）与 `memory_candidate`（`action` 取 `accept` / `edit_accept` 配 `edited_body` / `reject`） |
 
 ### 5.2 实时流与 `ello` CLI 命令契约
 

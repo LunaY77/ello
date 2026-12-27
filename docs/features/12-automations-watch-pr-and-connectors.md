@@ -248,7 +248,7 @@ erDiagram
 | `GET\|POST /v1/automations`<br>`GET\|PATCH\|DELETE /v1/automations/{automation_id}`<br>`POST /v1/automations/{automation_id}/{enable,disable,run}` | `local_admin`, `ui_client`, `agent_run` | `automations:read` / `automations:write` | 自动化定义 CRUD、启停与手动触发（`202 Accepted`）；`agent_run` 严格限制在自身 Bot 名下 |
 | `GET /v1/automations/{automation_id}/runs`<br>`GET /v1/automations/{automation_id}/runs/{run_id}`<br>`GET /v1/automations/constraints` | `local_admin`, `ui_client`, `agent_run` | `automations:read` | 分页查询自动化运行历史、单次脱敏输出与投递原因，以及查询各引擎频率护栏与合法枚举 |
 | `POST /v1/automations/events/{event_name}` | `local_admin`, `ui_client` | `api:write` | 向匹配的已启用 `event` 自动化显式派发命名内部事件 |
-| `GET\|POST /v1/connectors` · `GET\|PATCH\|DELETE /v1/connectors/{cid}`<br>`POST /v1/connectors/{cid}/{start,stop,reconnect,probe}`<br>`GET\|POST\|DELETE /v1/connectors/{cid}/whitelist*`<br>`GET\|POST\|PUT\|DELETE /v1/connectors/{cid}/bot-acl*` | `local_admin`, `ui_client` | `api:read` / `api:write` | 外部连接器生命周期、连通性探针、外部发送者白名单与 Bot 授权 ACL 管理 |
+| `GET\|POST /v1/connectors` · `GET\|PATCH\|DELETE /v1/connectors/{cid}`<br>`POST /v1/connectors/{cid}/{start,stop,reconnect,probe}`<br>`GET\|POST /v1/connectors/{cid}/whitelist` · `DELETE /v1/connectors/{cid}/whitelist/{peer_id}`<br>`GET\|POST /v1/connectors/{cid}/bot-acl` · `PUT\|DELETE /v1/connectors/{cid}/bot-acl/{bot_id}` | `local_admin`, `ui_client` | `api:read` / `api:write` | 外部连接器生命周期、连通性探针、外部发送者白名单与 Bot 授权 ACL 管理 |
 | `POST /v1/connectors/{cid}/webhooks/github` | **公开免 Bearer**（`public: true`） | HMAC-SHA256 验签 | 校验 `X-Hub-Signature-256`，请求体硬上限 `1 MiB`（`1048576` B），开启排空守卫 `drain_guard` |
 | `GET\|PUT /v1/connectors/github/policy` | `local_admin`, `ui_client` | `api:read` / `api:write` | 查看或更新全局每 Bot GitHub 凭据访问策略 |
 | `GET /v1/github/status` · `GET /v1/github/pr`<br>`POST /v1/github/watch-pr` · `DELETE /v1/github/watch-pr/{wait_id}`<br>`GET /v1/connectors/audit-logs` | `local_admin`, `ui_client`, `agent_run` | `github:read` / `github:write` | 诊断本机 `gh` 登录与限额、带 ETag 缓存查看 PR 快照、注册/取消一次性 PR 守望、审计调用日志（`agent_run` 仅能查自身 GitHub 审计记录） |
@@ -261,10 +261,10 @@ erDiagram
 | CLI 命令 | 典型参数与用法 | 语义退出码 |
 | :--- | :--- | :--- |
 | `ello automation constraints` | `[--bot-id <id>] [--harness-id <id>]` 创建自动化前必查的合法枚举与订阅最小间隔约束 | `0` 成功 |
-| `ello automation create` | `--name '...' --trigger-kind cron\|interval\|event\|manual [--schedule-expr '*/30 * * * *'] [--precheck-cmd '...'] [--overlap-policy skip\|queue\|parallel] [--delivery-policy on_non_empty] [--once] --prompt '...'` | `0` 成功；`2` Cron 表达式非法、违反 15m 订阅护栏或 `precheck_cmd` 含禁用 Shell |
+| `ello automation create` | `[--bot-id <id>]`（宿主机独立调用必填）`--name '...' --trigger-kind cron\|interval\|event\|manual [--schedule-expr '*/30 * * * *'] [--precheck-cmd '...'] [--overlap-policy skip\|queue\|parallel] [--delivery-policy on_non_empty] [--once] --prompt '...'` | `0` 成功；`2` Cron 表达式非法、违反 15m 订阅护栏或 `precheck_cmd` 含禁用 Shell |
 | `ello automation {list,show,update,enable,disable,delete}` | 管理既有自动化规则；`update` 未传 `--expected-revision` 时自动读取当前版本执行 CAS 更新 | `0` 成功；`4` 不存在；`5` 并发版本冲突 |
 | `ello automation {run,runs,run-show}` | 手动立即触发一次执行，或排查历史运行的 `precheck_exit`、`delivery_status` 与 `delivery_reason` | `0` 成功；`5` `skip` 策略下已有活跃运行冲突 |
-| `ello automation watch-pr <subject>`<br>`ello automation unwatch <wait_id>` | `subject` 支持 `owner/repo#42` 或完整 PR URL；可选 `--timeout 7200`、`--item <wi_id>`、`--max-fix 2`、`--prompt '...'` | `0` 已挂载守望；`2` PR 引用格式非法；`3` GitHub 策略拒绝或凭据失效（`502 connector.auth_error` 返 `3`） |
+| `ello automation watch-pr <subject>`<br>`ello automation unwatch <wait_id>` | `subject` 支持 `owner/repo#42` 或完整 PR URL；可选 `--for 2h`（默认 `2h`）、`--item <wi_id>`、`--max-fix 2`、`--attempt 1`、`--bot <bot>`、`--host github.com`、`--prompt '...'` | `0` 已挂载守望；`2` PR 引用格式非法；`3` GitHub 策略拒绝或凭据失效（`502 connector.auth_error` 返 `3`） |
 | `ello github {status,pr-view,audit,policy}` | `pr-view owner/repo#42 [--refresh]` 查看条件缓存快照与本次 API 额度消耗 `spend`；`audit` 查询授权放行与拦截记录 | `0` 成功；`3` `gh` 未登录或策略拦截；`6` 上游限流（`429`） |
 | `ello events watch` | `[--after <seq>] [--filter <entity_or_event>] [--once] [--timeout <sec>]`（仅限宿主机管理员凭据） | `0` 正常结束；`3` `agent_run` 调用被拒 |
 
