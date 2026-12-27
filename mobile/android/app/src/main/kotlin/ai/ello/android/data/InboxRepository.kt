@@ -1,0 +1,227 @@
+package ai.ello.android.data
+
+import ai.ello.android.core.database.InboxDao
+import ai.ello.android.core.model.ClassifiedApiError
+import ai.ello.android.core.model.HostProfile
+import ai.ello.android.core.model.InboxItemView
+import ai.ello.android.core.model.InboxResolveRequest
+import ai.ello.android.core.model.InboxResolveResponse
+import ai.ello.android.core.network.ApiHttpException
+import ai.ello.android.core.network.ElloApiClient
+import ai.ello.android.data.ActiveHostCoordinator.EntityMappers.toEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Exact state-machine outcome of resolving a pending Inbox card across all 9 [ai.ello.android.core.model.InboxKind]s.
+ */
+sealed class InboxActionResult {
+    /** Committed cleanly on `ello-server`. */
+    data class Resolved(val response: InboxResolveResponse) : InboxActionResult()
+
+    /**
+     * HTTP `409 collab.already_resolved`: another surface already resolved or cancelled this card.
+     * Local pending cache entry has been removed; UI should fold into a quiet `✓` receipt and advance.
+     */
+    data object AlreadyResolvedElsewhere : InboxActionResult()
+
+    /**
+     * HTTP `409 common.revision_conflict` / `expected_args_hash_mismatch`: proposal parameters or
+     * base file changed concurrently.
+     *
+     * Invariant: card is NEVER deleted while still pending; [refreshedItem] contains the latest
+     * server snapshot so the user reviews the updated proposal/Diff before confirming again.
+     */
+    data class ParameterChangedNeedsRefresh(
+        val refreshedItem: InboxItemView?,
+        val userMessage: String,
+    ) : InboxActionResult()
+
+    /** HTTP `401`: active host credentials revoked; single-host isolation modal triggered. */
+    data object Unauthorized : InboxActionResult()
+
+    /** Retryable or validation failure with clean human-readable copy (zero raw error codes). */
+    data class Failed(
+        val message: String,
+        val retryAfterSeconds: Int? = null,
+    ) : InboxActionResult()
+}
+
+/**
+ * Resolves all 9 Inbox approval kinds with `Idempotency-Key` and optimistic CAS guards
+ * (`expected_revision`, `expected_args_hash`), executing RFC 9457 three-way `409` routing
+ * and managing Mobile Deck skip-to-tail / in-chat defer queues.
+ */
+@Singleton
+class InboxRepository @Inject constructor(
+    private val apiClient: ElloApiClient,
+    private val inboxDao: InboxDao,
+    private val hostCoordinator: ActiveHostCoordinator,
+) {
+    /** Per-host ordered list of skipped card IDs moved to the tail of the Mobile Deck. */
+    private val _skippedToTailIds = MutableStateFlow<List<String>>(emptyList())
+    val skippedToTailIds: StateFlow<List<String>> = _skippedToTailIds.asStateFlow()
+
+    /** Card IDs folded via `稍后` inside `ChatSessionScreen` while preserving unsent drafts. */
+    private val _deferredChatCardIds = MutableStateFlow<Set<String>>(emptySet())
+    val deferredChatCardIds: StateFlow<Set<String>> = _deferredChatCardIds.asStateFlow()
+
+    /** Card IDs currently flagged as `needsRefresh = true` after a `409` parameter change. */
+    private val _needsRefreshCardIds = MutableStateFlow<Set<String>>(emptySet())
+    val needsRefreshCardIds: StateFlow<Set<String>> = _needsRefreshCardIds.asStateFlow()
+
+    /** Moves [itemId] to the tail of the Mobile Deck queue (`跳过`). */
+    fun skipCardToTail(itemId: String) {
+        _skippedToTailIds.update { current ->
+            (current - itemId) + itemId
+        }
+    }
+
+    /** Collapses [itemId] in the chat stream (`稍后`) so the floating pill composer reappears. */
+    fun deferChatApproval(itemId: String) {
+        _deferredChatCardIds.update { it + itemId }
+    }
+
+    /** Re-expands a previously folded chat approval card (`● 需要你`). */
+    fun reopenDeferredChatApproval(itemId: String) {
+        _deferredChatCardIds.update { it - itemId }
+    }
+
+    fun clearNeedsRefreshFlag(itemId: String) {
+        _needsRefreshCardIds.update { it - itemId }
+    }
+
+    /** Orders [items] placing any user-skipped cards at the tail in skip order. */
+    fun applyDeckQueueOrdering(items: List<InboxItemView>): List<InboxItemView> {
+        val tailOrder = _skippedToTailIds.value
+        if (tailOrder.isEmpty()) return items
+        val tailIndex = tailOrder.withIndex().associate { it.value to it.index }
+        val unskipped = items.filterNot { tailIndex.containsKey(it.id) }
+        val skipped = items.filter { tailIndex.containsKey(it.id) }
+            .sortedBy { tailIndex[it.id] ?: Int.MAX_VALUE }
+        return unskipped + skipped
+    }
+
+    /** Explicitly refreshes a single Inbox card from `GET /v1/inbox/{id}` after a `409` parameter change. */
+    suspend fun refreshSingleItem(
+        host: HostProfile,
+        itemId: String,
+    ): Result<InboxItemView?> = runCatching {
+        val latest = apiClient.getInboxItem(host, itemId)
+        if (latest.state.isActionablePending) {
+            inboxDao.upsertItems(listOf(latest.toEntity(host.id)))
+            _needsRefreshCardIds.update { it - itemId }
+            latest
+        } else {
+            inboxDao.deleteItem(host.id, itemId)
+            _needsRefreshCardIds.update { it - itemId }
+            null
+        }
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is ApiHttpException && err.isUnauthorized) {
+            hostCoordinator.handleUnauthorized401(host.id)
+        }
+    }
+
+    suspend fun resolve(
+        host: HostProfile,
+        itemId: String,
+        request: InboxResolveRequest,
+    ): InboxActionResult {
+        return executeResolve(
+            host = host,
+            itemId = itemId,
+            request = request,
+            idempotencyKey = UUID.randomUUID().toString(),
+            allowIdempotencyRetry = true,
+        )
+    }
+
+    private suspend fun executeResolve(
+        host: HostProfile,
+        itemId: String,
+        request: InboxResolveRequest,
+        idempotencyKey: String,
+        allowIdempotencyRetry: Boolean,
+    ): InboxActionResult {
+        return try {
+            val response = apiClient.resolveInbox(
+                host = host,
+                itemId = itemId,
+                request = request,
+                idempotencyKey = idempotencyKey,
+            )
+            inboxDao.deleteItem(host.id, itemId)
+            _skippedToTailIds.update { it - itemId }
+            _deferredChatCardIds.update { it - itemId }
+            _needsRefreshCardIds.update { it - itemId }
+            InboxActionResult.Resolved(response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiHttpException) {
+            when (val classified = e.classified) {
+                is ClassifiedApiError.UnauthorizedHostRevoked -> {
+                    hostCoordinator.handleUnauthorized401(host.id)
+                    InboxActionResult.Unauthorized
+                }
+
+                is ClassifiedApiError.InboxAlreadyResolved -> {
+                    inboxDao.deleteItem(host.id, itemId)
+                    _skippedToTailIds.update { it - itemId }
+                    _deferredChatCardIds.update { it - itemId }
+                    _needsRefreshCardIds.update { it - itemId }
+                    InboxActionResult.AlreadyResolvedElsewhere
+                }
+
+                is ClassifiedApiError.IdempotencyConflict -> {
+                    if (allowIdempotencyRetry) {
+                        executeResolve(
+                            host = host,
+                            itemId = itemId,
+                            request = request,
+                            idempotencyKey = UUID.randomUUID().toString(),
+                            allowIdempotencyRetry = false,
+                        )
+                    } else {
+                        InboxActionResult.Failed(classified.userMessage)
+                    }
+                }
+
+                is ClassifiedApiError.InboxParameterChanged -> {
+                    // Never delete the card! Mark needsRefresh and pull the latest server snapshot.
+                    _needsRefreshCardIds.update { it + itemId }
+                    val refreshed = runCatching { apiClient.getInboxItem(host, itemId) }.getOrNull()
+                    if (refreshed != null) {
+                        if (refreshed.state.isActionablePending) {
+                            inboxDao.upsertItems(listOf(refreshed.toEntity(host.id)))
+                        } else {
+                            inboxDao.deleteItem(host.id, itemId)
+                            _needsRefreshCardIds.update { it - itemId }
+                            return InboxActionResult.AlreadyResolvedElsewhere
+                        }
+                    }
+                    InboxActionResult.ParameterChangedNeedsRefresh(
+                        refreshedItem = refreshed,
+                        userMessage = classified.userMessage,
+                    )
+                }
+
+                is ClassifiedApiError.RetryableTransient -> InboxActionResult.Failed(
+                    message = classified.userMessage,
+                    retryAfterSeconds = classified.retryAfterSeconds,
+                )
+
+                else -> InboxActionResult.Failed(message = classified.userMessage)
+            }
+        } catch (_: Exception) {
+            InboxActionResult.Failed("网络连接异常，请稍后重试")
+        }
+    }
+}

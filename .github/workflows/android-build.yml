@@ -1,0 +1,112 @@
+name: Android Build
+
+on:
+  push:
+    branches: [master, dev]
+    tags: ['android-v*']
+    paths:
+      - 'mobile/android/**'
+      - '.github/workflows/android-build.yml'
+      - 'docs/openapi.json'
+      - 'idl/public/**'
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - 'mobile/android/**'
+      - '.github/workflows/android-build.yml'
+      - 'docs/openapi.json'
+      - 'idl/public/**'
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Require signed Release APK verification'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute artifact metadata
+        id: meta
+        run: |
+          echo "short_sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "ref_slug=$(echo "${GITHUB_REF_NAME}" | tr '/: ' '---')" >> "$GITHUB_OUTPUT"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Unit tests and OpenAPI contract guard
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Android static lint check
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ello-android-debug-${{ steps.meta.outputs.short_sha }}
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: Build Release APK with R8 minification and optional signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_SIGNED: ${{ startsWith(github.ref, 'refs/tags/android-v') || inputs.build_release == true }}
+        run: |
+          trap 'rm -f app/release.keystore' EXIT
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+          elif [ "$REQUIRE_SIGNED" = "true" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret for signed release build" >&2
+            exit 1
+          fi
+
+          ./gradlew assembleRelease --stacktrace
+
+          if [ -f app/release.keystore ]; then
+            SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+            if [ -z "$APKSIGNER" ]; then
+              echo "apksigner binary not found under $SDK_DIR/build-tools" >&2
+              exit 1
+            fi
+            for apk in app/build/outputs/apk/release/*.apk; do
+              "$APKSIGNER" verify --verbose "$apk"
+            done
+          fi
+
+      - name: Upload Release APK Artifact
+        if: startsWith(github.ref, 'refs/tags/android-v') || inputs.build_release == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ello-android-release-${{ steps.meta.outputs.ref_slug }}-${{ steps.meta.outputs.short_sha }}
+          path: mobile/android/app/build/outputs/apk/release/*.apk
+          retention-days: 30
