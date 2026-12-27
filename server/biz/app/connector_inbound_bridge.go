@@ -224,14 +224,17 @@ func (b *connectorInboundAutomationBridge) routeInboundChatMessage(
 	peerKind := resolveInboundPeerKind(msg, whitelist)
 
 	if needsYou := b.getNeedsYouCoordinator(); needsYou != nil {
-		nyBotID, nySessID, handled, nyErr := needsYou.TryHandleInbound(
+		nyBotID, nySessID, nyAction, handled, nyErr := needsYou.TryHandleInbound(
 			ctx, connRow, msg, allowedBots, botsByID, whitelist, peerKind,
 		)
 		if nyErr != nil {
 			return "", "", "", false, nyErr
 		}
 		if handled {
-			return nyBotID, nySessID, "resolved_needs_you", true, nil
+			if nyAction == "" {
+				nyAction = needsYouActionResolved
+			}
+			return nyBotID, nySessID, nyAction, true, nil
 		}
 	}
 

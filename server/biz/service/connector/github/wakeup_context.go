@@ -24,12 +24,19 @@ const (
 	MaxWakeupCheckNameRunes    = 120
 	MaxWakeupCheckSummaryRunes = 200
 	MaxWakeupReviewBodyRunes   = 280
+
+	wakeupPageSize = 100
+	maxWakeupPages = 5
 )
 
-const reviewThreadsGraphQLQuery = `query($owner: String!, $repo: String!, $number: Int!) {
+const reviewThreadsGraphQLQuery = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 50) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
         nodes {
           isResolved
           path
@@ -57,8 +64,14 @@ type prTargetCoords struct {
 	number int64
 }
 
+type seededFailedCheck struct {
+	check   WakeupFailedCheck
+	headSHA string
+}
+
 type ghCommitStatusListPayload struct {
-	Statuses []struct {
+	TotalCount int `json:"total_count"`
+	Statuses   []struct {
 		State       string `json:"state"`
 		Context     string `json:"context"`
 		Description string `json:"description"`
@@ -84,6 +97,10 @@ type ghGraphQLReviewThreadsResponse struct {
 		Repository *struct {
 			PullRequest *struct {
 				ReviewThreads struct {
+					PageInfo struct {
+						HasNextPage bool    `json:"hasNextPage"`
+						EndCursor   *string `json:"endCursor"`
+					} `json:"pageInfo"`
 					Nodes []struct {
 						IsResolved   bool   `json:"isResolved"`
 						Path         string `json:"path"`
@@ -229,7 +246,7 @@ func (s *Service) collectPRWakeupContext(
 	}
 
 	// 2. Overlay fields already carried on batch events for this PR.
-	var seedChecks []WakeupFailedCheck
+	var seedChecks []seededFailedCheck
 	var seedReviews []WakeupReviewDigest
 	for _, ev := range batch {
 		if normalizeWakeupHost(ev.Host) != target.host ||
@@ -241,8 +258,9 @@ func (s *Service) collectPRWakeupContext(
 		if t := strings.TrimSpace(ev.Title); t != "" && !isSyntheticPRNumberTitle(t, target.number) {
 			wake.PR.Title = s.cleanWakeupText(t, MaxWakeupPRTitleRunes)
 		}
-		if ev.HeadSHA != nil && strings.TrimSpace(*ev.HeadSHA) != "" {
-			wake.PR.HeadSHA = strings.TrimSpace(*ev.HeadSHA)
+		evSHA := strings.TrimSpace(core.DerefString(ev.HeadSHA))
+		if evSHA != "" {
+			wake.PR.HeadSHA = evSHA
 		}
 		if ev.BaseBranch != nil && strings.TrimSpace(*ev.BaseBranch) != "" {
 			wake.PR.BaseBranch = strings.TrimSpace(*ev.BaseBranch)
@@ -257,7 +275,7 @@ func (s *Service) collectPRWakeupContext(
 			wake.PR.Mergeable = "conflicted"
 		}
 		if chk, ok := extractEventFailedCheck(ev, s.scrub); ok {
-			seedChecks = append(seedChecks, chk)
+			seedChecks = append(seedChecks, seededFailedCheck{check: chk, headSHA: evSHA})
 		}
 		if rev, ok := extractEventReviewDigest(ev, s.scrub); ok {
 			seedReviews = append(seedReviews, rev)
@@ -267,7 +285,7 @@ func (s *Service) collectPRWakeupContext(
 	// 3. Resolve credentials fail-open; if unavailable or rate-limited, finalize from seeded data.
 	if s.auth == nil || s.client == nil {
 		wake.PartialDegraded = true
-		finalizeWakeupLists(wake, seedChecks, seedReviews)
+		finalizeWakeupLists(wake, matchingSeedChecks(seedChecks, wake.PR.HeadSHA), seedReviews)
 		return wake
 	}
 	authMode := opts.AuthMode
@@ -282,16 +300,17 @@ func (s *Service) collectPRWakeupContext(
 			slog.DebugContext(ctx, "github wakeup enrichment degraded: token unavailable", "subject", subject, "err", err)
 		}
 		wake.PartialDegraded = true
-		finalizeWakeupLists(wake, seedChecks, seedReviews)
+		finalizeWakeupLists(wake, matchingSeedChecks(seedChecks, wake.PR.HeadSHA), seedReviews)
 		return wake
 	}
 
 	// 4. Refresh authoritative PR snapshot (HEAD SHA, state, mergeable, base branch).
 	s.populateLivePRSnapshot(ctx, target, account, token, wake)
 
-	// 5. Collect failing check-runs and commit statuses for HEAD SHA.
+	// 5. Collect failing check-runs and commit statuses for the authoritative HEAD SHA.
+	// Never mix seeded failures from an older superseded SHA into a force-pushed HEAD.
 	liveChecks := s.collectLiveFailedChecks(ctx, target, account, token, wake.PR.HeadSHA, wake)
-	allChecks := append(liveChecks, seedChecks...)
+	allChecks := append(liveChecks, matchingSeedChecks(seedChecks, wake.PR.HeadSHA)...)
 
 	// 6. Collect CHANGES_REQUESTED reviews and unresolved review threads.
 	liveReviews := s.collectLiveActionableReviews(ctx, target, account, token, wake)
@@ -299,6 +318,29 @@ func (s *Service) collectPRWakeupContext(
 
 	finalizeWakeupLists(wake, allChecks, allReviews)
 	return wake
+}
+
+func matchingSeedChecks(seeds []seededFailedCheck, authoritativeSHA string) []WakeupFailedCheck {
+	if len(seeds) == 0 {
+		return nil
+	}
+	liveSHA := strings.TrimSpace(authoritativeSHA)
+	out := make([]WakeupFailedCheck, 0, len(seeds))
+	for _, sc := range seeds {
+		evSHA := strings.TrimSpace(sc.headSHA)
+		if evSHA != "" && liveSHA != "" && !strings.EqualFold(evSHA, liveSHA) {
+			continue
+		}
+		out = append(out, sc.check)
+	}
+	return out
+}
+
+func paginatedGitHubEndpoint(basePath string, page int) string {
+	if page <= 1 {
+		return fmt.Sprintf("%s?per_page=%d", basePath, wakeupPageSize)
+	}
+	return fmt.Sprintf("%s?per_page=%d&page=%d", basePath, wakeupPageSize, page)
 }
 
 func (s *Service) populateLivePRSnapshot(
@@ -350,59 +392,90 @@ func (s *Service) collectLiveFailedChecks(
 	}
 	var failed []WakeupFailedCheck
 
-	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100", target.owner, target.repo, cleanSHA)
-	if checksResp, err := s.client.GetJSON(ctx, target.host, account, token, checksEP, false); err != nil {
-		slog.DebugContext(ctx, "github wakeup check-runs fetch degraded", "endpoint", checksEP, "err", err)
-		wake.PartialDegraded = true
-	} else {
+	checksBase := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", target.owner, target.repo, cleanSHA)
+	seenRuns := 0
+	for page := 1; page <= maxWakeupPages; page++ {
+		checksEP := paginatedGitHubEndpoint(checksBase, page)
+		checksResp, err := s.client.GetJSON(ctx, target.host, account, token, checksEP, false)
+		if err != nil {
+			slog.DebugContext(ctx, "github wakeup check-runs fetch degraded", "endpoint", checksEP, "err", err)
+			wake.PartialDegraded = true
+			break
+		}
 		var payload struct {
-			CheckRuns []ghCheckRunPayload `json:"check_runs"`
+			TotalCount int                 `json:"total_count"`
+			CheckRuns  []ghCheckRunPayload `json:"check_runs"`
 		}
 		if uErr := json.Unmarshal(checksResp.Body, &payload); uErr != nil {
 			wake.PartialDegraded = true
-		} else {
-			for _, run := range payload.CheckRuns {
-				if !strings.EqualFold(strings.TrimSpace(run.Status), "completed") {
-					continue
-				}
-				conc := strings.ToLower(strings.TrimSpace(run.Conclusion))
-				if !isFailingConclusion(conc) {
-					continue
-				}
-				name := s.cleanWakeupText(firstNonEmpty(run.Name, "check_run"), MaxWakeupCheckNameRunes)
-				link := strings.TrimSpace(firstNonEmpty(run.DetailsURL, run.HTMLURL))
-				sum := s.cleanWakeupText(firstNonEmpty(run.Output.Title, run.Output.Summary), MaxWakeupCheckSummaryRunes)
-				failed = append(failed, WakeupFailedCheck{
-					Name:       name,
-					Conclusion: conc,
-					DetailsURL: s.scrub(link),
-					Summary:    sum,
-				})
+			break
+		}
+		seenRuns += len(payload.CheckRuns)
+		for _, run := range payload.CheckRuns {
+			if !strings.EqualFold(strings.TrimSpace(run.Status), "completed") {
+				continue
 			}
+			conc := strings.ToLower(strings.TrimSpace(run.Conclusion))
+			if !isFailingConclusion(conc) {
+				continue
+			}
+			name := s.cleanWakeupText(firstNonEmpty(run.Name, "check_run"), MaxWakeupCheckNameRunes)
+			link := strings.TrimSpace(firstNonEmpty(run.DetailsURL, run.HTMLURL))
+			sum := s.cleanWakeupText(firstNonEmpty(run.Output.Title, run.Output.Summary), MaxWakeupCheckSummaryRunes)
+			failed = append(failed, WakeupFailedCheck{
+				Name:       name,
+				Conclusion: conc,
+				DetailsURL: s.scrub(link),
+				Summary:    sum,
+			})
+		}
+		hasMore := checksResp.HasNextPage ||
+			(payload.TotalCount > 0 && seenRuns < payload.TotalCount && len(payload.CheckRuns) > 0) ||
+			(payload.TotalCount == 0 && len(payload.CheckRuns) >= wakeupPageSize)
+		if !hasMore {
+			break
+		}
+		if page == maxWakeupPages {
+			wake.PartialDegraded = true
 		}
 	}
 
-	statusEP := fmt.Sprintf("/repos/%s/%s/commits/%s/status", target.owner, target.repo, cleanSHA)
-	if stResp, err := s.client.GetJSON(ctx, target.host, account, token, statusEP, false); err != nil {
-		slog.DebugContext(ctx, "github wakeup commit status fetch degraded", "endpoint", statusEP, "err", err)
-		wake.PartialDegraded = true
-	} else {
+	statusBase := fmt.Sprintf("/repos/%s/%s/commits/%s/status", target.owner, target.repo, cleanSHA)
+	seenStatuses := 0
+	for page := 1; page <= maxWakeupPages; page++ {
+		statusEP := paginatedGitHubEndpoint(statusBase, page)
+		stResp, err := s.client.GetJSON(ctx, target.host, account, token, statusEP, false)
+		if err != nil {
+			slog.DebugContext(ctx, "github wakeup commit status fetch degraded", "endpoint", statusEP, "err", err)
+			wake.PartialDegraded = true
+			break
+		}
 		var stPayload ghCommitStatusListPayload
 		if uErr := json.Unmarshal(stResp.Body, &stPayload); uErr != nil {
 			wake.PartialDegraded = true
-		} else {
-			for _, st := range stPayload.Statuses {
-				state := strings.ToLower(strings.TrimSpace(st.State))
-				if state != "failure" && state != "error" {
-					continue
-				}
-				failed = append(failed, WakeupFailedCheck{
-					Name:       s.cleanWakeupText(firstNonEmpty(st.Context, "commit_status"), MaxWakeupCheckNameRunes),
-					Conclusion: state,
-					DetailsURL: s.scrub(strings.TrimSpace(st.TargetURL)),
-					Summary:    s.cleanWakeupText(st.Description, MaxWakeupCheckSummaryRunes),
-				})
+			break
+		}
+		seenStatuses += len(stPayload.Statuses)
+		for _, st := range stPayload.Statuses {
+			state := strings.ToLower(strings.TrimSpace(st.State))
+			if state != "failure" && state != "error" {
+				continue
 			}
+			failed = append(failed, WakeupFailedCheck{
+				Name:       s.cleanWakeupText(firstNonEmpty(st.Context, "commit_status"), MaxWakeupCheckNameRunes),
+				Conclusion: state,
+				DetailsURL: s.scrub(strings.TrimSpace(st.TargetURL)),
+				Summary:    s.cleanWakeupText(st.Description, MaxWakeupCheckSummaryRunes),
+			})
+		}
+		hasMore := stResp.HasNextPage ||
+			(stPayload.TotalCount > 0 && seenStatuses < stPayload.TotalCount && len(stPayload.Statuses) > 0) ||
+			(stPayload.TotalCount == 0 && len(stPayload.Statuses) >= wakeupPageSize)
+		if !hasMore {
+			break
+		}
+		if page == maxWakeupPages {
+			wake.PartialDegraded = true
 		}
 	}
 	return failed
@@ -416,26 +489,49 @@ func (s *Service) collectLiveActionableReviews(
 ) []WakeupReviewDigest {
 	var out []WakeupReviewDigest
 
-	// 1. Formal reviews: keep reviewers whose latest formal decision is CHANGES_REQUESTED.
-	reviewsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", target.owner, target.repo, target.number)
-	if revResp, err := s.client.GetJSON(ctx, target.host, account, token, reviewsEP, false); err != nil {
-		slog.DebugContext(ctx, "github wakeup reviews fetch degraded", "endpoint", reviewsEP, "err", err)
-		wake.PartialDegraded = true
-	} else {
-		var reviews []ghReviewPayload
-		if uErr := json.Unmarshal(revResp.Body, &reviews); uErr != nil {
+	// 1. Formal reviews: paginate across up to maxWakeupPages so later
+	// CHANGES_REQUESTED or superseding APPROVED reviews are never missed.
+	reviewsBase := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", target.owner, target.repo, target.number)
+	var allReviews []ghReviewPayload
+	for page := 1; page <= maxWakeupPages; page++ {
+		reviewsEP := paginatedGitHubEndpoint(reviewsBase, page)
+		revResp, err := s.client.GetJSON(ctx, target.host, account, token, reviewsEP, false)
+		if err != nil {
+			slog.DebugContext(ctx, "github wakeup reviews fetch degraded", "endpoint", reviewsEP, "err", err)
 			wake.PartialDegraded = true
-		} else {
-			out = append(out, extractActiveChangesRequestedReviews(reviews, s.scrub)...)
+			break
+		}
+		var pageReviews []ghReviewPayload
+		if uErr := json.Unmarshal(revResp.Body, &pageReviews); uErr != nil {
+			wake.PartialDegraded = true
+			break
+		}
+		allReviews = append(allReviews, pageReviews...)
+		hasMore := revResp.HasNextPage || len(pageReviews) >= wakeupPageSize
+		if !hasMore {
+			break
+		}
+		if page == maxWakeupPages {
+			wake.PartialDegraded = true
 		}
 	}
+	if len(allReviews) > 0 {
+		out = append(out, extractActiveChangesRequestedReviews(allReviews, s.scrub)...)
+	}
 
-	// 2. Unresolved inline review threads: try read-only GraphQL first for exact
-	// isResolved filtering, falling back fail-open to REST pull request comments.
-	if threads, ok := s.fetchGraphQLUnresolvedThreads(ctx, target, account, token); ok {
+	// 2. Unresolved inline review threads: try read-only GraphQL first with
+	// bounded cursor pagination for exact isResolved filtering, falling back
+	// fail-open to paginated REST pull request comments.
+	if threads, ok, degraded := s.fetchGraphQLUnresolvedThreads(ctx, target, account, token); ok {
 		out = append(out, threads...)
-	} else if restThreads, restOK := s.fetchRESTReviewCommentThreads(ctx, target, account, token); restOK {
+		if degraded {
+			wake.PartialDegraded = true
+		}
+	} else if restThreads, restOK, restDegraded := s.fetchRESTReviewCommentThreads(ctx, target, account, token); restOK {
 		out = append(out, restThreads...)
+		if restDegraded {
+			wake.PartialDegraded = true
+		}
 	} else {
 		wake.PartialDegraded = true
 	}
@@ -505,66 +601,110 @@ func (s *Service) fetchGraphQLUnresolvedThreads(
 	ctx context.Context,
 	target prTargetCoords,
 	account, token string,
-) ([]WakeupReviewDigest, bool) {
-	reqBody, err := json.Marshal(struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}{
-		Query: reviewThreadsGraphQLQuery,
-		Variables: map[string]any{
+) (digests []WakeupReviewDigest, ok, degraded bool) {
+	var cursor *string
+	for page := 1; page <= maxWakeupPages; page++ {
+		vars := map[string]any{
 			"owner":  target.owner,
 			"repo":   target.repo,
 			"number": target.number,
-		},
-	})
-	if err != nil {
-		return nil, false
-	}
-	raw, err := s.postReadOnlyGraphQL(ctx, target.host, account, token, reqBody)
-	if err != nil {
-		return nil, false
-	}
-	var resp ghGraphQLReviewThreadsResponse
-	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Errors) > 0 ||
-		resp.Data.Repository == nil || resp.Data.Repository.PullRequest == nil {
-		return nil, false
-	}
-	nodes := resp.Data.Repository.PullRequest.ReviewThreads.Nodes
-	digests := make([]WakeupReviewDigest, 0, len(nodes))
-	for _, thread := range nodes {
-		if thread.IsResolved || len(thread.Comments.Nodes) == 0 {
-			continue
 		}
-		last := thread.Comments.Nodes[len(thread.Comments.Nodes)-1]
-		author := "reviewer"
-		if last.Author != nil && strings.TrimSpace(last.Author.Login) != "" {
-			author = strings.TrimSpace(last.Author.Login)
+		if cursor != nil {
+			vars["cursor"] = *cursor
 		}
-		loc := formatPathLine(thread.Path, firstPositiveLine(thread.Line, thread.OriginalLine))
-		digests = append(digests, WakeupReviewDigest{
-			Author:   s.cleanWakeupText(author, 80),
-			State:    "UNRESOLVED_THREAD",
-			Location: s.cleanWakeupText(loc, 160),
-			URL:      s.scrub(strings.TrimSpace(last.URL)),
-			Body:     s.cleanWakeupText(last.Body, MaxWakeupReviewBodyRunes),
+		reqBody, err := json.Marshal(struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}{
+			Query:     reviewThreadsGraphQLQuery,
+			Variables: vars,
 		})
+		if err != nil {
+			if page == 1 {
+				return nil, false, false
+			}
+			return digests, true, true
+		}
+		raw, err := s.postReadOnlyGraphQL(ctx, target.host, account, token, reqBody)
+		if err != nil {
+			if page == 1 {
+				return nil, false, false
+			}
+			return digests, true, true
+		}
+		var resp ghGraphQLReviewThreadsResponse
+		if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Errors) > 0 ||
+			resp.Data.Repository == nil || resp.Data.Repository.PullRequest == nil {
+			if page == 1 {
+				return nil, false, false
+			}
+			return digests, true, true
+		}
+		rt := resp.Data.Repository.PullRequest.ReviewThreads
+		for _, thread := range rt.Nodes {
+			if thread.IsResolved || len(thread.Comments.Nodes) == 0 {
+				continue
+			}
+			last := thread.Comments.Nodes[len(thread.Comments.Nodes)-1]
+			author := "reviewer"
+			if last.Author != nil && strings.TrimSpace(last.Author.Login) != "" {
+				author = strings.TrimSpace(last.Author.Login)
+			}
+			loc := formatPathLine(thread.Path, firstPositiveLine(thread.Line, thread.OriginalLine))
+			digests = append(digests, WakeupReviewDigest{
+				Author:   s.cleanWakeupText(author, 80),
+				State:    "UNRESOLVED_THREAD",
+				Location: s.cleanWakeupText(loc, 160),
+				URL:      s.scrub(strings.TrimSpace(last.URL)),
+				Body:     s.cleanWakeupText(last.Body, MaxWakeupReviewBodyRunes),
+			})
+		}
+		if !rt.PageInfo.HasNextPage {
+			break
+		}
+		nextCursor := strings.TrimSpace(core.DerefString(rt.PageInfo.EndCursor))
+		if nextCursor == "" || page == maxWakeupPages {
+			degraded = true
+			break
+		}
+		cursor = &nextCursor
 	}
-	return digests, true
+	return digests, true, degraded
 }
 
 func (s *Service) fetchRESTReviewCommentThreads(
 	ctx context.Context,
 	target prTargetCoords,
 	account, token string,
-) ([]WakeupReviewDigest, bool) {
-	commentsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/comments", target.owner, target.repo, target.number)
-	resp, err := s.client.GetJSON(ctx, target.host, account, token, commentsEP, false)
-	if err != nil {
-		return nil, false
-	}
+) (digests []WakeupReviewDigest, ok, degraded bool) {
+	commentsBase := fmt.Sprintf("/repos/%s/%s/pulls/%d/comments", target.owner, target.repo, target.number)
 	var comments []ghReviewCommentPayload
-	if err := json.Unmarshal(resp.Body, &comments); err != nil {
-		return nil, false
+	for page := 1; page <= maxWakeupPages; page++ {
+		commentsEP := paginatedGitHubEndpoint(commentsBase, page)
+		resp, err := s.client.GetJSON(ctx, target.host, account, token, commentsEP, false)
+		if err != nil {
+			if page == 1 {
+				return nil, false, false
+			}
+			degraded = true
+			break
+		}
+		var pageComments []ghReviewCommentPayload
+		if err := json.Unmarshal(resp.Body, &pageComments); err != nil {
+			if page == 1 {
+				return nil, false, false
+			}
+			degraded = true
+			break
+		}
+		comments = append(comments, pageComments...)
+		hasMore := resp.HasNextPage || len(pageComments) >= wakeupPageSize
+		if !hasMore {
+			break
+		}
+		if page == maxWakeupPages {
+			degraded = true
+		}
 	}
 	type threadAcc struct {
 		rootID  int64
@@ -589,7 +729,7 @@ func (s *Service) fetchRESTReviewCommentThreads(
 		order = append(order, rootID)
 		byRoot[rootID] = &threadAcc{rootID: rootID, comment: c}
 	}
-	digests := make([]WakeupReviewDigest, 0, len(order))
+	digests = make([]WakeupReviewDigest, 0, len(order))
 	for _, rootID := range order {
 		acc := byRoot[rootID]
 		c := acc.comment
@@ -603,7 +743,7 @@ func (s *Service) fetchRESTReviewCommentThreads(
 			Body:     s.cleanWakeupText(c.Body, MaxWakeupReviewBodyRunes),
 		})
 	}
-	return digests, true
+	return digests, true, degraded
 }
 
 func extractActiveChangesRequestedReviews(
@@ -734,12 +874,20 @@ func cloneAndMergeEventWakeup(
 	if base == nil {
 		return nil
 	}
+	evSHA := strings.TrimSpace(core.DerefString(ev.HeadSHA))
+	liveSHA := strings.TrimSpace(base.PR.HeadSHA)
+	staleSHA := evSHA != "" && liveSHA != "" && !strings.EqualFold(evSHA, liveSHA)
+
 	cloned := &WakeupContext{
 		PR:              base.PR,
 		PartialDegraded: base.PartialDegraded,
+		StaleEventSHA:   staleSHA,
+	}
+	if staleSHA {
+		cloned.EventHeadSHA = evSHA
 	}
 	checks := append([]WakeupFailedCheck(nil), base.FailedChecks...)
-	if len(checks) == 0 {
+	if !staleSHA && len(checks) == 0 {
 		if chk, ok := extractEventFailedCheck(ev, scrubFn); ok {
 			checks = append(checks, chk)
 		}

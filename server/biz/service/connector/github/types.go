@@ -178,6 +178,8 @@ type WakeupContext struct {
 	TotalReviews        int                  `json:"total_reviews,omitempty"`
 	ReviewsOmitted      int                  `json:"reviews_omitted,omitempty"`
 	PartialDegraded     bool                 `json:"partial_degraded,omitempty"`
+	EventHeadSHA        string               `json:"event_head_sha,omitempty"`
+	StaleEventSHA       bool                 `json:"stale_event_sha,omitempty"`
 }
 
 // WakeupPRSnapshot captures pull request coordinates, HEAD SHA, lifecycle state,

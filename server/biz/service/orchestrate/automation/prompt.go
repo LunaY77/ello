@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
@@ -100,7 +101,7 @@ func RenderAutomationPromptWithRedactor(
 	}
 	rendered := prompt
 	if precheckOut != nil {
-		cleanPrecheck := sanitizeCaseInsensitiveMarker(redactor.RedactText(*precheckOut), "</precheck_output", "[escaped_precheck_close]")
+		cleanPrecheck := sanitizePrecheckOutputContent(redactor.RedactText(*precheckOut))
 		if strings.Contains(rendered, "{{precheck_output}}") {
 			rendered = strings.ReplaceAll(rendered, "{{precheck_output}}", cleanPrecheck)
 		} else if strings.TrimSpace(cleanPrecheck) != "" {
@@ -140,18 +141,68 @@ func RenderAutomationPromptWithRedactor(
 	return rendered
 }
 
-// sanitizeUntrustedEventFenceContent neutralizes any exact or partial closing/opening
-// untrusted_event tags as well as forged trust/security headers (case-insensitively)
-// so attacker-controlled PR titles, branch names, CI check names, or review
-// comments can never break out of the untrusted fence or spoof server trust headers.
+// stripInvisibleFormatAndControlRunes removes all Unicode Format characters
+// (category Cf: ZWSP U+200B, ZWNJ U+200C, ZWJ U+200D, LRM/RLM, Bidi overrides
+// U+202A..U+202E, Bidi isolates U+2060..U+2069, BOM U+FEFF, soft hyphen U+00AD,
+// and Unicode Tag block U+E0000..U+E007F) plus non-whitespace control runes
+// (category Cc excluding \n, \r, \t) so attackers cannot smuggle split fence
+// closing tags or forged trust headers past sanitization.
+func stripInvisibleFormatAndControlRunes(src string) string {
+	if src == "" {
+		return src
+	}
+	needsStrip := false
+	for _, r := range src {
+		if isInvisibleOrDisallowedControlRune(r) {
+			needsStrip = true
+			break
+		}
+	}
+	if !needsStrip {
+		return src
+	}
+	var b strings.Builder
+	b.Grow(len(src))
+	for _, r := range src {
+		if isInvisibleOrDisallowedControlRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isInvisibleOrDisallowedControlRune(r rune) bool {
+	if unicode.Is(unicode.Cf, r) {
+		return true
+	}
+	if unicode.Is(unicode.Cc, r) && r != '\n' && r != '\r' && r != '\t' {
+		return true
+	}
+	return false
+}
+
+func sanitizePrecheckOutputContent(text string) string {
+	out := stripInvisibleFormatAndControlRunes(text)
+	out = sanitizeHTMLTagMarker(out, true, "precheck_output", false, "[escaped_precheck_close]")
+	return out
+}
+
+// sanitizeUntrustedEventFenceContent strips invisible Unicode format/Bidi/Tag
+// control runes and neutralizes any exact, partial, whitespace-padded, or
+// mixed-case closing/opening untrusted_event / precheck_output tags as well as
+// forged trust/security headers so attacker-controlled PR titles, branch names,
+// CI check names, or review comments can never break out of the untrusted fence
+// or spoof server trust headers.
 func sanitizeUntrustedEventFenceContent(text, nonce string) string {
-	out := strings.ReplaceAll(text, fmt.Sprintf("</untrusted_event_%s>", nonce), "[escaped_closing_tag]")
-	out = sanitizeCaseInsensitiveMarker(out, "</untrusted_event", "[escaped_closing_tag")
-	out = sanitizeCaseInsensitiveMarker(out, "<untrusted_event", "[escaped_opening_tag")
-	out = sanitizeCaseInsensitiveMarker(out, "</precheck_output", "[escaped_precheck_close")
-	out = sanitizeCaseInsensitiveMarker(out, "[ello trust:", "[escaped_trust_marker:")
-	out = sanitizeCaseInsensitiveMarker(out, "[ello event:", "[escaped_event_marker:")
-	out = sanitizeCaseInsensitiveMarker(out, "[security boundary:", "[escaped_boundary_marker:")
+	out := stripInvisibleFormatAndControlRunes(text)
+	out = strings.ReplaceAll(out, fmt.Sprintf("</untrusted_event_%s>", nonce), "[escaped_closing_tag]")
+	out = sanitizeHTMLTagMarker(out, true, "untrusted_event", true, "[escaped_closing_tag]")
+	out = sanitizeHTMLTagMarker(out, false, "untrusted_event", false, "[escaped_opening_tag")
+	out = sanitizeHTMLTagMarker(out, true, "precheck_output", false, "[escaped_precheck_close]")
+	out = sanitizeBracketHeaderMarker(out, "ello", "trust", "[escaped_trust_marker:")
+	out = sanitizeBracketHeaderMarker(out, "ello", "event", "[escaped_event_marker:")
+	out = sanitizeBracketHeaderMarker(out, "security", "boundary", "[escaped_boundary_marker:")
 	return out
 }
 
@@ -160,44 +211,140 @@ const (
 	maxPromptDigestReviews      = 8
 )
 
-// sanitizeCaseInsensitiveMarker replaces every ASCII case-insensitive match of
-// markerLower in src with replacement by scanning raw UTF-8 bytes directly.
+// sanitizeHTMLTagMarker replaces ASCII case-insensitive XML/HTML tag prefixes
+// such as "</untrusted_event_deadbeef>", "</  untrusted_event >",
+// "< untrusted_event", or "</\tprecheck_output >" directly on raw UTF-8 bytes.
 //
 // Security invariant: never index or slice src using byte offsets computed on
 // strings.ToLower(src), because Unicode case folding can change UTF-8 byte
 // lengths (e.g., U+023A 'Ⱥ' 2->3 bytes, U+212A 'K' 3->1 byte), causing out-of-
-// bounds panics, corrupted UTF-8, or security-fence escapes. Since all fence
-// markers are pure ASCII (bytes < 0x80) and UTF-8 multi-byte sequences contain
-// only bytes >= 0x80, byte-level ASCII folding cannot split multi-byte runes.
-func sanitizeCaseInsensitiveMarker(src, markerLower, replacement string) string {
-	if src == "" || markerLower == "" {
+// bounds panics, corrupted UTF-8, or security-fence escapes.
+func sanitizeHTMLTagMarker(src string, closing bool, tagLower string, consumeSuffixAndClose bool, replacement string) string {
+	if src == "" || tagLower == "" {
 		return src
 	}
-	needle := foldASCIIBytesToLower(markerLower)
-	if len(needle) == 0 || len(src) < len(needle) {
-		return src
-	}
-	first := needle[0]
+	needle := foldASCIIBytesToLower(tagLower)
 	var b strings.Builder
 	lastCopied := 0
-	for i := 0; i <= len(src)-len(needle); {
-		if foldASCIIByte(src[i]) == first && matchASCIIFoldAt(src, i, needle) {
-			if b.Len() == 0 {
-				b.Grow(len(src) + 16)
-			}
-			b.WriteString(src[lastCopied:i])
-			b.WriteString(replacement)
-			i += len(needle)
-			lastCopied = i
+	for i := 0; i < len(src); {
+		if src[i] != '<' {
+			i++
 			continue
 		}
-		i++
+		j := i + 1
+		if closing {
+			j = skipAnyWhitespace(src, j)
+			if j >= len(src) || src[j] != '/' {
+				i++
+				continue
+			}
+			j++
+		}
+		j = skipAnyWhitespace(src, j)
+		if !matchASCIIFoldAt(src, j, needle) {
+			i++
+			continue
+		}
+		end := j + len(needle)
+		if consumeSuffixAndClose {
+			// Consume optional suffix such as "_deadbeef" plus whitespace and ">".
+			for end < len(src) && isASCIIIdentOrDashByte(src[end]) {
+				end++
+			}
+			afterWS := skipAnyWhitespace(src, end)
+			if afterWS < len(src) && src[afterWS] == '>' {
+				end = afterWS + 1
+			}
+		} else if closing {
+			// For closing tags such as "</precheck_output >", consume optional
+			// whitespace and trailing ">" so no stray ">" remains.
+			afterWS := skipAnyWhitespace(src, end)
+			if afterWS < len(src) && src[afterWS] == '>' {
+				end = afterWS + 1
+			}
+		}
+		if b.Len() == 0 {
+			b.Grow(len(src) + 16)
+		}
+		b.WriteString(src[lastCopied:i])
+		b.WriteString(replacement)
+		i = end
+		lastCopied = end
 	}
 	if lastCopied == 0 {
 		return src
 	}
 	b.WriteString(src[lastCopied:])
 	return b.String()
+}
+
+// sanitizeBracketHeaderMarker neutralizes forged bracketed trust/security
+// headers like "[Ello trust:", "[Ello   \t trust :", or "[SECURITY\n BOUNDARY:"
+// directly on raw UTF-8 bytes with arbitrary interspersed whitespace.
+func sanitizeBracketHeaderMarker(src, firstWordLower, secondWordLower, replacement string) string {
+	if src == "" || firstWordLower == "" || secondWordLower == "" {
+		return src
+	}
+	w1 := foldASCIIBytesToLower(firstWordLower)
+	w2 := foldASCIIBytesToLower(secondWordLower)
+	var b strings.Builder
+	lastCopied := 0
+	for i := 0; i < len(src); {
+		if src[i] != '[' {
+			i++
+			continue
+		}
+		j := skipAnyWhitespace(src, i+1)
+		if !matchASCIIFoldAt(src, j, w1) {
+			i++
+			continue
+		}
+		j += len(w1)
+		afterWS := skipAnyWhitespace(src, j)
+		if afterWS == j {
+			i++
+			continue
+		}
+		j = afterWS
+		if !matchASCIIFoldAt(src, j, w2) {
+			i++
+			continue
+		}
+		j += len(w2)
+		j = skipAnyWhitespace(src, j)
+		if j >= len(src) || src[j] != ':' {
+			i++
+			continue
+		}
+		end := j + 1
+		if b.Len() == 0 {
+			b.Grow(len(src) + 16)
+		}
+		b.WriteString(src[lastCopied:i])
+		b.WriteString(replacement)
+		i = end
+		lastCopied = end
+	}
+	if lastCopied == 0 {
+		return src
+	}
+	b.WriteString(src[lastCopied:])
+	return b.String()
+}
+
+func skipAnyWhitespace(s string, pos int) int {
+	for pos < len(s) {
+		r, w := utf8.DecodeRuneInString(s[pos:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		pos += w
+	}
+	return pos
+}
+
+func isASCIIIdentOrDashByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
 
 func foldASCIIByte(b byte) byte {
@@ -253,9 +400,11 @@ type promptWakeupEnvelope struct {
 			URL      string `json:"url"`
 			Body     string `json:"body"`
 		} `json:"reviews"`
-		TotalReviews    int  `json:"total_reviews"`
-		ReviewsOmitted  int  `json:"reviews_omitted"`
-		PartialDegraded bool `json:"partial_degraded"`
+		TotalReviews    int    `json:"total_reviews"`
+		ReviewsOmitted  int    `json:"reviews_omitted"`
+		PartialDegraded bool   `json:"partial_degraded"`
+		EventHeadSHA    string `json:"event_head_sha"`
+		StaleEventSHA   bool   `json:"stale_event_sha"`
 	} `json:"wakeup"`
 }
 
@@ -270,7 +419,7 @@ func formatUntrustedWakeupDigest(redactedPayload json.RawMessage, redactor ports
 	}
 	w := env.Wakeup
 	clean := func(s string, limit int) string {
-		t := strings.Join(strings.Fields(strings.TrimSpace(redactor.RedactText(s))), " ")
+		t := strings.Join(strings.Fields(strings.TrimSpace(stripInvisibleFormatAndControlRunes(redactor.RedactText(s)))), " ")
 		if limit > 0 && utf8.RuneCountInString(t) > limit {
 			return ports.TruncateRunes(t, max(1, limit-3)) + "..."
 		}
@@ -297,6 +446,13 @@ func formatUntrustedWakeupDigest(redactedPayload json.RawMessage, redactor ports
 		fmt.Fprintf(&b, " | base=%s", base)
 	}
 	b.WriteByte('\n')
+	if w.StaleEventSHA {
+		evSHA := clean(w.EventHeadSHA, 64)
+		if evSHA == "" {
+			evSHA = "previous"
+		}
+		fmt.Fprintf(&b, "Note: triggering event head_sha=%s has been superseded by newer PR head_sha=%s; stale-SHA failures were excluded.\n", evSHA, headSHA)
+	}
 	if title := clean(w.PR.Title, 160); title != "" {
 		fmt.Fprintf(&b, "Title: %s\n", title)
 	}
@@ -422,11 +578,15 @@ func truncateJSONString(trimmed json.RawMessage, maxChars int) json.RawMessage {
 	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return trimmed
 	}
-	if utf8.RuneCountInString(s) <= maxChars {
+	cleaned := sanitizeUntrustedEventFenceContent(s, "")
+	truncated := cleaned
+	if utf8.RuneCountInString(cleaned) > maxChars {
+		budget := max(0, maxChars-utf8.RuneCountInString(eventFieldTruncatedSuffix))
+		truncated = ports.TruncateRunes(cleaned, budget) + eventFieldTruncatedSuffix
+	}
+	if truncated == s {
 		return trimmed
 	}
-	budget := max(0, maxChars-utf8.RuneCountInString(eventFieldTruncatedSuffix))
-	truncated := ports.TruncateRunes(s, budget) + eventFieldTruncatedSuffix
 	encoded, err := ports.MarshalJSONNoEscape(truncated)
 	if err != nil {
 		return trimmed
@@ -465,7 +625,7 @@ func truncateJSONObject(trimmed json.RawMessage, maxChars int) json.RawMessage {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		kb, _ := ports.MarshalJSONNoEscape(k)
+		kb, _ := ports.MarshalJSONNoEscape(stripInvisibleFormatAndControlRunes(k))
 		b.Write(kb)
 		b.WriteByte(':')
 		b.Write(truncateJSONValue(fields[k], maxChars))

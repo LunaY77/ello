@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -258,5 +260,116 @@ func TestSDKFeishuClientDynamicReceiveIDType(t *testing.T) {
 		if seenReceiveIDTypes[i] != want[i] {
 			t.Fatalf("call %d receive_id_type = %q, want %q (all=%v)", i, seenReceiveIDTypes[i], want[i], seenReceiveIDTypes)
 		}
+	}
+}
+
+func TestParseFeishuReceiveEventJSONAndTextMentionKeyResolution(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	// 1. Real Feishu Open Platform im.message.receive_v1 raw JSON payload with
+	// @_user_1 placeholder and message.mentions array.
+	rawEvent := []byte(`{
+		"schema": "2.0",
+		"header": {
+			"event_id": "ev_real_mention_1",
+			"event_type": "im.message.receive_v1",
+			"create_time": "1735300800000"
+		},
+		"event": {
+			"sender": {
+				"sender_id": {
+					"open_id": "ou_owner_real"
+				},
+				"sender_type": "user"
+			},
+			"message": {
+				"message_id": "om_real_mention_1",
+				"chat_id": "oc_real_group_1",
+				"chat_type": "group",
+				"message_type": "text",
+				"content": "{\"text\":\"@_user_1 1\"}",
+				"mentions": [
+					{
+						"key": "@_user_1",
+						"id": {"open_id": "ou_bot_deploy"},
+						"name": "DeployBot"
+					}
+				]
+			}
+		}
+	}`)
+
+	frame, ok := feishu.ParseFeishuReceiveEventJSON(rawEvent)
+	if !ok {
+		t.Fatalf("ParseFeishuReceiveEventJSON returned ok=false")
+	}
+	if frame.MentionKeys["@_user_1"] != "DeployBot" || frame.Mentions["ou_bot_deploy"] != "DeployBot" {
+		t.Fatalf("unexpected mention maps: keys=%v mentions=%v", frame.MentionKeys, frame.Mentions)
+	}
+	inbound, ok := feishu.ParseFeishuInboundFrame("con_fs_real", frame, now)
+	if !ok {
+		t.Fatalf("ParseFeishuInboundFrame returned ok=false")
+	}
+	if inbound.Text != "@DeployBot 1" {
+		t.Fatalf("inbound.Text = %q, want %q", inbound.Text, "@DeployBot 1")
+	}
+	if inbound.PeerID != "oc_real_group_1" || inbound.Metadata["sender_open_id"] != "ou_owner_real" {
+		t.Fatalf("unexpected routing fields: %+v", inbound)
+	}
+
+	// 2. SDK P2MessageReceiveV1 struct with both @_user_1 and @_user_10:
+	// longest-match + token-boundary prevents @_user_1 from corrupting @_user_10 into @DeployBot0.
+	strPtr := func(s string) *string { return &s }
+	sdkEv := &larkim.P2MessageReceiveV1{
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderId: &larkim.UserId{OpenId: strPtr("ou_owner_real")},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr("om_real_mention_10"),
+				ChatId:      strPtr("oc_real_group_1"),
+				ChatType:    strPtr("group"),
+				MessageType: strPtr("text"),
+				Content:     strPtr(`{"text":"@_user_10 @_user_1 1"}`),
+				Mentions: []*larkim.MentionEvent{
+					{Key: strPtr("@_user_1"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_1")}, Name: strPtr("DeployBot")},
+					{Key: strPtr("@_user_10"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_10")}, Name: strPtr("AuditBot")},
+				},
+			},
+		},
+	}
+	sdkFrame, ok := feishu.ExtractFrameFromSDKEvent(sdkEv)
+	if !ok {
+		t.Fatalf("ExtractFrameFromSDKEvent returned ok=false")
+	}
+	sdkMsg, ok := feishu.ParseFeishuInboundFrame("con_fs_real", sdkFrame, now)
+	if !ok {
+		t.Fatalf("ParseFeishuInboundFrame(sdkFrame) returned ok=false")
+	}
+	if sdkMsg.Text != "@AuditBot @DeployBot 1" {
+		t.Fatalf("sdkMsg.Text = %q, want %q", sdkMsg.Text, "@AuditBot @DeployBot 1")
+	}
+
+	// 3. Partial mention list containing only @_user_1 must still leave @_user_10 untouched
+	// (never rewriting @_user_10 to @DeployBot0), and a display name containing @_user_2
+	// must not trigger double substitution.
+	boundaryMsg, ok := feishu.ParseFeishuInboundFrame("con_fs_real", feishu.InboundFrame{
+		SenderOpenID: "ou_owner_real",
+		MessageID:    "om_boundary_1",
+		MessageType:  "text",
+		ChatType:     "group",
+		ChatID:       "oc_real_group_1",
+		Content:      `{"text":"@_user_10 @_user_1 @_user_2 1"}`,
+		MentionKeys: map[string]string{
+			"@_user_1": "Bot@_user_2",
+			"@_user_2": "SecondBot",
+		},
+	}, now)
+	if !ok {
+		t.Fatalf("ParseFeishuInboundFrame(boundary) returned ok=false")
+	}
+	if boundaryMsg.Text != "@_user_10 @Bot@_user_2 @SecondBot 1" {
+		t.Fatalf("boundaryMsg.Text = %q, want %q", boundaryMsg.Text, "@_user_10 @Bot@_user_2 @SecondBot 1")
 	}
 }

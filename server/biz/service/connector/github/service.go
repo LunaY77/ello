@@ -576,7 +576,7 @@ func (s *Service) fetchPRCheckSummary(
 	if headSHA == "" {
 		return nil, nil, 0, true, nil
 	}
-	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", parsed.Owner, parsed.Repo, headSHA)
+	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=%d", parsed.Owner, parsed.Repo, headSHA, wakeupPageSize)
 	checksResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, checksEP, bypassCache)
 	if getErr != nil {
 		if errors.Is(getErr, errno.ConnectorAuthError) || errors.Is(getErr, errno.UpstreamRateLimited) {
@@ -602,7 +602,7 @@ func (s *Service) fetchPRUnresolvedReviews(
 	account, token string,
 	bypassCache bool,
 ) (count int64, ok bool, spend int, notModified bool, err error) {
-	reviewsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", parsed.Owner, parsed.Repo, parsed.Number)
+	reviewsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews?per_page=%d", parsed.Owner, parsed.Repo, parsed.Number, wakeupPageSize)
 	revResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, reviewsEP, bypassCache)
 	if getErr != nil {
 		if errors.Is(getErr, errno.ConnectorAuthError) || errors.Is(getErr, errno.UpstreamRateLimited) {

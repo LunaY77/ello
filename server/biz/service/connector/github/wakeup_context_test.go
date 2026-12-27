@@ -641,3 +641,298 @@ func TestEnrichEventsForWakeupGHESGraphQLPerPage100AndDegradedFlags(t *testing.T
 		t.Fatalf("expected GraphQL + REST review comments double failure to set PartialDegraded=true, got %+v", degradedThreads[0].Wakeup)
 	}
 }
+
+func TestEnrichEventsForWakeupPaginationETagReuseAndForcePushStaleSHA(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openGHTestDB(t)
+	vault, err := core.NewAESGCMVault(db, []byte("gh-page-stale-key"))
+	if err != nil {
+		t.Fatalf("NewAESGCMVault: %v", err)
+	}
+	secrets, err := core.NewPluggableSecretStore(vault)
+	if err != nil {
+		t.Fatalf("NewPluggableSecretStore: %v", err)
+	}
+	patRef, err := secrets.Put(ctx, "gh:page:pat", "ghp_page_token_888")
+	if err != nil {
+		t.Fatalf("secrets.Put: %v", err)
+	}
+
+	// --- Subtest 1: >100 check-runs, >100 reviews (page 2 CHANGES_REQUESTED),
+	//     >100 GraphQL threads (page 1 all resolved, page 2 unresolved), AND ETag 304 reuse ---
+	var (
+		sawPage2Checks       atomic.Bool
+		sawPage2Reviews      atomic.Bool
+		sawGraphQLCursor     atomic.Bool
+		checksPage1NotMod    atomic.Int32
+		reviewsPage1NotMod   atomic.Int32
+		truncateOverflowMode atomic.Bool
+		sawChecksPage6       atomic.Bool
+		forcePushNewSHAMode  atomic.Bool
+	)
+
+	makePassChecks := func(n int, prefix string) []map[string]any {
+		out := make([]map[string]any, n)
+		for i := range n {
+			out[i] = map[string]any{
+				"name":       fmt.Sprintf("%s-%03d", prefix, i+1),
+				"status":     "completed",
+				"conclusion": "success",
+			}
+		}
+		return out
+	}
+
+	transport := rtFunc(func(req *http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Set("Content-Type", "application/json")
+		headers.Set("X-RateLimit-Limit", "5000")
+		headers.Set("X-RateLimit-Remaining", "4990")
+		page := req.URL.Query().Get("page")
+
+		switch req.URL.Path {
+		case "/repos/LunaY77/ello/pulls/88":
+			sha := "sha_page_100"
+			if forcePushNewSHAMode.Load() {
+				sha = "sha_new_222"
+			}
+			body := fmt.Sprintf(`{"number":88,"title":"Paginated PR","html_url":"https://github.com/LunaY77/ello/pull/88","state":"open","mergeable":true,"head":{"sha":%q},"base":{"ref":"dev"}}`, sha)
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/repos/LunaY77/ello/commits/sha_page_100/check-runs":
+			if truncateOverflowMode.Load() {
+				if page == "6" {
+					sawChecksPage6.Store(true)
+				}
+				headers.Set("Link", `<https://api.github.com/next>; rel="next"`)
+				body, _ := json.Marshal(map[string]any{
+					"total_count": 600,
+					"check_runs":  makePassChecks(100, "huge"),
+				})
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			if page == "" || page == "1" {
+				const etag = `"checks-88-p1"`
+				headers.Set("ETag", etag)
+				headers.Set("Link", `<https://api.github.com/next>; rel="next"`)
+				if req.Header.Get("If-None-Match") == etag {
+					checksPage1NotMod.Add(1)
+					return &http.Response{StatusCode: http.StatusNotModified, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				body, _ := json.Marshal(map[string]any{
+					"total_count": 102,
+					"check_runs":  makePassChecks(100, "p1-pass"),
+				})
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			if page == "2" {
+				sawPage2Checks.Store(true)
+				body, _ := json.Marshal(map[string]any{
+					"total_count": 102,
+					"check_runs": []map[string]any{
+						{"name": "p2-pass", "status": "completed", "conclusion": "success"},
+						{
+							"name":        "page2-race-test",
+							"status":      "completed",
+							"conclusion":  "failure",
+							"details_url": "https://github.com/LunaY77/ello/actions/runs/88/job/102",
+							"output":      map[string]any{"title": "Race detected on page 2"},
+						},
+					},
+				})
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"total_count":102,"check_runs":[]}`))}, nil
+
+		case "/repos/LunaY77/ello/commits/sha_new_222/check-runs":
+			body := `{"total_count":1,"check_runs":[{"name":"unit-test","status":"completed","conclusion":"success"}]}`
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/repos/LunaY77/ello/commits/sha_page_100/status",
+			"/repos/LunaY77/ello/commits/sha_new_222/status":
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"total_count":0,"statuses":[]}`))}, nil
+
+		case "/repos/LunaY77/ello/pulls/88/reviews":
+			if page == "" || page == "1" {
+				const etag = `"reviews-88-p1"`
+				headers.Set("ETag", etag)
+				headers.Set("Link", `<https://api.github.com/next>; rel="next"`)
+				if req.Header.Get("If-None-Match") == etag {
+					reviewsPage1NotMod.Add(1)
+					return &http.Response{StatusCode: http.StatusNotModified, Header: headers, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				revs := make([]map[string]any, 100)
+				for i := range 100 {
+					revs[i] = map[string]any{
+						"id":    i + 1,
+						"state": "COMMENTED",
+						"body":  "comment",
+						"user":  map[string]any{"id": i + 1, "login": fmt.Sprintf("user-%d", i+1)},
+					}
+				}
+				body, _ := json.Marshal(revs)
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			if page == "2" {
+				sawPage2Reviews.Store(true)
+				body := `[{"id":101,"state":"CHANGES_REQUESTED","body":"Fix page-2 lock ordering","html_url":"https://github.com/LunaY77/ello/pull/88#pullrequestreview-101","user":{"id":500,"login":"page2-reviewer"}}]`
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`[]`))}, nil
+
+		case "/graphql":
+			rawReq, _ := io.ReadAll(req.Body)
+			var gqlReq struct {
+				Variables map[string]any `json:"variables"`
+			}
+			_ = json.Unmarshal(rawReq, &gqlReq)
+			cur, _ := gqlReq.Variables["cursor"].(string)
+			if cur == "" {
+				resolvedNodes := make([]map[string]any, 100)
+				for i := range 100 {
+					resolvedNodes[i] = map[string]any{
+						"isResolved": true,
+						"path":       fmt.Sprintf("old_%d.go", i),
+						"line":       1,
+						"comments":   map[string]any{"nodes": []map[string]any{{"author": map[string]any{"login": "old"}, "body": "done", "url": "https://github.com/LunaY77/ello/pull/88#discussion_r1"}}},
+					}
+				}
+				body, _ := json.Marshal(map[string]any{
+					"data": map[string]any{
+						"repository": map[string]any{
+							"pullRequest": map[string]any{
+								"reviewThreads": map[string]any{
+									"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "cur_p2"},
+									"nodes":    resolvedNodes,
+								},
+							},
+						},
+					},
+				})
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			if cur == "cur_p2" {
+				sawGraphQLCursor.Store(true)
+				body := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":false,"path":"pkg/page2.go","line":88,"comments":{"nodes":[{"author":{"login":"thread-reviewer"},"body":"Unresolved on page 2","url":"https://github.com/LunaY77/ello/pull/88#discussion_r8802"}]}}]}}}}}`
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`))}, nil
+
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{}`))}, nil
+		}
+	})
+
+	ghClient := gh.NewGitHubHTTPClient(&http.Client{Transport: transport}, nil, nil)
+	svc := gh.NewGitHubService(db, nil, ghClient, nil)
+
+	// 1a. Prime ETag cache through ViewPRWithOptions (exactly like WatchPoller does)
+	// before calling EnrichEventsForWakeup -> page-1 check-runs and reviews MUST hit 304!
+	if _, err := svc.ViewPRWithOptions(ctx, gh.ViewPROptions{
+		Ref:         "LunaY77/ello#88",
+		DefaultHost: "github.com",
+		AuthMode:    gh.GitHubAuthPAT,
+		Secrets:     secrets,
+		SecretRef:   &patRef,
+	}); err != nil {
+		t.Fatalf("ViewPRWithOptions: %v", err)
+	}
+
+	sha100 := "sha_page_100"
+	ev := gh.NormalizedEvent{
+		EventType: "github.ci_failed",
+		Host:      "github.com",
+		Owner:     "LunaY77",
+		Repo:      "ello",
+		Number:    88,
+		Subject:   "LunaY77/ello#88",
+		HeadSHA:   &sha100,
+	}
+	res := svc.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{ev}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	w := res[0].Wakeup
+	if w == nil {
+		t.Fatalf("expected non-nil WakeupContext")
+	}
+	if !sawPage2Checks.Load() || !sawPage2Reviews.Load() || !sawGraphQLCursor.Load() {
+		t.Fatalf("expected bounded pagination across all 3 APIs: checksP2=%v reviewsP2=%v gqlCursor=%v",
+			sawPage2Checks.Load(), sawPage2Reviews.Load(), sawGraphQLCursor.Load())
+	}
+	if checksPage1NotMod.Load() < 1 || reviewsPage1NotMod.Load() < 1 {
+		t.Fatalf("expected ETag 304 cache reuse between ViewPRWithOptions and EnrichEventsForWakeup: checks304=%d reviews304=%d",
+			checksPage1NotMod.Load(), reviewsPage1NotMod.Load())
+	}
+	if w.PartialDegraded {
+		t.Fatalf("expected PartialDegraded=false when all pages fit within cap, got true")
+	}
+	if len(w.FailedChecks) != 1 || w.FailedChecks[0].Name != "page2-race-test" {
+		t.Fatalf("expected page-2 failing check 'page2-race-test', got %+v", w.FailedChecks)
+	}
+	foundPage2Review, foundPage2Thread := false, false
+	for _, r := range w.Reviews {
+		if r.Author == "page2-reviewer" && r.State == "CHANGES_REQUESTED" {
+			foundPage2Review = true
+		}
+		if r.Location == "pkg/page2.go:88" && r.State == "UNRESOLVED_THREAD" {
+			foundPage2Thread = true
+		}
+	}
+	if !foundPage2Review || !foundPage2Thread {
+		t.Fatalf("expected both page-2 CHANGES_REQUESTED review and page-2 GraphQL thread, got %+v", w.Reviews)
+	}
+
+	// 1b. Reaching maxWakeupPages (5) with more pages remaining stops at page 5 and sets PartialDegraded=true.
+	truncateOverflowMode.Store(true)
+	ghClient2 := gh.NewGitHubHTTPClient(&http.Client{Transport: transport}, nil, nil)
+	svc2 := gh.NewGitHubService(db, nil, ghClient2, nil)
+	resTrunc := svc2.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{ev}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	if sawChecksPage6.Load() {
+		t.Fatalf("pagination must stop at maxWakeupPages=5 and never fetch page 6")
+	}
+	if resTrunc[0].Wakeup == nil || !resTrunc[0].Wakeup.PartialDegraded {
+		t.Fatalf("expected PartialDegraded=true when hitting maxWakeupPages with remaining pages, got %+v", resTrunc[0].Wakeup)
+	}
+
+	// 2. P1-7: Force-push stale-SHA isolation. Old failing check on sha_old_111 arrives after
+	// PR already force-pushed to green sha_new_222 -> old failure must NOT pollute sha_new_222!
+	truncateOverflowMode.Store(false)
+	forcePushNewSHAMode.Store(true)
+	shaOld := "sha_old_111"
+	staleEv := gh.NormalizedEvent{
+		EventType: "github.ci_failed",
+		Host:      "github.com",
+		Owner:     "LunaY77",
+		Repo:      "ello",
+		Number:    88,
+		Subject:   "LunaY77/ello#88",
+		HeadSHA:   &shaOld,
+		URL:       "https://github.com/LunaY77/ello/actions/runs/77/job/1",
+		Extra: map[string]string{
+			"check_name": "unit-test",
+			"conclusion": "failure",
+		},
+	}
+	resStale := svc2.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{staleEv}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	sw := resStale[0].Wakeup
+	if sw == nil || sw.PR.HeadSHA != "sha_new_222" {
+		t.Fatalf("expected authoritative PR.HeadSHA=sha_new_222, got %+v", sw)
+	}
+	if !sw.StaleEventSHA || sw.EventHeadSHA != "sha_old_111" {
+		t.Fatalf("expected StaleEventSHA=true and EventHeadSHA=sha_old_111, got %+v", sw)
+	}
+	if len(sw.FailedChecks) != 0 {
+		t.Fatalf("stale sha_old_111 failure must NOT be mixed into green sha_new_222 FailedChecks, got %+v", sw.FailedChecks)
+	}
+}

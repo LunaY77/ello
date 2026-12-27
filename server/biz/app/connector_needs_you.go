@@ -20,6 +20,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -37,7 +38,12 @@ const (
 	needsYouMessageCacheCap    = 4096
 	needsYouSweepInterval      = 5 * time.Second
 	needsYouJustResolvedWindow = 5 * time.Minute
+	needsYouInboundIdemTTL     = 24 * time.Hour
 	needsYouAlreadyDoneText    = "该待办已在其他端处理完成，无需重复操作。"
+
+	needsYouActionResolved            = "resolved_needs_you"
+	needsYouActionIgnoredUnauthorized = "ignored_needs_you_unauthorized"
+	needsYouActionIgnoredDuplicate    = "ignored_needs_you_duplicate"
 )
 
 var (
@@ -946,7 +952,8 @@ func (c *connectorNeedsYouCoordinator) lookupPendingOrdinalForTarget(
 
 // TryHandleInbound inspects an authenticated inbound connector message for a
 // quoted or direct reply targeting a pending choice or bot_offer item. When
-// matched (including out-of-range option correction or already-resolved races),
+// matched (including out-of-range option correction, already-resolved races,
+// SQLite-persisted duplicate replays, or unauthorized sender rejections),
 // handled is true so normal chat routing does not inject duplicate user turns.
 func (c *connectorNeedsYouCoordinator) TryHandleInbound(
 	ctx context.Context,
@@ -956,26 +963,37 @@ func (c *connectorNeedsYouCoordinator) TryHandleInbound(
 	botsByID map[string]*model.Bot,
 	whitelist []*model.ConnectorWhitelist,
 	peerKind core.PeerKind,
-) (botID, sessionID string, handled bool, err error) {
+) (botID, sessionID, action string, handled bool, err error) {
 	if c == nil || connRow == nil || !strings.EqualFold(strings.TrimSpace(connRow.Kind), feishu.KindFeishu) {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	if c.inbox == nil || c.outbox == nil {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
+
+	// Persistent SQLite replay guard: if this Feishu message_id was already
+	// processed as a Needs you decision (even before a server restart or
+	// adapter reconnect), silently consume the replay so it can never approve
+	// a subsequent pending card.
+	if alreadyClaimed, lookupErr := c.isInboundNeedsYouMessageClaimed(ctx, connRow.ID, msg.MessageID); lookupErr != nil {
+		return "", "", "", false, lookupErr
+	} else if alreadyClaimed {
+		return "", "", needsYouActionIgnoredDuplicate, true, nil
+	}
+
 	mentionedBot, cleanedText := stripLeadingMentionedBot(msg.Text, allowedBots)
 	if cleanedText == "" {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 
 	// 1. Quoted reply targeting a specific Needs you notification message.
 	if msg.ReplyToID != nil && strings.TrimSpace(*msg.ReplyToID) != "" {
 		replyID := strings.TrimSpace(*msg.ReplyToID)
 		if quotedInboxID, samePeer := c.lookupInboxItemForExternalMessage(ctx, connRow.ID, msg.PeerID, replyID); quotedInboxID != "" {
-			if !samePeer || !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind) {
-				// Cross-peer forged quotes and non-whitelisted group senders are strictly
-				// barred from mutating Needs you state or hijacking the quoted prompt.
-				return "", "", true, nil
+			if !samePeer {
+				// Cross-peer forged quotes are strictly barred from mutating Needs
+				// you state or hijacking the quoted prompt.
+				return "", "", needsYouActionIgnoredUnauthorized, true, nil
 			}
 			return c.handleQuotedInboxReply(ctx, connRow, msg, peerKind, whitelist, botsByID, quotedInboxID, cleanedText)
 		}
@@ -984,81 +1002,106 @@ func (c *connectorNeedsYouCoordinator) TryHandleInbound(
 	// 2. Direct reply in Feishu DM / conversation thread.
 	pendingItems, err := c.findActivePendingItemsForPeer(ctx, connRow, msg, mentionedBot, botsByID, whitelist, peerKind)
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	if len(pendingItems) == 0 {
 		// Check whether the user sent a strict option reply ("1", "批准", etc.)
 		// right after Desktop already resolved the latest inbox_prompt on this peer.
 		if recentItem := c.findJustResolvedPromptItem(ctx, connRow.ID, msg.PeerID, botsByID); recentItem != nil {
 			if isStrictQuickReplyAttempt(recentItem, cleanedText) {
-				if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind) {
-					return "", "", true, nil
+				if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind, []inbox.ItemView{*recentItem}, botsByID) {
+					return "", "", needsYouActionIgnoredUnauthorized, true, nil
+				}
+				reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+				if rErr != nil {
+					return "", "", "", false, rErr
+				}
+				if !reserved {
+					return "", "", needsYouActionIgnoredDuplicate, true, nil
 				}
 				c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, recentItem.SessionID, needsYouAlreadyDoneText, "already_resolved:"+recentItem.ID)
-				return recentItem.BotID, derefOptionalString(recentItem.SessionID), true, nil
+				return recentItem.BotID, derefOptionalString(recentItem.SessionID), needsYouActionResolved, true, nil
 			}
 		}
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 
-	// Check multi-question batch reply syntax ("1:1 2:2", "1:1,3 2:2 备注")
-	// strictly when multiple pending items exist, so single-question replies
-	// such as "1：15 分钟后执行" parse as option 1 + note rather than option 15.
-	if len(pendingItems) > 1 && looksLikeMultiQuestionSyntax(cleanedText) {
-		if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind) {
-			return "", "", true, nil
+	// Explicit multi-question syntax ("1:1 2:2", "2:1", "1:2", "1:1,3", "1:批准")
+	// MUST NEVER fall through to single-question parsing even if len(pendingItems) == 1
+	// (e.g., Desktop just resolved Q1 right as the user sent "1:1 2:2" for Q1+Q2).
+	if looksLikeMultiQuestionSyntax(cleanedText) {
+		if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind, pendingItems, botsByID) {
+			return "", "", needsYouActionIgnoredUnauthorized, true, nil
 		}
 		return c.handleMultiQuestionDirectReply(ctx, connRow, msg, peerKind, botsByID, pendingItems, cleanedText)
 	}
 
 	if len(pendingItems) > 1 {
-		// If the user typed a bare option index or approve/reject command while
-		// multiple Needs you items are pending, ask for explicit question numbering
-		// instead of guessing or leaking the bare number into normal chat.
+		// If the user typed a bare option index, option index + note ("1 先灰度"),
+		// or approval command (+ note) while multiple Needs you items are pending,
+		// intercept and request explicit question numbering or quoted reply instead
+		// of leaking into normal chat on default_bot_id.
 		if isAmbiguousMultiPendingAttempt(pendingItems, cleanedText) {
-			if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind) {
-				return "", "", true, nil
+			if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind, pendingItems, botsByID) {
+				return "", "", needsYouActionIgnoredUnauthorized, true, nil
+			}
+			reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+			if rErr != nil {
+				return "", "", "", false, rErr
+			}
+			if !reserved {
+				return "", "", needsYouActionIgnoredDuplicate, true, nil
 			}
 			hint := fmt.Sprintf("当前有 %d 项待拍板待办，请引用对应通知消息回复，或按 1:选项 2:选项 格式回复。", len(pendingItems))
 			first := pendingItems[0]
 			c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, first.SessionID, hint, "disambiguate")
-			return first.BotID, derefOptionalString(first.SessionID), true, nil
+			return first.BotID, derefOptionalString(first.SessionID), needsYouActionResolved, true, nil
 		}
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 
 	// Single pending item on this peer/session.
 	targetItem := pendingItems[0]
 	bot := botsByID[targetItem.BotID]
 	if bot == nil {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	allowFreeText := c.allowDirectFreeTextForSinglePending(ctx, connRow.ID, msg.PeerID, peerKind, targetItem)
 	parsed, matched, parseErr := parseDirectSingleItemReply(&targetItem, cleanedText, allowFreeText)
 	if !matched && parseErr == nil {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
-	if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind) {
-		return "", "", true, nil
+	if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind, []inbox.ItemView{targetItem}, botsByID) {
+		return "", "", needsYouActionIgnoredUnauthorized, true, nil
+	}
+	reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+	if rErr != nil {
+		return "", "", "", false, rErr
+	}
+	if !reserved {
+		return "", "", needsYouActionIgnoredDuplicate, true, nil
 	}
 	if parseErr != nil {
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, targetItem.SessionID, parseErr.Error(), "invalid:"+targetItem.ID)
-		return bot.ID, derefOptionalString(targetItem.SessionID), true, nil
+		return bot.ID, derefOptionalString(targetItem.SessionID), needsYouActionResolved, true, nil
 	}
 	outcome, err := c.resolveSingleItemAndWake(ctx, connRow, msg, peerKind, bot, &targetItem, parsed)
 	if err != nil {
 		if isAlreadyResolvedErr(ctx, err, c.inbox, targetItem.ID) {
 			c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, targetItem.SessionID, needsYouAlreadyDoneText, "already_resolved:"+targetItem.ID)
-			return bot.ID, derefOptionalString(targetItem.SessionID), true, nil
+			return bot.ID, derefOptionalString(targetItem.SessionID), needsYouActionResolved, true, nil
 		}
 		if notice, nonRetryable := classifyNonRetryableResolutionError(err); nonRetryable {
 			c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, targetItem.SessionID, notice, "failed:"+targetItem.ID)
-			return bot.ID, derefOptionalString(targetItem.SessionID), true, nil
+			return bot.ID, derefOptionalString(targetItem.SessionID), needsYouActionResolved, true, nil
 		}
-		return "", "", false, err
+		// No inbox_items mutation occurred on this retryable failure; release
+		// the SQLite reservation so Feishu WS retry can recover.
+		c.releaseInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+		return "", "", "", false, err
 	}
 	c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, targetItem.SessionID, formatNeedsYouConfirmation(outcome), "confirmed:"+targetItem.ID)
-	return bot.ID, derefOptionalString(targetItem.SessionID), true, nil
+	return bot.ID, derefOptionalString(targetItem.SessionID), needsYouActionResolved, true, nil
 }
 
 func (c *connectorNeedsYouCoordinator) handleQuotedInboxReply(
@@ -1069,22 +1112,25 @@ func (c *connectorNeedsYouCoordinator) handleQuotedInboxReply(
 	whitelist []*model.ConnectorWhitelist,
 	botsByID map[string]*model.Bot,
 	inboxItemID, cleanedText string,
-) (string, string, bool, error) {
+) (string, string, string, bool, error) {
 	itemView, err := c.inbox.GetItem(ctx, inboxItemID)
 	if err != nil {
 		if errors.Is(err, errno.NotFound) {
-			return "", "", true, nil
+			return "", "", needsYouActionIgnoredUnauthorized, true, nil
 		}
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	if itemView.Kind != inbox.KindChoice && itemView.Kind != inbox.KindBotOffer {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	bot := botsByID[itemView.BotID]
 	if bot == nil {
 		// The quoted prompt belongs to a Bot no longer granted ACL on this
 		// connector; silently consume so "1" never falls through to default_bot_id.
-		return "", "", true, nil
+		return "", "", needsYouActionIgnoredUnauthorized, true, nil
+	}
+	if !isInboundSenderAuthorizedForApproval(connRow.ConfigJSON, msg, whitelist, peerKind, []inbox.ItemView{*itemView}, botsByID) {
+		return "", "", needsYouActionIgnoredUnauthorized, true, nil
 	}
 	var authRes core.AuthModeResolver
 	if c.inboundBridge != nil {
@@ -1095,11 +1141,18 @@ func (c *connectorNeedsYouCoordinator) handleQuotedInboxReply(
 	); err != nil {
 		slog.DebugContext(ctx, "connector needs_you quoted reply blocked by routing compliance",
 			"connector_id", connRow.ID, "inbox_item_id", itemView.ID, "err", err)
-		return "", "", true, nil
+		return "", "", needsYouActionIgnoredUnauthorized, true, nil
+	}
+	reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+	if rErr != nil {
+		return "", "", "", false, rErr
+	}
+	if !reserved {
+		return "", "", needsYouActionIgnoredDuplicate, true, nil
 	}
 	if itemView.State != inbox.StatePending || c.isInboxViewExpired(itemView) {
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, needsYouAlreadyDoneText, "already_resolved:"+itemView.ID)
-		return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+		return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 	}
 
 	// Quoted replies always target this exact card, so free-form text answers on
@@ -1109,7 +1162,7 @@ func (c *connectorNeedsYouCoordinator) handleQuotedInboxReply(
 	parsed, matched, parseErr := parseDirectSingleItemReply(itemView, cleanedText, true)
 	if parseErr != nil {
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, parseErr.Error(), "invalid:"+itemView.ID)
-		return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+		return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 	}
 	if !matched {
 		hint := "请回复有效选项编号，或引用本消息补充说明。"
@@ -1117,22 +1170,23 @@ func (c *connectorNeedsYouCoordinator) handleQuotedInboxReply(
 			hint = "请回复 1（批准创建）或 2（拒绝提案），可在编号后附补充备注。"
 		}
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, hint, "format_hint:"+itemView.ID)
-		return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+		return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 	}
 	outcome, resErr := c.resolveSingleItemAndWake(ctx, connRow, msg, peerKind, bot, itemView, parsed)
 	if resErr != nil {
 		if isAlreadyResolvedErr(ctx, resErr, c.inbox, itemView.ID) {
 			c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, needsYouAlreadyDoneText, "already_resolved:"+itemView.ID)
-			return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+			return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 		}
 		if notice, nonRetryable := classifyNonRetryableResolutionError(resErr); nonRetryable {
 			c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, notice, "failed:"+itemView.ID)
-			return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+			return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 		}
-		return "", "", false, resErr
+		c.releaseInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+		return "", "", "", false, resErr
 	}
 	c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, itemView.SessionID, formatNeedsYouConfirmation(outcome), "confirmed:"+itemView.ID)
-	return bot.ID, derefOptionalString(itemView.SessionID), true, nil
+	return bot.ID, derefOptionalString(itemView.SessionID), needsYouActionResolved, true, nil
 }
 
 func (c *connectorNeedsYouCoordinator) handleMultiQuestionDirectReply(
@@ -1143,17 +1197,33 @@ func (c *connectorNeedsYouCoordinator) handleMultiQuestionDirectReply(
 	botsByID map[string]*model.Bot,
 	pendingItems []inbox.ItemView,
 	cleanedText string,
-) (string, string, bool, error) {
-	plans, parseErr := parseMultiQuestionReplies(pendingItems, cleanedText)
+) (string, string, string, bool, error) {
 	first := pendingItems[0]
+	plans, parseErr := parseMultiQuestionReplies(pendingItems, cleanedText)
 	if parseErr != nil {
+		reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+		if rErr != nil {
+			return "", "", "", false, rErr
+		}
+		if !reserved {
+			return "", "", needsYouActionIgnoredDuplicate, true, nil
+		}
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, first.SessionID, parseErr.Error(), "invalid_multi")
-		return first.BotID, derefOptionalString(first.SessionID), true, nil
+		return first.BotID, derefOptionalString(first.SessionID), needsYouActionResolved, true, nil
+	}
+
+	reserved, rErr := c.claimInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+	if rErr != nil {
+		return "", "", "", false, rErr
+	}
+	if !reserved {
+		return "", "", needsYouActionIgnoredDuplicate, true, nil
 	}
 
 	summaries := make([]string, 0, len(plans))
 	failedNotices := make([]string, 0)
 	alreadyCount := 0
+	mutatedCount := 0
 	anyWoken := false
 	allRejected := true
 	var primaryBotID, primarySessID string
@@ -1177,8 +1247,18 @@ func (c *connectorNeedsYouCoordinator) handleMultiQuestionDirectReply(
 				failedNotices = append(failedNotices, fmt.Sprintf("问题%d：%s", plan.questionIdx+1, notice))
 				continue
 			}
-			return "", "", false, err
+			// Critical idempotency invariant: if any earlier question already
+			// mutated inbox_items, NEVER release the SQLite idempotency key or
+			// return a retryable error that triggers Feishu replay of the whole
+			// multi-question message against future cards.
+			if mutatedCount > 0 {
+				failedNotices = append(failedNotices, fmt.Sprintf("问题%d：系统繁忙未完成，请单独回复该待办", plan.questionIdx+1))
+				break
+			}
+			c.releaseInboundNeedsYouMessage(ctx, connRow.ID, msg.MessageID)
+			return "", "", "", false, err
 		}
+		mutatedCount++
 		if outcome.sessionWoken {
 			anyWoken = true
 		}
@@ -1189,11 +1269,11 @@ func (c *connectorNeedsYouCoordinator) handleMultiQuestionDirectReply(
 	}
 	if len(summaries) == 0 && len(failedNotices) == 0 && alreadyCount > 0 {
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, first.SessionID, needsYouAlreadyDoneText, "already_resolved_multi")
-		return first.BotID, derefOptionalString(first.SessionID), true, nil
+		return first.BotID, derefOptionalString(first.SessionID), needsYouActionResolved, true, nil
 	}
 	if len(summaries) == 0 && len(failedNotices) > 0 {
 		c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, first.SessionID, strings.Join(failedNotices, "；"), "failed_multi")
-		return primaryBotID, primarySessID, true, nil
+		return primaryBotID, primarySessID, needsYouActionResolved, true, nil
 	}
 	confirmText := formatNeedsYouConfirmation(needsYouResolveOutcome{
 		summary:      strings.Join(summaries, "；"),
@@ -1204,7 +1284,77 @@ func (c *connectorNeedsYouCoordinator) handleMultiQuestionDirectReply(
 		confirmText += "（部分未完成：" + strings.Join(failedNotices, "；") + "）"
 	}
 	c.sendFeishuNotice(ctx, connRow.ID, msg, peerKind, first.SessionID, confirmText, "confirmed_multi")
-	return primaryBotID, primarySessID, true, nil
+	return primaryBotID, primarySessID, needsYouActionResolved, true, nil
+}
+
+func inboundNeedsYouIdemKey(connectorID, messageID string) string {
+	cleanCID := strings.TrimSpace(connectorID)
+	cleanMsg := strings.TrimSpace(messageID)
+	if cleanCID == "" || cleanMsg == "" {
+		return ""
+	}
+	return "feishu_needs_you:" + cleanCID + ":" + cleanMsg
+}
+
+func (c *connectorNeedsYouCoordinator) isInboundNeedsYouMessageClaimed(
+	ctx context.Context,
+	connectorID, messageID string,
+) (bool, error) {
+	if c == nil || c.db == nil {
+		return false, nil
+	}
+	key := inboundNeedsYouIdemKey(connectorID, messageID)
+	if key == "" {
+		return false, nil
+	}
+	_, found, err := c.db.Idempotency().Lookup(ctx, key, "FEISHU", "needs_you_inbound", strings.TrimSpace(connectorID))
+	if err != nil {
+		if errors.Is(err, errno.IdempotencyConflict) {
+			return true, nil
+		}
+		return false, err
+	}
+	return found, nil
+}
+
+func (c *connectorNeedsYouCoordinator) claimInboundNeedsYouMessage(
+	ctx context.Context,
+	connectorID, messageID string,
+) (bool, error) {
+	if c == nil || c.db == nil {
+		return true, nil
+	}
+	key := inboundNeedsYouIdemKey(connectorID, messageID)
+	if key == "" {
+		return true, nil
+	}
+	return c.db.Idempotency().TryReserve(ctx, &model.IdempotencyKey{
+		IdemKey:      key,
+		Method:       "FEISHU",
+		Route:        "needs_you_inbound",
+		RequestHash:  strings.TrimSpace(connectorID),
+		StatusCode:   200,
+		ResponseJSON: "{}",
+	}, needsYouInboundIdemTTL)
+}
+
+func (c *connectorNeedsYouCoordinator) releaseInboundNeedsYouMessage(
+	ctx context.Context,
+	connectorID, messageID string,
+) {
+	if c == nil || c.db == nil {
+		return
+	}
+	key := inboundNeedsYouIdemKey(connectorID, messageID)
+	if key == "" {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = c.db.WriteTx(cleanCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, err := tx.IdempotencyKey.WithContext(cleanCtx).Where(tx.IdempotencyKey.IdemKey.Eq(key)).Delete()
+		return nil, err
+	})
 }
 
 func (c *connectorNeedsYouCoordinator) resolveSingleItemAndWake(
@@ -1945,28 +2095,93 @@ func (c *connectorNeedsYouCoordinator) isInboxViewExpired(item *inbox.ItemView) 
 
 // --- Security & Quick-Reply Grammar Helpers ---
 
+func extractExplicitOwnerPeerID(configJSON string) string {
+	trimmed := strings.TrimSpace(configJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return ""
+	}
+	var parsed struct {
+		OwnerPeerID string `json:"owner_peer_id"`
+	}
+	if json.Unmarshal([]byte(trimmed), &parsed) != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.OwnerPeerID)
+}
+
+func resolveEffectiveOwnerPeerID(configJSON string, whitelist []*model.ConnectorWhitelist) string {
+	if explicit := extractExplicitOwnerPeerID(configJSON); explicit != "" {
+		return explicit
+	}
+	if inferred := core.ExtractOwnerPeerID(json.RawMessage(configJSON), whitelist); inferred != "" {
+		return inferred
+	}
+	var singleDM string
+	dmCount := 0
+	for _, w := range whitelist {
+		if w != nil && w.PeerKind == string(core.PeerKindDM) && strings.TrimSpace(w.PeerID) != "" {
+			singleDM = strings.TrimSpace(w.PeerID)
+			dmCount++
+		}
+	}
+	if dmCount == 1 {
+		return singleDM
+	}
+	return ""
+}
+
+// isInboundSenderAuthorizedForApproval enforces strict approval authorization
+// across both DM and group chats:
+//   - The peer channel must be whitelisted in ConnectorWhitelist.
+//   - When explicit owner_peer_id is configured on the connector, ONLY that
+//     owner identity may approve or reject Needs you items (both DM and group).
+//   - For high-privilege KindBotOffer items or bots configured with
+//     who_can_ask="owner_only", the sender must strictly match the effective
+//     owner identity (failing closed if no unambiguous owner exists).
+//   - In group chats without explicit owner restriction, fail-closed unless
+//     sender_open_id matches a whitelisted human DM member.
 func isInboundSenderAuthorizedForApproval(
 	configJSON string,
 	msg core.InboundMessage,
 	whitelist []*model.ConnectorWhitelist,
 	peerKind core.PeerKind,
+	targetItems []inbox.ItemView,
+	botsByID map[string]*model.Bot,
 ) bool {
 	if !isInboundPeerWhitelisted(msg.PeerID, whitelist) {
 		return false
 	}
-	if peerKind != core.PeerKindGroup {
-		return true
-	}
-	// In group chats, fail-closed: sender_open_id must explicitly match either
-	// the configured owner_peer_id or an authorized human DM identity in
-	// ConnectorWhitelist so unwhitelisted group participants can never approve
-	// or reject Needs you prompts.
-	ownerPeer := core.ExtractOwnerPeerID(json.RawMessage(configJSON), whitelist)
 	senderID := strings.TrimSpace(msg.Metadata["sender_open_id"])
+	if peerKind != core.PeerKindGroup && senderID == "" {
+		senderID = strings.TrimSpace(msg.PeerID)
+	}
 	if senderID == "" {
 		return false
 	}
-	if ownerPeer != "" && senderID == ownerPeer {
+
+	explicitOwner := extractExplicitOwnerPeerID(configJSON)
+	if explicitOwner != "" {
+		return senderID == explicitOwner
+	}
+
+	requireOwnerOnly := false
+	for i := range targetItems {
+		if targetItems[i].Kind == inbox.KindBotOffer {
+			requireOwnerOnly = true
+			break
+		}
+		if bot := botsByID[targetItems[i].BotID]; bot != nil &&
+			strings.EqualFold(strings.TrimSpace(bot.WhoCanAsk), "owner_only") {
+			requireOwnerOnly = true
+			break
+		}
+	}
+	if requireOwnerOnly {
+		effectiveOwner := resolveEffectiveOwnerPeerID(configJSON, whitelist)
+		return effectiveOwner != "" && senderID == effectiveOwner
+	}
+
+	if peerKind != core.PeerKindGroup {
 		return true
 	}
 	for _, w := range whitelist {
@@ -2023,33 +2238,65 @@ type multiQuestionReplyPlan struct {
 	parsed      parsedSingleNeedsYouReply
 }
 
-func isValidMultiQuestionPairToken(tok string) bool {
-	qPart, optPart, ok := cutColonPair(tok)
-	if !ok || qPart == "" || optPart == "" {
-		return false
+func parseMultiQuestionPairToken(tok string) (qNum int, optPart string, ok bool) {
+	qPart, right, hasColon := cutColonPair(tok)
+	if !hasColon || qPart == "" || right == "" {
+		return 0, "", false
 	}
-	if _, err := parseSmallNonNegativeInt(qPart); err != nil {
-		return false
+	qVal, overflow, intOK := parseUnsignedIntStrict(qPart)
+	if !intOK || overflow {
+		return 0, "", false
 	}
-	if _, note, hasNums := extractLeadingNumberSelection(optPart); hasNums && note == "" {
-		return true
+	if _, note, _, hasNums := extractLeadingNumberSelection(right, true); hasNums && note == "" {
+		return qVal, right, true
 	}
-	return classifyApprovalKeyword(optPart) != 0
+	if classifyApprovalKeyword(right) != 0 {
+		return qVal, right, true
+	}
+	return 0, "", false
 }
 
-// looksLikeMultiQuestionSyntax matches multi-question batch replies such as
-// "1:1 2:2", "1:1,3 2:1 保持告警开启", or a standalone "1:2" (with no trailing
-// prose), while rejecting single-question note phrasing like "1：15 分钟后执行".
+func isValidMultiQuestionPairToken(tok string) bool {
+	_, _, ok := parseMultiQuestionPairToken(tok)
+	return ok
+}
+
+// looksLikeMultiQuestionSyntax detects explicit multi-question reply grammar
+// regardless of the current live pending count so racing Desktop resolutions
+// can never cause "1:1 2:2" or "2:1" to fall through into single-question
+// parsing and mis-approve the remaining card.
+//
+// Matched forms:
+//   - Two or more leading "<q>:<opt>" pairs (e.g. "1:1 2:2", "1:1,3 2:1 备注").
+//   - A standalone single "<q>:<opt>" token with no trailing prose (e.g. "2:1",
+//     "1:2", "1:1,3", "1:批准").
+//   - A single "<q>:<opt>" with q > 1 followed by non-quantifier note text
+//     (e.g. "2:1 先灰度").
+//
+// Explicitly NOT matched (allowed through as single-question option + note):
+//   - "1：15 分钟后执行" (q == 1 with trailing prose note after colon).
+//   - "1: 先灰度观察" (space immediately after colon).
+//   - "2：15 分钟后执行" (trailing time/measure unit starting with "分钟").
 func looksLikeMultiQuestionSyntax(text string) bool {
 	normalized := strings.NewReplacer("；", " ", ";", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(text))
 	fields := strings.Fields(normalized)
-	if len(fields) == 0 || !isValidMultiQuestionPairToken(fields[0]) {
+	if len(fields) == 0 {
+		return false
+	}
+	q1, _, ok1 := parseMultiQuestionPairToken(fields[0])
+	if !ok1 {
 		return false
 	}
 	if len(fields) == 1 {
 		return true
 	}
-	return isValidMultiQuestionPairToken(fields[1])
+	if isValidMultiQuestionPairToken(fields[1]) {
+		return true
+	}
+	if q1 > 1 && !startsWithNaturalQuantifierOrTimeUnit(fields[1]) {
+		return true
+	}
+	return false
 }
 
 func parseMultiQuestionReplies(
@@ -2067,34 +2314,42 @@ func parseMultiQuestionReplies(
 		spec string
 	}
 	var pairs []rawPair
-	seenQ := make(map[int]struct{})
 	consumed := 0
 	for i, tok := range tokens {
-		qPart, optPart, ok := cutColonPair(tok)
+		qNum, optPart, ok := parseMultiQuestionPairToken(tok)
 		if !ok {
 			break
 		}
-		qNum, err := parseSmallNonNegativeInt(qPart)
-		if err != nil {
-			break
-		}
-		if qNum < 1 || qNum > len(pendingItems) {
-			return nil, &replyParseHintError{
-				hint: fmt.Sprintf("题号 %d 超出待办范围（当前共 %d 项待拍板），请按 1-%d 重新回复。", qNum, len(pendingItems), len(pendingItems)),
-			}
-		}
-		if _, dup := seenQ[qNum]; dup {
-			return nil, &replyParseHintError{
-				hint: fmt.Sprintf("题号 %d 重复出现，请每题指定一次选项。", qNum),
-			}
-		}
-		seenQ[qNum] = struct{}{}
 		pairs = append(pairs, rawPair{qNum: qNum, spec: optPart})
 		consumed = i + 1
 	}
 	if len(pairs) == 0 {
 		return nil, &replyParseHintError{hint: "请按 1:选项编号 2:选项编号 格式回复。"}
 	}
+
+	// Refuse partial or stale-list multi-question execution whenever the active
+	// pending list size or question indices do not match the user's reply so a
+	// concurrent Desktop resolution can never silently shift question indices.
+	staleMismatch := len(pendingItems) < 2 || len(pairs) != len(pendingItems)
+	seenQ := make(map[int]struct{}, len(pairs))
+	for _, p := range pairs {
+		if p.qNum < 1 || p.qNum > len(pendingItems) {
+			staleMismatch = true
+			break
+		}
+		if _, dup := seenQ[p.qNum]; dup {
+			return nil, &replyParseHintError{
+				hint: fmt.Sprintf("题号 %d 重复出现，请每题指定一次选项。", p.qNum),
+			}
+		}
+		seenQ[p.qNum] = struct{}{}
+	}
+	if staleMismatch {
+		return nil, &replyParseHintError{
+			hint: fmt.Sprintf("待办列表刚发生变化（当前共 %d 项待拍板，与回复的题号数量或范围不一致），未执行任何操作，请根据当前最新待办重新回复或直接引用目标通知卡片回复。", len(pendingItems)),
+		}
+	}
+
 	var sharedNote *string
 	if consumed < len(tokens) {
 		rem := strings.TrimSpace(strings.Join(tokens[consumed:], " "))
@@ -2156,8 +2411,20 @@ func parseBotOfferQuickReply(
 	_ = json.Unmarshal(item.Payload, &payload)
 	botLabel := firstNonEmptyStr(strings.TrimSpace(payload.Proposal.Name), "新 Bot")
 
-	indices, noteStr, hasNumbers := extractLeadingNumberSelection(trimmed)
+	indices, noteStr, hasOverflow, hasNumbers := extractLeadingNumberSelection(trimmed, false)
 	if hasNumbers {
+		if hasOverflow {
+			return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
+				hint: "选项编号超出有效范围（1 批准 / 2 拒绝），请重新回复 1 或 2。",
+			}
+		}
+		for _, idx := range indices {
+			if idx != 1 && idx != 2 {
+				return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
+					hint: fmt.Sprintf("选项编号 %d 超出有效范围（1 批准 / 2 拒绝），请重新回复 1 或 2。", idx),
+				}
+			}
+		}
 		if len(indices) > 1 {
 			return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
 				hint: "Bot 创建提案为单选，请回复 1（批准创建）或 2（拒绝提案）。",
@@ -2170,16 +2437,12 @@ func parseBotOfferQuickReply(
 				offerSummary: "批准创建 Bot " + botLabel,
 				note:         optionalStrPtr(noteStr),
 			}, true, nil
-		case 2:
+		default:
 			return parsedSingleNeedsYouReply{
 				offerAction:  "reject",
 				offerSummary: "拒绝创建 Bot " + botLabel,
 				note:         optionalStrPtr(noteStr),
 			}, true, nil
-		default:
-			return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
-				hint: fmt.Sprintf("选项编号 %d 超出有效范围（1 批准 / 2 拒绝），请重新回复 1 或 2。", indices[0]),
-			}
 		}
 	}
 
@@ -2227,9 +2490,16 @@ func parseChoiceQuickReply(
 		}, true, nil
 	}
 
-	// 1. Numeric option selection: "1", "1 补充说明", "1,3", "1 3", "1,3 补充说明".
-	indices, noteStr, hasNumbers := extractLeadingNumberSelection(trimmed)
+	// 1. Numeric option selection: "1", "1 补充说明", "1 15 分钟后执行", "1,3", "1 3",
+	//    "1,3 补充说明". Any out-of-range integer (including 0, -1, 100, 1,100) is
+	//    rejected explicitly and never falls back to free text or normal chat.
+	indices, noteStr, hasOverflow, hasNumbers := extractLeadingNumberSelection(trimmed, payload.MultiSelect)
 	if hasNumbers {
+		if hasOverflow {
+			return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
+				hint: fmt.Sprintf("选项编号超出有效范围（1-%d），请重新回复有效编号。", numOpts),
+			}
+		}
 		for _, idx := range indices {
 			if idx < 1 || idx > numOpts {
 				return parsedSingleNeedsYouReply{}, true, &replyParseHintError{
@@ -2305,96 +2575,163 @@ func parseChoiceQuickReply(
 	return parsedSingleNeedsYouReply{}, false, nil
 }
 
-// extractLeadingNumberSelection parses leading option index expressions such as
-// "1", "2.", "1 补充说明", "1：补充说明", "1，补充说明", "1,3", "1，3，补充说明",
-// "1/3", "1+3", or "1 3 补充说明" without requiring ASCII spaces around CJK punctuation.
-func extractLeadingNumberSelection(trimmed string) (indices []int, note string, ok bool) {
+// extractLeadingNumberSelection parses leading option index expressions without
+// artificial 2-digit truncation:
+//   - Explicit list separators ("," / "，" / "、" / "/" / "+") always bind
+//     subsequent integer tokens (so "1,2" on single-select triggers a clear
+//     single-select error and "1,100" triggers an out-of-range error).
+//   - Single-select cards (multiSelect == false) treat everything after space
+//     as note text ("1 15 分钟后执行" -> [1] + note "15 分钟后执行").
+//   - Multi-select cards (multiSelect == true) treat whitespace-separated
+//     integers as multiple selections ONLY when the entire message consists of
+//     integers ("1 3" -> [1, 3]); when natural text follows ("1 2 小时后执行"),
+//     only the leading selection is parsed and "2 小时后执行" remains the note.
+func extractLeadingNumberSelection(trimmed string, multiSelect bool) (indices []int, note string, hasOverflow, ok bool) {
 	if trimmed == "" {
-		return nil, "", false
+		return nil, "", false, false
 	}
-	numVal, nextPos, found := scanLeadingSmallIntToken(trimmed, 0)
+	numVal, nextPos, overflow, found := scanLeadingIntToken(trimmed, 0)
 	if !found {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	indices = append(indices, numVal)
+	hasOverflow = overflow
 	cursor := nextPos
+	sawExplicitSep := false
 
 	for cursor < len(trimmed) {
-		sepEnd, hasListSep := consumeMultiSelectSeparator(trimmed, cursor)
-		if !hasListSep {
+		sepEnd, hasExplicit := consumeExplicitMultiSelectSeparator(trimmed, cursor)
+		if !hasExplicit {
 			break
 		}
-		nextNum, afterNum, nextFound := scanLeadingSmallIntToken(trimmed, sepEnd)
+		nextNum, afterNum, nextOverflow, nextFound := scanLeadingIntToken(trimmed, sepEnd)
 		if !nextFound {
 			break
 		}
+		sawExplicitSep = true
 		indices = append(indices, nextNum)
+		if nextOverflow {
+			hasOverflow = true
+		}
 		cursor = afterNum
+	}
+
+	// For multi-select without explicit separators, allow pure whitespace-
+	// separated integer lists (e.g. "1 3") ONLY when zero trailing prose exists.
+	if multiSelect && !sawExplicitSep && cursor < len(trimmed) {
+		if wsNums, wsOverflow, allInts := parsePureWhitespaceIntList(trimmed[cursor:]); allInts && len(wsNums) > 0 {
+			indices = append(indices, wsNums...)
+			if wsOverflow {
+				hasOverflow = true
+			}
+			return indices, "", hasOverflow, true
+		}
 	}
 
 	rem := strings.TrimSpace(trimmed[cursor:])
 	rem = strings.TrimLeftFunc(rem, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(".。、:：;；,，-—", r)
 	})
-	return indices, strings.TrimSpace(rem), true
+	return indices, strings.TrimSpace(rem), hasOverflow, true
 }
 
-func scanLeadingSmallIntToken(s string, pos int) (val, nextPos int, ok bool) {
-	if pos >= len(s) || s[pos] < '0' || s[pos] > '9' {
-		return 0, pos, false
+func scanLeadingIntToken(s string, pos int) (val, nextPos int, overflow, ok bool) {
+	if pos >= len(s) {
+		return 0, pos, false, false
+	}
+	start := pos
+	if s[pos] == '-' {
+		if pos+1 >= len(s) || s[pos+1] < '0' || s[pos+1] > '9' {
+			return 0, pos, false, false
+		}
+		pos++
+	}
+	if s[pos] < '0' || s[pos] > '9' {
+		return 0, start, false, false
 	}
 	end := pos
 	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
 		end++
 	}
-	if end-pos > 2 {
-		return 0, pos, false
-	}
 	if end < len(s) {
 		nextRune, _ := utf8.DecodeRuneInString(s[end:])
 		if !isOptionNumberBoundaryRune(nextRune) {
-			return 0, pos, false
+			return 0, start, false, false
 		}
 	}
-	n, err := strconv.Atoi(s[pos:end])
+	n, err := strconv.Atoi(s[start:end])
 	if err != nil {
-		return 0, pos, false
+		return 0, end, true, true
 	}
-	return n, end, true
+	return n, end, false, true
+}
+
+func parseUnsignedIntStrict(s string) (val int, overflow, ok bool) {
+	if len(s) == 0 {
+		return 0, false, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, true, true
+	}
+	return n, false, true
 }
 
 func isOptionNumberBoundaryRune(r rune) bool {
 	return unicode.IsSpace(r) || strings.ContainsRune(",，、/+.:：;；-—", r)
 }
 
-func consumeMultiSelectSeparator(s string, pos int) (nextPos int, ok bool) {
+func consumeExplicitMultiSelectSeparator(s string, pos int) (nextPos int, ok bool) {
 	if pos >= len(s) {
 		return pos, false
 	}
 	cur := pos
-	sawSep := false
+	sawExplicit := false
 	for cur < len(s) {
 		r, w := utf8.DecodeRuneInString(s[cur:])
-		if unicode.IsSpace(r) || strings.ContainsRune(",，、/+", r) {
-			sawSep = true
+		if strings.ContainsRune(",，、/+", r) {
+			sawExplicit = true
+			cur += w
+			continue
+		}
+		if unicode.IsSpace(r) {
 			cur += w
 			continue
 		}
 		break
 	}
-	return cur, sawSep
+	return cur, sawExplicit
 }
 
-func parseSmallNonNegativeInt(s string) (int, error) {
-	if len(s) == 0 || len(s) > 2 {
-		return 0, errors.New("not a 1-2 digit option index")
+func parsePureWhitespaceIntList(rem string) (vals []int, overflow, ok bool) {
+	if rem == "" {
+		return nil, false, false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, errors.New("non-digit")
+	firstRune, _ := utf8.DecodeRuneInString(rem)
+	if !unicode.IsSpace(firstRune) {
+		return nil, false, false
+	}
+	fields := strings.Fields(rem)
+	if len(fields) == 0 {
+		return nil, false, false
+	}
+	vals = make([]int, 0, len(fields))
+	for _, f := range fields {
+		v, endPos, ov, found := scanLeadingIntToken(f, 0)
+		if !found || endPos != len(f) {
+			return nil, false, false
+		}
+		vals = append(vals, v)
+		if ov {
+			overflow = true
 		}
 	}
-	return strconv.Atoi(s)
+	return vals, overflow, true
 }
 
 func cutColonPair(tok string) (left, right string, ok bool) {
@@ -2433,6 +2770,47 @@ func classifyApprovalKeyword(token string) int {
 	}
 }
 
+func isExplicitApprovalKeyword(token string) bool {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "批准", "同意", "确认", "通过", "允许", "创建",
+		"approve", "approved", "accept", "accepted", "allow",
+		"拒绝", "取消", "驳回", "不同意", "不允许", "不创建",
+		"reject", "rejected", "deny", "denied", "cancel":
+		return true
+	default:
+		return false
+	}
+}
+
+func startsWithNaturalQuantifierOrTimeUnit(note string) bool {
+	trimmed := strings.TrimSpace(note)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{
+		"月份", "月", "日", "号", "点钟", "点", "分钟", "分", "秒", "小时",
+		"天", "周", "星期", "年", "个", "条", "次", "项", "件", "份", "张",
+		"篇", "页", "行", "层", "楼", "台", "家", "位", "名", "人", "块",
+		"元", "万", "千", "百", "倍", "成", "折", "%", "％",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	firstTok := lower
+	if idx := strings.IndexAny(lower, " \t,.;:!?()[]"); idx >= 0 {
+		firstTok = lower[:idx]
+	}
+	switch firstTok {
+	case "am", "pm", "st", "nd", "rd", "th", "min", "mins", "minute", "minutes",
+		"hr", "hrs", "hour", "hours", "day", "days", "week", "weeks",
+		"month", "months", "year", "years", "item", "items", "bug", "bugs":
+		return true
+	}
+	return false
+}
+
 func matchBooleanChoiceOption(opts []inbox.ChoiceOption, wantAffirmative bool) (inbox.ChoiceOption, bool) {
 	for _, opt := range opts {
 		kw := classifyApprovalKeyword(opt.Label)
@@ -2456,7 +2834,7 @@ func isStrictQuickReplyAttempt(item *inbox.ItemView, cleanedText string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if _, noteStr, hasNums := extractLeadingNumberSelection(trimmed); hasNums && noteStr == "" {
+	if _, noteStr, _, hasNums := extractLeadingNumberSelection(trimmed, true); hasNums && noteStr == "" {
 		return true
 	}
 	if isPureMultiQuestionQuickReply(trimmed) {
@@ -2494,13 +2872,58 @@ func isPureMultiQuestionQuickReply(trimmed string) bool {
 	return true
 }
 
+// isAmbiguousMultiPendingAttempt detects unquoted approval attempts when >= 2
+// Needs you cards are pending, including both bare inputs ("1", "批准") and
+// option/approval commands with trailing notes ("1 先灰度", "1,2 先灰度",
+// "批准 没问题") while letting natural sentences ("1 月份的报表", "2 点开会",
+// "OK 帮我查日志") pass through to normal chat.
 func isAmbiguousMultiPendingAttempt(items []inbox.ItemView, cleanedText string) bool {
+	trimmed := strings.TrimSpace(cleanedText)
+	if trimmed == "" {
+		return false
+	}
 	for i := range items {
-		if isStrictQuickReplyAttempt(&items[i], cleanedText) {
+		if isStrictQuickReplyAttempt(&items[i], trimmed) {
 			return true
 		}
 	}
-	return false
+	head, _ := splitKeywordAndNote(trimmed)
+	if isExplicitApprovalKeyword(head) {
+		return true
+	}
+
+	maxOpts := 0
+	anyMulti := false
+	for i := range items {
+		switch items[i].Kind {
+		case inbox.KindBotOffer:
+			maxOpts = max(maxOpts, 2)
+		case inbox.KindChoice:
+			var payload storedChoicePayloadView
+			if json.Unmarshal(items[i].Payload, &payload) == nil {
+				maxOpts = max(maxOpts, len(payload.Options))
+				if payload.MultiSelect {
+					anyMulti = true
+				}
+			}
+		}
+	}
+	if maxOpts == 0 {
+		return false
+	}
+	indices, noteStr, hasOverflow, hasNums := extractLeadingNumberSelection(trimmed, anyMulti)
+	if !hasNums || hasOverflow {
+		return false
+	}
+	for _, idx := range indices {
+		if idx < 1 || idx > maxOpts {
+			return false
+		}
+	}
+	if len(indices) == 1 && noteStr != "" && startsWithNaturalQuantifierOrTimeUnit(noteStr) {
+		return false
+	}
+	return true
 }
 
 func classifyNonRetryableResolutionError(err error) (string, bool) {
