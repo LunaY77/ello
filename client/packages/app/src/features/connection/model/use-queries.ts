@@ -283,13 +283,26 @@ export function useBotSoul(botId: string | null) {
   });
 }
 
-export function useBotMemory(botId: string | null) {
+export function useBotMemory(
+  botId: string | null,
+  options: { includeArchived?: boolean } = {},
+) {
   const shell = useShell();
+  const includeArchived = options.includeArchived ?? false;
   return useQuery<BotMemoryList>({
-    queryKey: queryKeys.botMemory(botId ?? ''),
+    queryKey: includeArchived
+      ? ([...queryKeys.botMemory(botId ?? ''), 'with-archived'] as const)
+      : queryKeys.botMemory(botId ?? ''),
     queryFn: ({ signal }) => {
       if (!shell || !botId) throw new Error('Not connected');
-      return shell.api.listBotMemory(botId, { limit: 100 }, signal);
+      return shell.api.listBotMemory(
+        botId,
+        {
+          limit: 100,
+          ...(includeArchived ? { include_archived: true } : {}),
+        },
+        signal,
+      );
     },
     enabled: shell !== null && Boolean(botId),
   });

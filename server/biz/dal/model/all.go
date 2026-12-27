@@ -13,6 +13,10 @@ func AllModels() []any {
 		Bot{},
 		BotProject{},
 		MemoryTidyRun{},
+		MemoryIndexMeta{},
+		MemoryChunk{},
+		SessionChunk{},
+		MemoryEmbedding{},
 		// Workspace
 		Project{},
 		Worktree{},

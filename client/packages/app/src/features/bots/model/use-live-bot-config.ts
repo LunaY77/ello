@@ -40,13 +40,15 @@ import {
   MAX_AVATAR_BYTES,
   mergeProfilePatch,
   parseMemoryIndexFacts,
-  removeMemoryFactLine,
-  restoreMemoryFactLine,
   sanitizeBotAvatarRef,
   stripMdSuffix,
   validateMemoryTopicSlug,
 } from './bot-config-mappers';
 
+import {
+  extractMemoryCandidateFromInbox,
+  type MemoryCandidateData,
+} from '@/features/approvals';
 import {
   queryKeys,
   useBotDetail,
@@ -78,7 +80,7 @@ import { describeError } from '@/lib/errors';
 import type { LocalizedText } from '@/lib/i18n';
 import { getWorkbenchActions } from '@/store/workbench';
 
-/** Bot 权威 `MEMORY.md` 文档与强 ETag（对齐 `GET / PUT /v1/bots/{bot_id}/memory-index`）。 */
+/** Bot 只读派生 `MEMORY.md` 索引文档与强 ETag（对齐 `GET /v1/bots/{bot_id}/memory-index`）。 */
 export interface LiveBotMemoryIndexDocument {
   readonly bot_id: string;
   readonly content: string;
@@ -86,8 +88,10 @@ export interface LiveBotMemoryIndexDocument {
   readonly updated_at: string;
 }
 
-/** 新建主题笔记输入契约。 */
+/** 新建主题笔记输入契约（支持 Bot 私有记忆与已授权 `member` 项目共享记忆）。 */
 export interface CreateTopicNoteInput {
+  readonly scope?: 'bot' | 'project';
+  readonly projectId?: string;
   readonly slug: string;
   readonly type: MemoryType;
   readonly description: string;
@@ -110,6 +114,7 @@ export interface LiveBotConfigState {
   readonly soulContent: string;
   readonly memoryFacts: readonly BotConfigMemoryFact[];
   readonly memoryLastTidiedLabel: LocalizedText;
+  readonly memoryCandidates: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
   readonly transferTargets: readonly BotConfigTransferOption[];
@@ -136,10 +141,22 @@ export interface LiveBotConfigState {
     index: number,
   ) => Promise<void>;
   readonly tidyMemory: () => Promise<void>;
+  readonly rebuildMemory: () => Promise<void>;
   readonly createTopicNote: (input: CreateTopicNoteInput) => Promise<void>;
   readonly saveTopicNote: (slug: string, nextContent: string) => Promise<void>;
+  readonly archiveTopicNote: (slug: string) => Promise<void>;
+  readonly restoreTopicNote: (slug: string) => Promise<void>;
   readonly deleteTopicNote: (slug: string) => Promise<void>;
   readonly toggleTopicLock: (slug: string, locked: boolean) => Promise<void>;
+  readonly saveProjectMemory: (
+    projectId: string,
+    slug: string,
+    nextContent: string,
+  ) => Promise<void>;
+  readonly archiveProjectMemory: (
+    projectId: string,
+    slug: string,
+  ) => Promise<void>;
 }
 
 interface PatchWaiter {
@@ -164,18 +181,6 @@ interface SoulLane {
   etag: string;
   queue: Promise<void>;
   inFlightCount: number;
-}
-
-/** 按 `botId` 隔离的 `MEMORY.md` 索引 ETag 与串行写回通道。 */
-interface MemoryIndexLane {
-  content: string;
-  etag: string;
-  queue: Promise<void>;
-  inFlightCount: number;
-  readonly forgottenRawLines: Map<
-    string,
-    { readonly rawLine: string; readonly lineIndex: number }
-  >;
 }
 
 const MEMORY_TIDY_POLL_INTERVAL_MS = 150;
@@ -242,8 +247,26 @@ export function useLiveBotConfig(
   const { connectors: rawConnectors } = useConnectors();
   const { skills: rawSkills } = useSkills({ bot_id: botId }, Boolean(botId));
   const soulQuery = useBotSoul(botId);
-  const botMemoryQuery = useBotMemory(botId);
+  const botMemoryQuery = useBotMemory(botId, { includeArchived: true });
   const tidyRunsQuery = useBotMemoryTidyRuns(botId);
+
+  const memoryCandidatesQuery = useQuery({
+    queryKey: ['inbox', 'memory-candidates', 'bot', botId] as const,
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('Disconnected');
+      return shell.api.listInbox(
+        {
+          state: 'pending',
+          kind: 'memory_candidate',
+          bot_id: botId,
+          limit: 20,
+        },
+        signal,
+      );
+    },
+    enabled: shell !== null && Boolean(botId),
+    staleTime: 10_000,
+  });
 
   const bot =
     (botDetailQuery.data?.id === botId ? botDetailQuery.data : null) ??
@@ -281,16 +304,12 @@ export function useLiveBotConfig(
     staleTime: 30_000,
   });
 
-  // 权威 MEMORY.md 索引原文与强 ETag
+  // 只读派生 MEMORY.md 索引原文与强 ETag
   const memoryIndexQuery = useQuery<LiveBotMemoryIndexDocument>({
     queryKey: queryKeys.botMemoryIndex(botId),
     queryFn: ({ signal }) => {
       if (!shell) throw new Error('Disconnected');
-      return shell.api.requestJson<LiveBotMemoryIndexDocument>(
-        'GET',
-        `/v1/bots/${encodeURIComponent(botId)}/memory-index`,
-        { signal },
-      );
+      return shell.api.getBotMemoryIndex(botId, signal);
     },
     enabled: shell !== null && Boolean(botId),
   });
@@ -333,16 +352,25 @@ export function useLiveBotConfig(
     return Array.from(ids);
   }, [bot]);
 
+  const projectAccessRoleById = useMemo(() => {
+    const map = new Map<string, BotConfigProjectAccessRole>();
+    if (!bot) return map;
+    for (const grant of bot.projects) {
+      map.set(grant.project_id, grant.access_role);
+    }
+    return map;
+  }, [bot]);
+
   const projectMemoryListQueries = useQueries({
     queries: linkedProjectIds.map((projectId) => ({
       queryKey: ['project', projectId, 'memory'] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         if (!shell) throw new Error('Disconnected');
         try {
-          return await shell.api.requestJson<ProjectMemoryList>(
-            'GET',
-            `/v1/projects/${encodeURIComponent(projectId)}/memory?limit=50`,
-            { signal },
+          return await shell.api.listProjectMemory(
+            projectId,
+            { limit: 50 },
+            signal,
           );
         } catch (err) {
           if (err instanceof ApiError && err.status === 404) {
@@ -369,18 +397,25 @@ export function useLiveBotConfig(
     const refs: {
       readonly projectId: string;
       readonly projectName: string;
+      readonly writable: boolean;
       readonly item: MemoryTopicItem;
     }[] = [];
     linkedProjectIds.forEach((projectId, idx) => {
       const list = projectMemoryListQueries[idx]?.data;
       if (!list) return;
       const projectName = projectNameById.get(projectId) ?? projectId;
+      const writable = projectAccessRoleById.get(projectId) === 'member';
       for (const item of list.items) {
-        refs.push({ projectId, projectName, item });
+        refs.push({ projectId, projectName, writable, item });
       }
     });
     return refs;
-  }, [linkedProjectIds, projectMemoryListQueries, rawProjects]);
+  }, [
+    linkedProjectIds,
+    projectAccessRoleById,
+    projectMemoryListQueries,
+    rawProjects,
+  ]);
 
   const projectTopicDetailQueries = useQueries({
     queries: projectTopicRefs.map((ref) => ({
@@ -394,10 +429,10 @@ export function useLiveBotConfig(
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         if (!shell) throw new Error('Disconnected');
         try {
-          return await shell.api.requestJson<MemoryTopicDetail>(
-            'GET',
-            `/v1/projects/${encodeURIComponent(ref.projectId)}/memory/${encodeURIComponent(ref.item.name)}`,
-            { signal },
+          return await shell.api.getProjectMemoryTopic(
+            ref.projectId,
+            ref.item.name,
+            signal,
           );
         } catch (err) {
           if (err instanceof ApiError && err.status === 404) {
@@ -432,7 +467,6 @@ export function useLiveBotConfig(
 
   const botLanesRef = useRef(new Map<string, BotMutationLane>());
   const soulLanesRef = useRef(new Map<string, SoulLane>());
-  const memoryIndexLanesRef = useRef(new Map<string, MemoryIndexLane>());
   const topicOpsQueuesRef = useRef(new Map<string, Promise<void>>());
   const tidyingBotsRef = useRef(new Set<string>());
 
@@ -474,24 +508,6 @@ export function useLiveBotConfig(
     }
     return lane;
   }, []);
-
-  const getMemoryIndexLane = useCallback(
-    (targetBotId: string): MemoryIndexLane => {
-      let lane = memoryIndexLanesRef.current.get(targetBotId);
-      if (!lane) {
-        lane = {
-          content: '',
-          etag: '',
-          queue: Promise.resolve(),
-          inFlightCount: 0,
-          forgottenRawLines: new Map(),
-        };
-        memoryIndexLanesRef.current.set(targetBotId, lane);
-      }
-      return lane;
-    },
-    [],
-  );
 
   if (trackedBotIdRef.current !== botId) {
     trackedBotIdRef.current = botId;
@@ -540,16 +556,6 @@ export function useLiveBotConfig(
       }
     }
   }, [botId, getSoulLane, soulQuery.data?.etag]);
-
-  useEffect(() => {
-    if (memoryIndexQuery.data && memoryIndexQuery.data.bot_id === botId) {
-      const memLane = getMemoryIndexLane(botId);
-      if (memLane.inFlightCount === 0) {
-        memLane.content = memoryIndexQuery.data.content;
-        memLane.etag = memoryIndexQuery.data.etag;
-      }
-    }
-  }, [botId, getMemoryIndexLane, memoryIndexQuery.data]);
 
   const invalidateBotQueriesFor = useCallback(
     async (targetBotId: string) => {
@@ -1183,144 +1189,159 @@ export function useLiveBotConfig(
     [botId, getSoulLane, queryClient, shell],
   );
 
-  // ---- MEMORY.md 索引遗忘与 6s 撤销（严格按通道串行更新 ETag，补拉 GET 完整纳入 try/catch） ----
+  // ---- MEMORY.md 只读派生索引：点击遗忘/归档直接调用真实 archive / restore API ----
   const parsedMemoryEntries = useMemo(
     () => parseMemoryIndexFacts(memoryIndexQuery.data?.content ?? ''),
     [memoryIndexQuery.data?.content],
   );
 
-  const memoryEntryById = useMemo(() => {
-    const map = new Map<
-      string,
-      { readonly rawLine: string; readonly lineIndex: number }
-    >();
-    for (const entry of parsedMemoryEntries) {
-      map.set(entry.fact.id, {
-        rawLine: entry.rawLine,
-        lineIndex: entry.lineIndex,
-      });
-    }
-    return map;
-  }, [parsedMemoryEntries]);
-
-  const enqueueMemoryIndexWrite = useCallback(
+  const enqueueTopicOp = useCallback(
     (
       targetBotId: string,
-      computeNextContent: (currentContent: string) => string,
+      topicName: string,
+      operation: () => Promise<void>,
     ): Promise<void> => {
+      const key = `${targetBotId}\0${topicName}`;
+      const prev = topicOpsQueuesRef.current.get(key) ?? Promise.resolve();
+      const next = prev.then(operation);
+      topicOpsQueuesRef.current.set(
+        key,
+        next.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      return next;
+    },
+    [],
+  );
+
+  const archiveTopicNote = useCallback(
+    (slug: string): Promise<void> => {
+      const targetBotId = botId;
       const activeShell = shell;
       if (!activeShell) return Promise.reject(new Error('Disconnected'));
-      const memLane = getMemoryIndexLane(targetBotId);
-      memLane.inFlightCount += 1;
+      const topicName = stripMdSuffix(slug);
 
-      const nextTask = memLane.queue.then(async () => {
+      return enqueueTopicOp(targetBotId, topicName, async () => {
         try {
-          let currentContent = memLane.content;
-          let currentEtag = memLane.etag;
-          if (!currentEtag) {
-            const fresh =
-              await activeShell.api.requestJson<LiveBotMemoryIndexDocument>(
-                'GET',
-                `/v1/bots/${encodeURIComponent(targetBotId)}/memory-index`,
-              );
-            currentContent = fresh.content;
-            currentEtag = fresh.etag;
-            memLane.content = fresh.content;
-            memLane.etag = fresh.etag;
-          }
-          const nextContent = computeNextContent(currentContent);
-          if (nextContent === currentContent) return;
-          const updated =
-            await activeShell.api.requestJson<LiveBotMemoryIndexDocument>(
-              'PUT',
-              `/v1/bots/${encodeURIComponent(targetBotId)}/memory-index`,
-              {
-                body: {
-                  content: nextContent,
-                  expected_etag: currentEtag,
-                },
-              },
-            );
-          memLane.content = updated.content;
-          memLane.etag = updated.etag;
-          queryClient.setQueryData(
-            queryKeys.botMemoryIndex(targetBotId),
-            updated,
+          const cachedDetail = queryClient.getQueryData<MemoryTopicDetail>(
+            queryKeys.botMemoryTopic(targetBotId, topicName),
           );
+          const summary = topicItems.find((item) => item.name === topicName);
+          const revision = cachedDetail?.revision ?? summary?.revision;
+          const archived = await activeShell.api.archiveBotMemoryTopic(
+            targetBotId,
+            topicName,
+            revision ? { expected_revision: revision } : {},
+          );
+          queryClient.setQueryData(
+            queryKeys.botMemoryTopic(targetBotId, topicName),
+            archived,
+          );
+          await invalidateMemoryQueriesFor(targetBotId);
         } catch (err) {
-          if (err instanceof ApiError && err.status === 409) {
-            memLane.etag = '';
-          }
           if (mountedRef.current) {
             toast.error(describeError(err).text);
           }
-          await queryClient
-            .invalidateQueries({
-              queryKey: queryKeys.botMemoryIndex(targetBotId),
-            })
-            .catch(() => undefined);
           throw err;
-        } finally {
-          memLane.inFlightCount = Math.max(0, memLane.inFlightCount - 1);
         }
       });
-
-      memLane.queue = nextTask.then(
-        () => undefined,
-        () => undefined,
-      );
-      return nextTask;
     },
-    [getMemoryIndexLane, queryClient, shell],
+    [
+      botId,
+      enqueueTopicOp,
+      invalidateMemoryQueriesFor,
+      queryClient,
+      shell,
+      topicItems,
+    ],
+  );
+
+  const restoreTopicNote = useCallback(
+    (slug: string): Promise<void> => {
+      const targetBotId = botId;
+      const activeShell = shell;
+      if (!activeShell) return Promise.reject(new Error('Disconnected'));
+      const topicName = stripMdSuffix(slug);
+
+      return enqueueTopicOp(targetBotId, topicName, async () => {
+        try {
+          const cachedDetail = queryClient.getQueryData<MemoryTopicDetail>(
+            queryKeys.botMemoryTopic(targetBotId, topicName),
+          );
+          const summary = topicItems.find((item) => item.name === topicName);
+          const revision = cachedDetail?.revision ?? summary?.revision;
+          const restored = await activeShell.api.restoreBotMemoryTopic(
+            targetBotId,
+            topicName,
+            revision ? { expected_revision: revision } : {},
+          );
+          queryClient.setQueryData(
+            queryKeys.botMemoryTopic(targetBotId, topicName),
+            restored,
+          );
+          await invalidateMemoryQueriesFor(targetBotId);
+        } catch (err) {
+          if (mountedRef.current) {
+            toast.error(describeError(err).text);
+          }
+          throw err;
+        }
+      });
+    },
+    [
+      botId,
+      enqueueTopicOp,
+      invalidateMemoryQueriesFor,
+      queryClient,
+      shell,
+      topicItems,
+    ],
   );
 
   const forgetMemoryFact = useCallback(
     (factId: string): Promise<void> => {
-      const targetBotId = botId;
-      const memLane = getMemoryIndexLane(targetBotId);
-      const fallbackEntry = memoryEntryById.get(factId)
-        ? null
-        : (parseMemoryIndexFacts(memLane.content).find(
-            (entry) => entry.fact.id === factId,
-          ) ?? null);
-      const meta =
-        memoryEntryById.get(factId) ??
-        (fallbackEntry
-          ? {
-              rawLine: fallbackEntry.rawLine,
-              lineIndex: fallbackEntry.lineIndex,
-            }
-          : null);
-      if (!meta) return Promise.resolve();
-
-      memLane.forgottenRawLines.set(factId, meta);
-      return enqueueMemoryIndexWrite(targetBotId, (currentContent) =>
-        removeMemoryFactLine(currentContent, meta.rawLine, meta.lineIndex),
-      ).catch((err: unknown) => {
-        memLane.forgottenRawLines.delete(factId);
-        throw err;
-      });
+      const entry = parsedMemoryEntries.find((item) => item.fact.id === factId);
+      const slug = entry?.fact.topicSlug;
+      if (!slug) {
+        return Promise.resolve();
+      }
+      return archiveTopicNote(slug);
     },
-    [botId, enqueueMemoryIndexWrite, getMemoryIndexLane, memoryEntryById],
+    [archiveTopicNote, parsedMemoryEntries],
   );
 
   const restoreMemoryFact = useCallback(
     (fact: BotConfigMemoryFact): Promise<void> => {
-      const targetBotId = botId;
-      const memLane = getMemoryIndexLane(targetBotId);
-      const meta = memLane.forgottenRawLines.get(fact.id);
-      if (!meta) return Promise.resolve();
-
-      memLane.forgottenRawLines.delete(fact.id);
-      return enqueueMemoryIndexWrite(targetBotId, (currentContent) =>
-        restoreMemoryFactLine(currentContent, meta.rawLine, meta.lineIndex),
-      ).catch((err: unknown) => {
-        memLane.forgottenRawLines.set(fact.id, meta);
-        throw err;
-      });
+      if (!fact.topicSlug) {
+        return Promise.resolve();
+      }
+      return restoreTopicNote(fact.topicSlug);
     },
-    [botId, enqueueMemoryIndexWrite, getMemoryIndexLane],
+    [restoreTopicNote],
   );
+
+  const rebuildMemory = useCallback(async () => {
+    const targetBotId = botId;
+    if (!shell) return;
+    try {
+      const res = await shell.api.rebuildBotMemory(targetBotId);
+      await invalidateMemoryQueriesFor(targetBotId);
+      if (mountedRef.current && trackedBotIdRef.current === targetBotId) {
+        toast.success(
+          pick({
+            zh: `已重建记忆索引（${res.topics_indexed} 篇专题，${res.chunks_indexed} 个检索块）`,
+            en: `Rebuilt memory index (${res.topics_indexed} topics, ${res.chunks_indexed} chunks)`,
+          }),
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(describeError(err).text);
+      }
+    }
+  }, [botId, invalidateMemoryQueriesFor, pick, shell]);
 
   const tidyMemory = useCallback(async () => {
     const targetBotId = botId;
@@ -1372,28 +1393,6 @@ export function useLiveBotConfig(
     }
   }, [botId, invalidateMemoryQueriesFor, pick, shell]);
 
-  // ---- 主题笔记 CRUD（按 botId+topic 串行化，杜绝连按 ⌘S 或双击保护锁自撞 409） ----
-  const enqueueTopicOp = useCallback(
-    (
-      targetBotId: string,
-      topicName: string,
-      operation: () => Promise<void>,
-    ): Promise<void> => {
-      const key = `${targetBotId}\0${topicName}`;
-      const prev = topicOpsQueuesRef.current.get(key) ?? Promise.resolve();
-      const next = prev.then(operation);
-      topicOpsQueuesRef.current.set(
-        key,
-        next.then(
-          () => undefined,
-          () => undefined,
-        ),
-      );
-      return next;
-    },
-    [],
-  );
-
   const createTopicNote = useCallback(
     async (input: CreateTopicNoteInput) => {
       const targetBotId = botId;
@@ -1422,6 +1421,40 @@ export function useLiveBotConfig(
         );
         toast.error(err.message);
         throw err;
+      }
+      if (input.scope === 'project' && input.projectId) {
+        const targetProjectId = input.projectId;
+        await enqueueTopicOp(
+          `proj:${targetProjectId}`,
+          slugCheck.slug,
+          async () => {
+            try {
+              const saved = await shell.api.putProjectMemoryTopic(
+                targetProjectId,
+                slugCheck.slug,
+                {
+                  description: cleanDesc,
+                  type: input.type,
+                  body: cleanBody,
+                  maintenance: input.locked ? 'manual' : 'auto',
+                },
+              );
+              queryClient.setQueryData(
+                ['project', targetProjectId, 'memory', 'topic', saved.name],
+                saved,
+              );
+              await queryClient.invalidateQueries({
+                queryKey: ['project', targetProjectId, 'memory'],
+              });
+            } catch (err) {
+              if (mountedRef.current) {
+                toast.error(describeError(err).text);
+              }
+              throw err;
+            }
+          },
+        );
+        return;
       }
       await enqueueTopicOp(targetBotId, slugCheck.slug, async () => {
         try {
@@ -1456,6 +1489,99 @@ export function useLiveBotConfig(
       queryClient,
       shell,
     ],
+  );
+
+  const saveProjectMemory = useCallback(
+    (projectId: string, slug: string, nextContent: string): Promise<void> => {
+      const activeShell = shell;
+      if (!activeShell) return Promise.reject(new Error('Disconnected'));
+      const topicName = stripMdSuffix(slug);
+
+      return enqueueTopicOp(`proj:${projectId}`, topicName, async () => {
+        try {
+          const cleanBody = nextContent.trim();
+          if (!cleanBody) {
+            const err = new Error(
+              pick({ zh: '笔记正文不能为空', en: 'Note body cannot be empty' }),
+            );
+            toast.error(err.message);
+            throw err;
+          }
+          const existing =
+            queryClient.getQueryData<MemoryTopicDetail>([
+              'project',
+              projectId,
+              'memory',
+              'topic',
+              topicName,
+            ]) ??
+            (await activeShell.api.getProjectMemoryTopic(projectId, topicName));
+          const saved = await activeShell.api.putProjectMemoryTopic(
+            projectId,
+            topicName,
+            {
+              description: deriveTopicDescription(
+                cleanBody,
+                existing.description,
+              ),
+              type: existing.type,
+              body: cleanBody,
+              maintenance: existing.maintenance,
+              expected_revision: existing.revision,
+            },
+          );
+          queryClient.setQueryData(
+            ['project', projectId, 'memory', 'topic', topicName],
+            saved,
+          );
+          await queryClient.invalidateQueries({
+            queryKey: ['project', projectId, 'memory'],
+          });
+        } catch (err) {
+          if (mountedRef.current) {
+            toast.error(describeError(err).text);
+          }
+          throw err;
+        }
+      });
+    },
+    [enqueueTopicOp, pick, queryClient, shell],
+  );
+
+  const archiveProjectMemory = useCallback(
+    (projectId: string, slug: string): Promise<void> => {
+      const activeShell = shell;
+      if (!activeShell) return Promise.reject(new Error('Disconnected'));
+      const topicName = stripMdSuffix(slug);
+
+      return enqueueTopicOp(`proj:${projectId}`, topicName, async () => {
+        try {
+          const existing =
+            queryClient.getQueryData<MemoryTopicDetail>([
+              'project',
+              projectId,
+              'memory',
+              'topic',
+              topicName,
+            ]) ??
+            (await activeShell.api.getProjectMemoryTopic(projectId, topicName));
+          await activeShell.api.archiveProjectMemoryTopic(
+            projectId,
+            topicName,
+            { expected_revision: existing.revision },
+          );
+          await queryClient.invalidateQueries({
+            queryKey: ['project', projectId, 'memory'],
+          });
+        } catch (err) {
+          if (mountedRef.current) {
+            toast.error(describeError(err).text);
+          }
+          throw err;
+        }
+      });
+    },
+    [enqueueTopicOp, queryClient, shell],
   );
 
   const saveTopicNote = useCallback(
@@ -1702,6 +1828,24 @@ export function useLiveBotConfig(
     };
   }, [latestTidyRun, memoryFacts.length]);
 
+  const memoryCandidates = useMemo<readonly MemoryCandidateData[]>(() => {
+    const items = memoryCandidatesQuery.data?.items ?? [];
+    if (items.length === 0) return [];
+    const projectNameById = new Map(rawProjects.map((p) => [p.id, p.name]));
+    return items.map((item) => {
+      const payload =
+        typeof item.payload === 'object'
+          ? (item.payload as Record<string, unknown>)
+          : {};
+      const pid =
+        typeof payload.project_id === 'string' ? payload.project_id : '';
+      return extractMemoryCandidateFromInbox(item, {
+        botName: bot?.name ?? botId,
+        projectName: pid ? (projectNameById.get(pid) ?? pid) : null,
+      });
+    });
+  }, [bot?.name, botId, memoryCandidatesQuery.data?.items, rawProjects]);
+
   const topicNotes = useMemo(
     () => mapTopicNotesToConfigItems(topicItems, topicDetailsByName),
     [topicItems, topicDetailsByName],
@@ -1711,7 +1855,9 @@ export function useLiveBotConfig(
     () =>
       mapProjectMemoryToConfigItems(
         projectTopicRefs.map((ref, idx) => ({
+          projectId: ref.projectId,
           projectName: ref.projectName,
+          writable: ref.writable,
           item: ref.item,
           detail: projectTopicDetailQueries[idx]?.data,
         })),
@@ -1764,6 +1910,7 @@ export function useLiveBotConfig(
     soulContent: soulQuery.data?.content ?? '',
     memoryFacts,
     memoryLastTidiedLabel,
+    memoryCandidates,
     topicNotes,
     projectMemories,
     transferTargets,
@@ -1778,9 +1925,14 @@ export function useLiveBotConfig(
     forgetMemoryFact,
     restoreMemoryFact,
     tidyMemory,
+    rebuildMemory,
     createTopicNote,
     saveTopicNote,
+    archiveTopicNote,
+    restoreTopicNote,
     deleteTopicNote,
     toggleTopicLock,
+    saveProjectMemory,
+    archiveProjectMemory,
   };
 }

@@ -161,6 +161,24 @@ type AppSettingsView struct {
 	UpdatedAt                         *string `json:"updated_at,omitempty"`
 }
 
+// ArchiveBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
+type ArchiveBotMemoryTopicRequest struct {
+	BotId            string  `json:"-"`
+	Topic            string  `json:"-"`
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
+	SupersededBy     *string `json:"superseded_by,omitempty"`
+	Reason           *string `json:"reason,omitempty"`
+}
+
+// ArchiveProjectMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
+type ArchiveProjectMemoryTopicRequest struct {
+	ProjectId        string  `json:"-"`
+	Topic            string  `json:"-"`
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
+	SupersededBy     *string `json:"superseded_by,omitempty"`
+	Reason           *string `json:"reason,omitempty"`
+}
+
 // AskBotMailRequest is an IDL-generated DTO for the Ello CLI.
 type AskBotMailRequest struct {
 	To             string          `json:"to,omitempty"`
@@ -3024,10 +3042,11 @@ func (m *ListBotMailInboxResponse) ensureNonNilSlices() {
 
 // ListBotMemoryRequest is an IDL-generated DTO for the Ello CLI.
 type ListBotMemoryRequest struct {
-	BotId         string `json:"-"`
-	Cursor        string `json:"-"`
-	Limit         *int32 `json:"-"`
-	IncludeManual *bool  `json:"-"`
+	BotId           string `json:"-"`
+	Cursor          string `json:"-"`
+	Limit           *int32 `json:"-"`
+	IncludeManual   *bool  `json:"-"`
+	IncludeArchived *bool  `json:"-"`
 }
 
 // ListBotOffersRequest is an IDL-generated DTO for the Ello CLI.
@@ -3181,10 +3200,11 @@ type ListInboxItemsRequest struct {
 
 // ListProjectMemoryRequest is an IDL-generated DTO for the Ello CLI.
 type ListProjectMemoryRequest struct {
-	ProjectId     string `json:"-"`
-	Cursor        string `json:"-"`
-	Limit         *int32 `json:"-"`
-	IncludeManual *bool  `json:"-"`
+	ProjectId       string `json:"-"`
+	Cursor          string `json:"-"`
+	Limit           *int32 `json:"-"`
+	IncludeManual   *bool  `json:"-"`
+	IncludeArchived *bool  `json:"-"`
 }
 
 // ListProjectReposRequest is an IDL-generated DTO for the Ello CLI.
@@ -3374,6 +3394,18 @@ type MemoryProblemItem struct {
 	Revision string `json:"revision"`
 }
 
+// MemoryRebuildResponse is an IDL-generated DTO for the Ello CLI.
+type MemoryRebuildResponse struct {
+	Ok              bool    `json:"ok"`
+	Scope           string  `json:"scope"`
+	BotId           *string `json:"bot_id,omitempty"`
+	ProjectId       *string `json:"project_id,omitempty"`
+	TopicsIndexed   int32   `json:"topics_indexed"`
+	JournalsIndexed int32   `json:"journals_indexed,omitempty"`
+	SessionsIndexed int32   `json:"sessions_indexed,omitempty"`
+	ChunksIndexed   int32   `json:"chunks_indexed"`
+}
+
 // MemoryStats is an IDL-generated DTO for the Ello CLI.
 type MemoryStats struct {
 	TopicCount       int32              `json:"topic_count"`
@@ -3420,25 +3452,39 @@ type MemoryTidyTriggerResponse struct {
 
 // MemoryTopicDetail is an IDL-generated DTO for the Ello CLI.
 type MemoryTopicDetail struct {
-	Uri         string `json:"uri"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Type        string `json:"type"`
-	Maintenance string `json:"maintenance"`
-	Revision    string `json:"revision"`
-	UpdatedAt   string `json:"updated_at"`
-	Body        string `json:"body"`
+	Uri          string   `json:"uri"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Type         string   `json:"type"`
+	Maintenance  string   `json:"maintenance"`
+	Revision     string   `json:"revision"`
+	UpdatedAt    string   `json:"updated_at"`
+	Body         string   `json:"body"`
+	Status       string   `json:"status"`
+	SupersededBy *string  `json:"superseded_by,omitempty"`
+	Source       string   `json:"source"`
+	CodeRefs     []string `json:"code_refs"`
+}
+
+func (m *MemoryTopicDetail) ensureNonNilSlices() {
+	if m.CodeRefs == nil {
+		m.CodeRefs = []string{}
+	}
 }
 
 // MemoryTopicItem is an IDL-generated DTO for the Ello CLI.
 type MemoryTopicItem struct {
-	Uri         string `json:"uri"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Type        string `json:"type"`
-	Maintenance string `json:"maintenance"`
-	Revision    string `json:"revision"`
-	UpdatedAt   string `json:"updated_at"`
+	Uri          string   `json:"uri"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Type         string   `json:"type"`
+	Maintenance  string   `json:"maintenance"`
+	Revision     string   `json:"revision"`
+	UpdatedAt    string   `json:"updated_at"`
+	Status       string   `json:"status"`
+	SupersededBy *string  `json:"superseded_by,omitempty"`
+	Source       string   `json:"source"`
+	CodeRefs     []string `json:"code_refs"`
 }
 
 // MergeSideChatRequest is an IDL-generated DTO for the Ello CLI.
@@ -3616,6 +3662,15 @@ func (m *PairingExchangeResponse) ensureNonNilSlices() {
 	}
 }
 
+// PatchBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
+type PatchBotMemoryTopicRequest struct {
+	BotId            string  `json:"-"`
+	Topic            string  `json:"-"`
+	OldText          string  `json:"old_text,omitempty"`
+	NewText          string  `json:"new_text,omitempty"`
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
+}
+
 // PatchBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
 type PatchBrowserTabRequest struct {
 	BrowserTabId string  `json:"-"`
@@ -3625,6 +3680,15 @@ type PatchBrowserTabRequest struct {
 	IsPinned     *bool   `json:"is_pinned,omitempty"`
 	SessionId    *string `json:"session_id,omitempty"`
 	ProjectId    *string `json:"project_id,omitempty"`
+}
+
+// PatchProjectMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
+type PatchProjectMemoryTopicRequest struct {
+	ProjectId        string  `json:"-"`
+	Topic            string  `json:"-"`
+	OldText          string  `json:"old_text,omitempty"`
+	NewText          string  `json:"new_text,omitempty"`
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
 }
 
 // PatchSessionQueueItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -4032,9 +4096,14 @@ func (m *PublicGitHubWatchPRView) ensureNonNilSlices() {
 
 // PublicMemorySearchHit is an IDL-generated DTO for the Ello CLI.
 type PublicMemorySearchHit struct {
-	Path    string  `json:"path"`
-	Snippet string  `json:"snippet"`
-	Score   float64 `json:"score"`
+	Path      string  `json:"path"`
+	Snippet   string  `json:"snippet"`
+	Score     float64 `json:"score"`
+	Status    string  `json:"status"`
+	Source    string  `json:"source"`
+	L0Summary string  `json:"l0_summary"`
+	L1Outline string  `json:"l1_outline"`
+	Kind      string  `json:"kind"`
 }
 
 // PublicMemorySearchItem is an IDL-generated DTO for the Ello CLI.
@@ -4045,15 +4114,22 @@ type PublicMemorySearchItem struct {
 	Revision    string `json:"revision"`
 	Uri         string `json:"uri"`
 	Scope       string `json:"scope"`
+	Status      string `json:"status"`
+	Source      string `json:"source"`
+	L0Summary   string `json:"l0_summary"`
+	L1Outline   string `json:"l1_outline"`
+	Kind        string `json:"kind"`
 }
 
 // PublicMemorySearchRequest is an IDL-generated DTO for the Ello CLI.
 type PublicMemorySearchRequest struct {
-	Query     string  `json:"query,omitempty"`
-	Limit     *int32  `json:"limit,omitempty"`
-	Scope     string  `json:"scope,omitempty"`
-	BotId     *string `json:"bot_id,omitempty"`
-	ProjectId *string `json:"project_id,omitempty"`
+	Query           string  `json:"query,omitempty"`
+	Limit           *int32  `json:"limit,omitempty"`
+	Scope           string  `json:"scope,omitempty"`
+	BotId           *string `json:"bot_id,omitempty"`
+	ProjectId       *string `json:"project_id,omitempty"`
+	IncludeArchive  *bool   `json:"include_archive,omitempty"`
+	IncludeSessions *bool   `json:"include_sessions,omitempty"`
 }
 
 // PublicMemorySearchResponse is an IDL-generated DTO for the Ello CLI.
@@ -4070,23 +4146,17 @@ func (m *PublicMemorySearchResponse) ensureNonNilSlices() {
 	}
 }
 
-// PutBotMemoryIndexRequest is an IDL-generated DTO for the Ello CLI.
-type PutBotMemoryIndexRequest struct {
-	BotId        string `json:"-"`
-	Content      string `json:"content,omitempty"`
-	ExpectedEtag string `json:"expected_etag,omitempty"`
-}
-
 // PutBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
 type PutBotMemoryTopicRequest struct {
-	BotId            string  `json:"-"`
-	Topic            string  `json:"-"`
-	Description      string  `json:"description,omitempty"`
-	Type             string  `json:"type,omitempty"`
-	Body             string  `json:"body,omitempty"`
-	ExpectedRevision *string `json:"expected_revision,omitempty"`
-	Maintenance      *string `json:"maintenance,omitempty"`
-	Content          *string `json:"content,omitempty"`
+	BotId            string   `json:"-"`
+	Topic            string   `json:"-"`
+	Description      string   `json:"description,omitempty"`
+	Type             string   `json:"type,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	ExpectedRevision *string  `json:"expected_revision,omitempty"`
+	Maintenance      *string  `json:"maintenance,omitempty"`
+	Content          *string  `json:"content,omitempty"`
+	CodeRefs         []string `json:"code_refs,omitempty"`
 }
 
 // PutBotSoulRequest is an IDL-generated DTO for the Ello CLI.
@@ -4110,14 +4180,15 @@ type PutGlobalRulesRequest struct {
 
 // PutProjectMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
 type PutProjectMemoryTopicRequest struct {
-	ProjectId        string  `json:"-"`
-	Topic            string  `json:"-"`
-	Description      string  `json:"description,omitempty"`
-	Type             string  `json:"type,omitempty"`
-	Body             string  `json:"body,omitempty"`
-	ExpectedRevision *string `json:"expected_revision,omitempty"`
-	Maintenance      *string `json:"maintenance,omitempty"`
-	Content          *string `json:"content,omitempty"`
+	ProjectId        string   `json:"-"`
+	Topic            string   `json:"-"`
+	Description      string   `json:"description,omitempty"`
+	Type             string   `json:"type,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	ExpectedRevision *string  `json:"expected_revision,omitempty"`
+	Maintenance      *string  `json:"maintenance,omitempty"`
+	Content          *string  `json:"content,omitempty"`
+	CodeRefs         []string `json:"code_refs,omitempty"`
 }
 
 // QueueItemView is an IDL-generated DTO for the Ello CLI.
@@ -4154,6 +4225,16 @@ type ReadWorktreeFileRequest struct {
 	WorktreeId     string `json:"-"`
 	Path           string `json:"-"`
 	AllowTruncated bool   `json:"-"`
+}
+
+// RebuildBotMemoryRequest is an IDL-generated DTO for the Ello CLI.
+type RebuildBotMemoryRequest struct {
+	BotId string `json:"-"`
+}
+
+// RebuildProjectMemoryRequest is an IDL-generated DTO for the Ello CLI.
+type RebuildProjectMemoryRequest struct {
+	ProjectId string `json:"-"`
 }
 
 // ReceiveGitHubWebhookRequest is an IDL-generated DTO for the Ello CLI.
@@ -4377,6 +4458,13 @@ type ResolvedPeerTargetView struct {
 	SwarmId         string `json:"swarm_id"`
 	CreatedSession  bool   `json:"created_session"`
 	ResolutionScope string `json:"resolution_scope"`
+}
+
+// RestoreBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
+type RestoreBotMemoryTopicRequest struct {
+	BotId            string  `json:"-"`
+	Topic            string  `json:"-"`
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
 }
 
 // RestoreSessionRequest is an IDL-generated DTO for the Ello CLI.
@@ -6433,6 +6521,68 @@ func (c *Client) AddWorkItemLink(ctx context.Context, req *AddWorkItemLinkReques
 	return &resp, nil
 }
 
+// ArchiveBotMemoryTopic calls POST /v1/bots/:bot_id/memory/:topic/archive.
+func (c *Client) ArchiveBotMemoryTopic(ctx context.Context, req *ArchiveBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
+	routePath := "/v1/bots/:bot_id/memory/:topic/archive"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ArchiveBotMemoryTopic: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("ArchiveBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	encodedTopic, err := encodePathParam("topic", req.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("ArchiveBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":topic", encodedTopic)
+	routePath = strings.ReplaceAll(routePath, "{topic}", encodedTopic)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp MemoryTopicDetail
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ArchiveBotMemoryTopic: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// ArchiveProjectMemoryTopic calls POST /v1/projects/:project_id/memory/:topic/archive.
+func (c *Client) ArchiveProjectMemoryTopic(ctx context.Context, req *ArchiveProjectMemoryTopicRequest) (*MemoryTopicDetail, error) {
+	routePath := "/v1/projects/:project_id/memory/:topic/archive"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ArchiveProjectMemoryTopic: request with required path parameters is nil")
+	}
+	encodedProjectId, err := encodePathParam("project_id", req.ProjectId)
+	if err != nil {
+		return nil, fmt.Errorf("ArchiveProjectMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":project_id", encodedProjectId)
+	routePath = strings.ReplaceAll(routePath, "{project_id}", encodedProjectId)
+	encodedTopic, err := encodePathParam("topic", req.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("ArchiveProjectMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":topic", encodedTopic)
+	routePath = strings.ReplaceAll(routePath, "{topic}", encodedTopic)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp MemoryTopicDetail
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ArchiveProjectMemoryTopic: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
 // AskBotMail calls POST /v1/mail/ask.
 func (c *Client) AskBotMail(ctx context.Context, req *AskBotMailRequest) (*AskBotMailResponse, error) {
 	routePath := "/v1/mail/ask"
@@ -7851,6 +8001,7 @@ func (c *Client) GetBotMemoryTopic(ctx context.Context, req *GetBotMemoryTopicRe
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetBotMemoryTopic: %w", err)
 	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -8368,6 +8519,7 @@ func (c *Client) GetProjectMemoryTopic(ctx context.Context, req *GetProjectMemor
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetProjectMemoryTopic: %w", err)
 	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -9269,6 +9421,9 @@ func (c *Client) ListBotMemory(ctx context.Context, req *ListBotMemoryRequest) (
 		if req.IncludeManual != nil {
 			query.Set("include_manual", strconv.FormatBool(*req.IncludeManual))
 		}
+		if req.IncludeArchived != nil {
+			query.Set("include_archived", strconv.FormatBool(*req.IncludeArchived))
+		}
 	}
 	var body any
 	var resp BotMemoryListView
@@ -9789,6 +9944,9 @@ func (c *Client) ListProjectMemory(ctx context.Context, req *ListProjectMemoryRe
 		}
 		if req.IncludeManual != nil {
 			query.Set("include_manual", strconv.FormatBool(*req.IncludeManual))
+		}
+		if req.IncludeArchived != nil {
+			query.Set("include_archived", strconv.FormatBool(*req.IncludeArchived))
 		}
 	}
 	var body any
@@ -10458,6 +10616,37 @@ func (c *Client) OpenBrowserTab(ctx context.Context, req *OpenBrowserTabRequest)
 	return &resp, nil
 }
 
+// PatchBotMemoryTopic calls POST /v1/bots/:bot_id/memory/:topic/patch.
+func (c *Client) PatchBotMemoryTopic(ctx context.Context, req *PatchBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
+	routePath := "/v1/bots/:bot_id/memory/:topic/patch"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PatchBotMemoryTopic: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("PatchBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	encodedTopic, err := encodePathParam("topic", req.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("PatchBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":topic", encodedTopic)
+	routePath = strings.ReplaceAll(routePath, "{topic}", encodedTopic)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp MemoryTopicDetail
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PatchBotMemoryTopic: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
 // PatchBrowserTab calls PATCH /v1/browser/tabs/:browser_tab_id.
 func (c *Client) PatchBrowserTab(ctx context.Context, req *PatchBrowserTabRequest) (*BrowserTabView, error) {
 	routePath := "/v1/browser/tabs/:browser_tab_id"
@@ -10502,6 +10691,37 @@ func (c *Client) PatchProject(ctx context.Context, req *ProjectPatchRequest) (*P
 	var resp ProjectInfo
 	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PatchProject: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// PatchProjectMemoryTopic calls POST /v1/projects/:project_id/memory/:topic/patch.
+func (c *Client) PatchProjectMemoryTopic(ctx context.Context, req *PatchProjectMemoryTopicRequest) (*MemoryTopicDetail, error) {
+	routePath := "/v1/projects/:project_id/memory/:topic/patch"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PatchProjectMemoryTopic: request with required path parameters is nil")
+	}
+	encodedProjectId, err := encodePathParam("project_id", req.ProjectId)
+	if err != nil {
+		return nil, fmt.Errorf("PatchProjectMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":project_id", encodedProjectId)
+	routePath = strings.ReplaceAll(routePath, "{project_id}", encodedProjectId)
+	encodedTopic, err := encodePathParam("topic", req.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("PatchProjectMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":topic", encodedTopic)
+	routePath = strings.ReplaceAll(routePath, "{topic}", encodedTopic)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp MemoryTopicDetail
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PatchProjectMemoryTopic: %w", err)
 	}
 	resp.ensureNonNilSlices()
 	return &resp, nil
@@ -10798,30 +11018,6 @@ func (c *Client) PruneProjectWorktrees(ctx context.Context, req *WorktreePruneRe
 	return &resp, nil
 }
 
-// PutBotMemoryIndex calls PUT /v1/bots/:bot_id/memory-index.
-func (c *Client) PutBotMemoryIndex(ctx context.Context, req *PutBotMemoryIndexRequest) (*BotMemoryIndexDocument, error) {
-	routePath := "/v1/bots/:bot_id/memory-index"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("PutBotMemoryIndex: request with required path parameters is nil")
-	}
-	encodedBotId, err := encodePathParam("bot_id", req.BotId)
-	if err != nil {
-		return nil, fmt.Errorf("PutBotMemoryIndex: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
-	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BotMemoryIndexDocument
-	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("PutBotMemoryIndex: %w", err)
-	}
-	return &resp, nil
-}
-
 // PutBotMemoryTopic calls PUT /v1/bots/:bot_id/memory/:topic.
 func (c *Client) PutBotMemoryTopic(ctx context.Context, req *PutBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
 	routePath := "/v1/bots/:bot_id/memory/:topic"
@@ -10849,6 +11045,7 @@ func (c *Client) PutBotMemoryTopic(ctx context.Context, req *PutBotMemoryTopicRe
 	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PutBotMemoryTopic: %w", err)
 	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -10918,6 +11115,7 @@ func (c *Client) PutProjectMemoryTopic(ctx context.Context, req *PutProjectMemor
 	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PutProjectMemoryTopic: %w", err)
 	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -10947,6 +11145,48 @@ func (c *Client) ReadWorktreeFile(ctx context.Context, req *ReadWorktreeFileRequ
 	var resp FileContentResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ReadWorktreeFile: %w", err)
+	}
+	return &resp, nil
+}
+
+// RebuildBotMemory calls POST /v1/bots/:bot_id/memory/rebuild.
+func (c *Client) RebuildBotMemory(ctx context.Context, req *RebuildBotMemoryRequest) (*MemoryRebuildResponse, error) {
+	routePath := "/v1/bots/:bot_id/memory/rebuild"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RebuildBotMemory: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("RebuildBotMemory: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	var body any
+	var resp MemoryRebuildResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RebuildBotMemory: %w", err)
+	}
+	return &resp, nil
+}
+
+// RebuildProjectMemory calls POST /v1/projects/:project_id/memory/rebuild.
+func (c *Client) RebuildProjectMemory(ctx context.Context, req *RebuildProjectMemoryRequest) (*MemoryRebuildResponse, error) {
+	routePath := "/v1/projects/:project_id/memory/rebuild"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RebuildProjectMemory: request with required path parameters is nil")
+	}
+	encodedProjectId, err := encodePathParam("project_id", req.ProjectId)
+	if err != nil {
+		return nil, fmt.Errorf("RebuildProjectMemory: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":project_id", encodedProjectId)
+	routePath = strings.ReplaceAll(routePath, "{project_id}", encodedProjectId)
+	var body any
+	var resp MemoryRebuildResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RebuildProjectMemory: %w", err)
 	}
 	return &resp, nil
 }
@@ -11296,6 +11536,37 @@ func (c *Client) ResolveInboxItem(ctx context.Context, req *ResolveInboxItemRequ
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ResolveInboxItem: %w", err)
 	}
+	return &resp, nil
+}
+
+// RestoreBotMemoryTopic calls POST /v1/bots/:bot_id/memory/:topic/restore.
+func (c *Client) RestoreBotMemoryTopic(ctx context.Context, req *RestoreBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
+	routePath := "/v1/bots/:bot_id/memory/:topic/restore"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RestoreBotMemoryTopic: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("RestoreBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	encodedTopic, err := encodePathParam("topic", req.Topic)
+	if err != nil {
+		return nil, fmt.Errorf("RestoreBotMemoryTopic: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":topic", encodedTopic)
+	routePath = strings.ReplaceAll(routePath, "{topic}", encodedTopic)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp MemoryTopicDetail
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RestoreBotMemoryTopic: %w", err)
+	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 

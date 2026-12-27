@@ -6,6 +6,7 @@ import type {
   DeckSourceAnchor,
   DecisionAttachment,
   DecisionSubmitPayload,
+  MemoryCandidateData,
 } from '@/features/approvals';
 import type { WorkItemView } from '@/lib/api';
 
@@ -151,6 +152,8 @@ export interface MissionControlPageProps {
   ) => void | Promise<void>;
   /** 在一叠右上角 `⋯` 菜单触发任务运维动作回调。 */
   onOverflowAction?: (action: DeckOverflowAction) => void;
+  /** 待审批记忆候选列表（来自 `inbox_items(kind='memory_candidate')`）。 */
+  memoryCandidates?: readonly MemoryCandidateData[];
   /** 在一叠右栏点击「回到原话 / 打开会话」回调（组件会先关闭一叠再回调）。 */
   onJumpToSource?: (
     sessionId: string,

@@ -73,6 +73,12 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 				applier = h.memory
 			}
 			res, err = h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
+		case inbox.KindMemoryCandidate:
+			var applier inbox.MemoryCandidateTxApplier
+			if h.memory != nil {
+				applier = h.memory
+			}
+			res, err = h.inbox.ResolveMemoryCandidate(ctx, itemID, in, applier)
 		case inbox.KindBotOffer:
 			res, err = h.resolveBotOfferInbox(ctx, itemID, in)
 		default:

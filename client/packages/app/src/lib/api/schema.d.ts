@@ -608,16 +608,32 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot
-     * @description Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot.
+     * Get Bot MEMORY.md index Reads the derived read-only MEMORY.md index document for a Bot
+     * @description Get Bot MEMORY.md index Reads the derived read-only MEMORY.md index document for a Bot.
      */
     get: operations['BotService_GetBotMemoryIndex'];
-    /**
-     * Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control
-     * @description Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control.
-     */
-    put: operations['BotService_PutBotMemoryIndex'];
+    put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/rebuild': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Rebuild Bot memory FTS5 index Clears derived SQLite FTS5 tables for the Bot and rebuilds them deterministically from
+     * @description Rebuild Bot memory FTS5 index Clears derived SQLite FTS5 tables for the Bot and rebuilds them deterministically from disk files.
+     */
+    post: operations['BotService_RebuildBotMemory'];
     delete?: never;
     options?: never;
     head?: never;
@@ -727,6 +743,66 @@ export interface paths {
      * @description Delete Bot memory topic Deletes a Bot memory topic under optional expected_revision check.
      */
     delete: operations['BotService_DeleteBotMemoryTopic'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/{topic}/archive': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Archive Bot memory topic Archives or supersedes an active Bot memory topic into memory/archive/ and recomputes MEMORY.md
+     * @description Archive Bot memory topic Archives or supersedes an active Bot memory topic into memory/archive/ and recomputes MEMORY.md.
+     */
+    post: operations['BotService_ArchiveBotMemoryTopic'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/{topic}/patch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Patch Bot memory topic Performs a single exact substring replacement inside an active Bot memory topic
+     * @description Patch Bot memory topic Performs a single exact substring replacement inside an active Bot memory topic.
+     */
+    post: operations['BotService_PatchBotMemoryTopic'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/{topic}/restore': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Restore Bot memory topic Restores an archived Bot memory topic back into active memory/ and recomputes MEMORY.md
+     * @description Restore Bot memory topic Restores an archived Bot memory topic back into active memory/ and recomputes MEMORY.md.
+     */
+    post: operations['BotService_RestoreBotMemoryTopic'];
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -2860,6 +2936,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/projects/{project_id}/memory/rebuild': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Rebuild Project memory FTS5 index Clears derived SQLite FTS5 tables for the project and rebuilds them deterministically
+     * @description Rebuild Project memory FTS5 index Clears derived SQLite FTS5 tables for the project and rebuilds them deterministically from disk files.
+     */
+    post: operations['BotService_RebuildProjectMemory'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/projects/{project_id}/memory/{topic}': {
     parameters: {
       query?: never;
@@ -2883,6 +2979,46 @@ export interface paths {
      * @description Delete Project memory topic Deletes a shared project memory topic under optional expected_revision check.
      */
     delete: operations['BotService_DeleteProjectMemoryTopic'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{project_id}/memory/{topic}/archive': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Archive Project memory topic Archives or supersedes an active shared project memory topic into memory/archive/
+     * @description Archive Project memory topic Archives or supersedes an active shared project memory topic into memory/archive/.
+     */
+    post: operations['BotService_ArchiveProjectMemoryTopic'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{project_id}/memory/{topic}/patch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Patch Project memory topic Performs a single exact substring replacement inside an active shared project memory topic
+     * @description Patch Project memory topic Performs a single exact substring replacement inside an active shared project memory topic.
+     */
+    post: operations['BotService_PatchProjectMemoryTopic'];
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -4664,6 +4800,18 @@ export interface components {
       suppress_notifications_while_focused: boolean;
       updated_at?: string | null;
     };
+    /** @description ArchiveBotMemoryTopicRequest archives or supersedes a Bot memory topic into memory/archive/. */
+    ArchiveBotMemoryTopicRequest: {
+      expected_revision?: string | null;
+      reason?: string | null;
+      superseded_by?: string | null;
+    };
+    /** @description ArchiveProjectMemoryTopicRequest archives or supersedes a shared Project memory topic. */
+    ArchiveProjectMemoryTopicRequest: {
+      expected_revision?: string | null;
+      reason?: string | null;
+      superseded_by?: string | null;
+    };
     /** @description AskBotMailRequest binds POST /v1/mail/ask. */
     AskBotMailRequest: {
       from_bot_id?: string | null;
@@ -5068,7 +5216,7 @@ export interface components {
       revision: number;
       updated_at: string;
     };
-    /** @description BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag. */
+    /** @description BotMemoryIndexDocument represents a Bot's read-only derived MEMORY.md content and strong ETag. */
     BotMemoryIndexDocument: {
       bot_id: string;
       content: string;
@@ -7121,6 +7269,21 @@ export interface components {
       message: string;
       revision: string;
     };
+    /** @description MemoryRebuildResponse summarizes a deterministic SQLite FTS5 index rebuild from disk truth files. */
+    MemoryRebuildResponse: {
+      bot_id?: string | null;
+      /** Format: int32 */
+      chunks_indexed: number;
+      /** Format: int32 */
+      journals_indexed?: number;
+      ok: boolean;
+      project_id?: string | null;
+      scope: string;
+      /** Format: int32 */
+      sessions_indexed?: number;
+      /** Format: int32 */
+      topics_indexed: number;
+    };
     /** @description MemoryStats provides lightweight topic and tidy stats for BotDetailView. */
     MemoryStats: {
       /** Format: int32 */
@@ -7167,20 +7330,28 @@ export interface components {
     /** @description MemoryTopicDetail extends MemoryTopicItem with the Markdown body. */
     MemoryTopicDetail: {
       body: string;
+      code_refs: string[];
       description: string;
       maintenance: components['schemas']['MemoryMaintenance'];
       name: string;
       revision: string;
+      source: string;
+      status: string;
+      superseded_by?: string | null;
       type: components['schemas']['MemoryType'];
       updated_at: string;
       uri: string;
     };
     /** @description MemoryTopicItem summarizes a single memory topic in list responses. */
     MemoryTopicItem: {
+      code_refs: string[];
       description: string;
       maintenance: components['schemas']['MemoryMaintenance'];
       name: string;
       revision: string;
+      source: string;
+      status: string;
+      superseded_by?: string | null;
       type: components['schemas']['MemoryType'];
       updated_at: string;
       uri: string;
@@ -7334,6 +7505,12 @@ export interface components {
     };
     /** @enum {string} */
     PairingTransportHint: 'direct' | 'relay';
+    /** @description PatchBotMemoryTopicRequest performs an exact single-occurrence patch on a Bot memory topic. */
+    PatchBotMemoryTopicRequest: {
+      expected_revision?: string | null;
+      new_text?: string;
+      old_text?: string;
+    };
     /** @description PatchBrowserTabRequest partially updates controlled browser tab metadata. */
     PatchBrowserTabRequest: {
       host_kind?: components['schemas']['BrowserHostKind'] | null;
@@ -7342,6 +7519,12 @@ export interface components {
       session_id?: string | null;
       title?: string | null;
       url?: string | null;
+    };
+    /** @description PatchProjectMemoryTopicRequest performs an exact single-occurrence patch on a shared Project memory topic. */
+    PatchProjectMemoryTopicRequest: {
+      expected_revision?: string | null;
+      new_text?: string;
+      old_text?: string;
     };
     /** @description PatchSessionQueueItemRequest edits a queued message item. */
     PatchSessionQueueItemRequest: {
@@ -7687,16 +7870,26 @@ export interface components {
     };
     /** @description PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search. */
     PublicMemorySearchHit: {
+      kind: string;
+      l0_summary: string;
+      l1_outline: string;
       path: string;
       /** Format: double */
       score: number;
       snippet: string;
+      source: string;
+      status: string;
     };
-    /** @description PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search. */
+    /** @description PublicMemorySearchItem describes a matched topic, journal, or session turn returned by POST /v1/memory/search. */
     PublicMemorySearchItem: {
       description: string;
+      kind: string;
+      l0_summary: string;
+      l1_outline: string;
       revision: string;
       scope: string;
+      source: string;
+      status: string;
       topic: string;
       type: string;
       uri: string;
@@ -7704,6 +7897,8 @@ export interface components {
     /** @description PublicMemorySearchRequest searches Bot and/or Project memory topics via POST /v1/memory/search. */
     PublicMemorySearchRequest: {
       bot_id?: string | null;
+      include_archive?: boolean | null;
+      include_sessions?: boolean | null;
       /** Format: int32 */
       limit?: number | null;
       project_id?: string | null;
@@ -7717,14 +7912,10 @@ export interface components {
       ok: boolean;
       scope: string;
     };
-    /** @description PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking. */
-    PutBotMemoryIndexRequest: {
-      content?: string;
-      expected_etag?: string;
-    };
     /** @description PutBotMemoryTopicRequest creates or updates a single Bot memory topic. */
     PutBotMemoryTopicRequest: {
       body?: string;
+      code_refs?: string[];
       content?: string | null;
       description?: string;
       expected_revision?: string | null;
@@ -7744,6 +7935,7 @@ export interface components {
     /** @description PutProjectMemoryTopicRequest creates or updates a shared Project memory topic. */
     PutProjectMemoryTopicRequest: {
       body?: string;
+      code_refs?: string[];
       content?: string | null;
       description?: string;
       expected_revision?: string | null;
@@ -7792,6 +7984,10 @@ export interface components {
       | 'xhigh'
       | 'max'
       | 'ultra';
+    /** @description RebuildBotMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Bot. */
+    RebuildBotMemoryRequest: Record<string, never>;
+    /** @description RebuildProjectMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Project. */
+    RebuildProjectMemoryRequest: Record<string, never>;
     /** @description RecordItemView represents one projected DAG JSONL v4 record. */
     RecordItemView: {
       created_at: string;
@@ -7980,6 +8176,10 @@ export interface components {
       resolution_scope: string;
       session_id: string;
       swarm_id: string;
+    };
+    /** @description RestoreBotMemoryTopicRequest restores an archived Bot memory topic back to active status. */
+    RestoreBotMemoryTopicRequest: {
+      expected_revision?: string | null;
     };
     /** @description RestoreSessionRequest atomically restores a previous rewind checkpoint. */
     RestoreSessionRequest: {
@@ -10630,6 +10830,7 @@ export interface operations {
         cursor?: string | null;
         limit?: number | null;
         include_manual?: boolean | null;
+        include_archived?: boolean | null;
       };
       header?: never;
       path: {
@@ -10674,7 +10875,7 @@ export interface operations {
       default: components['responses']['DefaultError'];
     };
   };
-  BotService_PutBotMemoryIndex: {
+  BotService_RebuildBotMemory: {
     parameters: {
       query?: never;
       header?: never;
@@ -10685,7 +10886,7 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['PutBotMemoryIndexRequest'];
+        'application/json': components['schemas']['RebuildBotMemoryRequest'];
       };
     };
     responses: {
@@ -10695,7 +10896,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['BotMemoryIndexDocument'];
+          'application/json': components['schemas']['MemoryRebuildResponse'];
         };
       };
       default: components['responses']['DefaultError'];
@@ -10878,6 +11079,90 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_ArchiveBotMemoryTopic: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ArchiveBotMemoryTopicRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_PatchBotMemoryTopic: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PatchBotMemoryTopicRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_RestoreBotMemoryTopic: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RestoreBotMemoryTopicRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryTopicDetail'];
+        };
       };
       default: components['responses']['DefaultError'];
     };
@@ -14021,6 +14306,7 @@ export interface operations {
         cursor?: string | null;
         limit?: number | null;
         include_manual?: boolean | null;
+        include_archived?: boolean | null;
       };
       header?: never;
       path: {
@@ -14037,6 +14323,33 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ProjectMemoryListView'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_RebuildProjectMemory: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RebuildProjectMemoryRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryRebuildResponse'];
         };
       };
       default: components['responses']['DefaultError'];
@@ -14114,6 +14427,62 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_ArchiveProjectMemoryTopic: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ArchiveProjectMemoryTopicRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  BotService_PatchProjectMemoryTopic: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PatchProjectMemoryTopicRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemoryTopicDetail'];
+        };
       };
       default: components['responses']['DefaultError'];
     };

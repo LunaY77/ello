@@ -125,7 +125,7 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 		t.Fatalf("decode created bot: %v (%s)", err, string(raw))
 	}
 
-	// 4. GET & PUT /v1/bots/:bot_id/memory-index with optimistic lock + dual-file sync.
+	// 4. GET read-only derived /v1/bots/:bot_id/memory-index (PUT removed; derived via topic write).
 	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET /v1/bots/:id/memory-index = %d (%s)", code, string(raw))
@@ -139,19 +139,23 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 	}
 
 	if code, _ := doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, map[string]any{
-		"content":       "bad etag",
-		"expected_etag": "0000000000000000",
-	}); code != http.StatusConflict {
-		t.Fatalf("PUT memory-index wrong etag = %d, want 409", code)
+		"content":       "direct write blocked",
+		"expected_etag": memDoc.GetEtag(),
+	}); code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Fatalf("PUT memory-index expected 405/404 on read-only index, got %d", code)
 	}
 
-	newMemory := "# Memory\n- Prefer Go 1.25 os.OpenRoot.\n"
-	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, map[string]any{
-		"content":       newMemory,
-		"expected_etag": memDoc.GetEtag(),
+	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory/open-root-rule", rt.APIToken, map[string]any{
+		"description": "Prefer Go 1.25 os.OpenRoot",
+		"type":        "feedback",
+		"body":        "Always isolate filesystem sandboxes via Go 1.25 os.OpenRoot.",
 	})
 	if code != http.StatusOK {
-		t.Fatalf("PUT memory-index = %d (%s)", code, string(raw))
+		t.Fatalf("PUT /v1/bots/:id/memory/open-root-rule = %d (%s)", code, string(raw))
+	}
+	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET updated memory-index = %d (%s)", code, string(raw))
 	}
 	var updatedMem botmodel.BotMemoryIndexDocument
 	if err := json.Unmarshal(raw, &updatedMem); err != nil {
@@ -161,8 +165,8 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	if string(topBytes) != newMemory {
-		t.Fatalf("MEMORY.md mismatch: got=%q want=%q", string(topBytes), newMemory)
+	if !strings.Contains(string(topBytes), "open-root-rule") {
+		t.Fatalf("derived MEMORY.md missing topic link: got=%q", string(topBytes))
 	}
 	if _, statErr := os.Stat(filepath.Join(dataDir, "bots", createdBot.ID, "memory", "MEMORY.md")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no duplicate memory/MEMORY.md, stat err = %v", statErr)
