@@ -40,6 +40,9 @@ var (
 	IdempotencyKey       *idempotencyKey
 	InboxItem            *inboxItem
 	MailboxDelivery      *mailboxDelivery
+	MemoryChunk          *memoryChunk
+	MemoryEmbedding      *memoryEmbedding
+	MemoryIndexMeta      *memoryIndexMeta
 	MemoryTidyRun        *memoryTidyRun
 	OutboxItem           *outboxItem
 	PairedDevice         *pairedDevice
@@ -49,6 +52,7 @@ var (
 	Run                  *run
 	RunQueueItem         *runQueueItem
 	Session              *session
+	SessionChunk         *sessionChunk
 	SessionHarnessThread *sessionHarnessThread
 	SessionNode          *sessionNode
 	SessionRewind        *sessionRewind
@@ -85,6 +89,9 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	IdempotencyKey = &Q.IdempotencyKey
 	InboxItem = &Q.InboxItem
 	MailboxDelivery = &Q.MailboxDelivery
+	MemoryChunk = &Q.MemoryChunk
+	MemoryEmbedding = &Q.MemoryEmbedding
+	MemoryIndexMeta = &Q.MemoryIndexMeta
 	MemoryTidyRun = &Q.MemoryTidyRun
 	OutboxItem = &Q.OutboxItem
 	PairedDevice = &Q.PairedDevice
@@ -94,6 +101,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	Run = &Q.Run
 	RunQueueItem = &Q.RunQueueItem
 	Session = &Q.Session
+	SessionChunk = &Q.SessionChunk
 	SessionHarnessThread = &Q.SessionHarnessThread
 	SessionNode = &Q.SessionNode
 	SessionRewind = &Q.SessionRewind
@@ -131,6 +139,9 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		IdempotencyKey:       newIdempotencyKey(db, opts...),
 		InboxItem:            newInboxItem(db, opts...),
 		MailboxDelivery:      newMailboxDelivery(db, opts...),
+		MemoryChunk:          newMemoryChunk(db, opts...),
+		MemoryEmbedding:      newMemoryEmbedding(db, opts...),
+		MemoryIndexMeta:      newMemoryIndexMeta(db, opts...),
 		MemoryTidyRun:        newMemoryTidyRun(db, opts...),
 		OutboxItem:           newOutboxItem(db, opts...),
 		PairedDevice:         newPairedDevice(db, opts...),
@@ -140,6 +151,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		Run:                  newRun(db, opts...),
 		RunQueueItem:         newRunQueueItem(db, opts...),
 		Session:              newSession(db, opts...),
+		SessionChunk:         newSessionChunk(db, opts...),
 		SessionHarnessThread: newSessionHarnessThread(db, opts...),
 		SessionNode:          newSessionNode(db, opts...),
 		SessionRewind:        newSessionRewind(db, opts...),
@@ -178,6 +190,9 @@ type Query struct {
 	IdempotencyKey       idempotencyKey
 	InboxItem            inboxItem
 	MailboxDelivery      mailboxDelivery
+	MemoryChunk          memoryChunk
+	MemoryEmbedding      memoryEmbedding
+	MemoryIndexMeta      memoryIndexMeta
 	MemoryTidyRun        memoryTidyRun
 	OutboxItem           outboxItem
 	PairedDevice         pairedDevice
@@ -187,6 +202,7 @@ type Query struct {
 	Run                  run
 	RunQueueItem         runQueueItem
 	Session              session
+	SessionChunk         sessionChunk
 	SessionHarnessThread sessionHarnessThread
 	SessionNode          sessionNode
 	SessionRewind        sessionRewind
@@ -228,6 +244,9 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		IdempotencyKey:       q.IdempotencyKey.clone(db),
 		InboxItem:            q.InboxItem.clone(db),
 		MailboxDelivery:      q.MailboxDelivery.clone(db),
+		MemoryChunk:          q.MemoryChunk.clone(db),
+		MemoryEmbedding:      q.MemoryEmbedding.clone(db),
+		MemoryIndexMeta:      q.MemoryIndexMeta.clone(db),
 		MemoryTidyRun:        q.MemoryTidyRun.clone(db),
 		OutboxItem:           q.OutboxItem.clone(db),
 		PairedDevice:         q.PairedDevice.clone(db),
@@ -237,6 +256,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		Run:                  q.Run.clone(db),
 		RunQueueItem:         q.RunQueueItem.clone(db),
 		Session:              q.Session.clone(db),
+		SessionChunk:         q.SessionChunk.clone(db),
 		SessionHarnessThread: q.SessionHarnessThread.clone(db),
 		SessionNode:          q.SessionNode.clone(db),
 		SessionRewind:        q.SessionRewind.clone(db),
@@ -283,6 +303,9 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		IdempotencyKey:       q.IdempotencyKey.replaceDB(db),
 		InboxItem:            q.InboxItem.replaceDB(db),
 		MailboxDelivery:      q.MailboxDelivery.replaceDB(db),
+		MemoryChunk:          q.MemoryChunk.replaceDB(db),
+		MemoryEmbedding:      q.MemoryEmbedding.replaceDB(db),
+		MemoryIndexMeta:      q.MemoryIndexMeta.replaceDB(db),
 		MemoryTidyRun:        q.MemoryTidyRun.replaceDB(db),
 		OutboxItem:           q.OutboxItem.replaceDB(db),
 		PairedDevice:         q.PairedDevice.replaceDB(db),
@@ -292,6 +315,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		Run:                  q.Run.replaceDB(db),
 		RunQueueItem:         q.RunQueueItem.replaceDB(db),
 		Session:              q.Session.replaceDB(db),
+		SessionChunk:         q.SessionChunk.replaceDB(db),
 		SessionHarnessThread: q.SessionHarnessThread.replaceDB(db),
 		SessionNode:          q.SessionNode.replaceDB(db),
 		SessionRewind:        q.SessionRewind.replaceDB(db),
@@ -328,6 +352,9 @@ type queryCtx struct {
 	IdempotencyKey       IIdempotencyKeyDo
 	InboxItem            IInboxItemDo
 	MailboxDelivery      IMailboxDeliveryDo
+	MemoryChunk          IMemoryChunkDo
+	MemoryEmbedding      IMemoryEmbeddingDo
+	MemoryIndexMeta      IMemoryIndexMetaDo
 	MemoryTidyRun        IMemoryTidyRunDo
 	OutboxItem           IOutboxItemDo
 	PairedDevice         IPairedDeviceDo
@@ -337,6 +364,7 @@ type queryCtx struct {
 	Run                  IRunDo
 	RunQueueItem         IRunQueueItemDo
 	Session              ISessionDo
+	SessionChunk         ISessionChunkDo
 	SessionHarnessThread ISessionHarnessThreadDo
 	SessionNode          ISessionNodeDo
 	SessionRewind        ISessionRewindDo
@@ -373,6 +401,9 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		IdempotencyKey:       q.IdempotencyKey.WithContext(ctx),
 		InboxItem:            q.InboxItem.WithContext(ctx),
 		MailboxDelivery:      q.MailboxDelivery.WithContext(ctx),
+		MemoryChunk:          q.MemoryChunk.WithContext(ctx),
+		MemoryEmbedding:      q.MemoryEmbedding.WithContext(ctx),
+		MemoryIndexMeta:      q.MemoryIndexMeta.WithContext(ctx),
 		MemoryTidyRun:        q.MemoryTidyRun.WithContext(ctx),
 		OutboxItem:           q.OutboxItem.WithContext(ctx),
 		PairedDevice:         q.PairedDevice.WithContext(ctx),
@@ -382,6 +413,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		Run:                  q.Run.WithContext(ctx),
 		RunQueueItem:         q.RunQueueItem.WithContext(ctx),
 		Session:              q.Session.WithContext(ctx),
+		SessionChunk:         q.SessionChunk.WithContext(ctx),
 		SessionHarnessThread: q.SessionHarnessThread.WithContext(ctx),
 		SessionNode:          q.SessionNode.WithContext(ctx),
 		SessionRewind:        q.SessionRewind.WithContext(ctx),

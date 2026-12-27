@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 	"github.com/ncruces/go-sqlite3/gormlite"
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 	"github.com/pressly/goose/v3"
@@ -370,16 +372,17 @@ func (d *sqliteDialector) RollbackTo(tx *gorm.DB, name string) error {
 }
 
 func openPool(dsn string, maxOpen int, cfg *gorm.Config) (*gorm.DB, *sql.DB, error) {
-	db, err := gorm.Open(&sqliteDialector{Dialector: gormlite.Open(dsn)}, cfg)
+	sqlDB, err := driver.Open(dsn, fts5.Register)
 	if err != nil {
 		return nil, nil, err
 	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, nil, fmt.Errorf("unwrap sql.DB: %w", err)
-	}
 	sqlDB.SetMaxOpenConns(maxOpen)
 	sqlDB.SetMaxIdleConns(maxOpen)
+	db, err := gorm.Open(&sqliteDialector{Dialector: gormlite.OpenDB(sqlDB)}, cfg)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, nil, err
+	}
 	return db, sqlDB, nil
 }
 

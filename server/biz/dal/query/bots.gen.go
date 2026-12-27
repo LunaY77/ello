@@ -51,6 +51,9 @@ func newBot(db *gorm.DB, opts ...gen.DOOption) bot {
 	_bot.MemTidyConfigJSON = field.NewString(tableName, "mem_tidy_config_json")
 	_bot.NotifyPrefsJSON = field.NewString(tableName, "notify_prefs_json")
 	_bot.SoulRevision = field.NewString(tableName, "soul_revision")
+	_bot.MemoryGeneration = field.NewInt64(tableName, "memory_generation")
+	_bot.MemoryTidyLeaseUntil = field.NewString(tableName, "memory_tidy_lease_until")
+	_bot.MemoryTidyLeaseOwner = field.NewString(tableName, "memory_tidy_lease_owner")
 	_bot.FolderID = field.NewString(tableName, "folder_id")
 	_bot.FolderPosition = field.NewInt64(tableName, "folder_position")
 	_bot.Revision = field.NewInt64(tableName, "revision")
@@ -89,6 +92,9 @@ type bot struct {
 	MemTidyConfigJSON     field.String
 	NotifyPrefsJSON       field.String
 	SoulRevision          field.String
+	MemoryGeneration      field.Int64
+	MemoryTidyLeaseUntil  field.String
+	MemoryTidyLeaseOwner  field.String
 	FolderID              field.String
 	FolderPosition        field.Int64
 	Revision              field.Int64
@@ -133,6 +139,9 @@ func (b *bot) updateTableName(table string) *bot {
 	b.MemTidyConfigJSON = field.NewString(table, "mem_tidy_config_json")
 	b.NotifyPrefsJSON = field.NewString(table, "notify_prefs_json")
 	b.SoulRevision = field.NewString(table, "soul_revision")
+	b.MemoryGeneration = field.NewInt64(table, "memory_generation")
+	b.MemoryTidyLeaseUntil = field.NewString(table, "memory_tidy_lease_until")
+	b.MemoryTidyLeaseOwner = field.NewString(table, "memory_tidy_lease_owner")
 	b.FolderID = field.NewString(table, "folder_id")
 	b.FolderPosition = field.NewInt64(table, "folder_position")
 	b.Revision = field.NewInt64(table, "revision")
@@ -162,7 +171,7 @@ func (b *bot) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (b *bot) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 28)
+	b.fieldMap = make(map[string]field.Expr, 31)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["name"] = b.Name
 	b.fieldMap["name_key"] = b.NameKey
@@ -186,6 +195,9 @@ func (b *bot) fillFieldMap() {
 	b.fieldMap["mem_tidy_config_json"] = b.MemTidyConfigJSON
 	b.fieldMap["notify_prefs_json"] = b.NotifyPrefsJSON
 	b.fieldMap["soul_revision"] = b.SoulRevision
+	b.fieldMap["memory_generation"] = b.MemoryGeneration
+	b.fieldMap["memory_tidy_lease_until"] = b.MemoryTidyLeaseUntil
+	b.fieldMap["memory_tidy_lease_owner"] = b.MemoryTidyLeaseOwner
 	b.fieldMap["folder_id"] = b.FolderID
 	b.fieldMap["folder_position"] = b.FolderPosition
 	b.fieldMap["revision"] = b.Revision

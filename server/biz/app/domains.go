@@ -221,7 +221,7 @@ func initBotAndSessionAndHarness(
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
-	if err := initBotServices(ctx, dataDir, pair, b); err != nil {
+	if err := initBotServices(ctx, dataDir, pair, redactor, b); err != nil {
 		return err
 	}
 	journalStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(dataDir, "sessions")})
@@ -364,7 +364,7 @@ func initBotAndSessionAndHarness(
 	return nil
 }
 
-func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, b *domainBundle) error {
+func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, redactor *SecretRedactorAdapter, b *domainBundle) error {
 	botsRoot := filepath.Join(dataDir, "bots")
 	if err := os.MkdirAll(botsRoot, 0o755); err != nil {
 		return fmt.Errorf("create bots home dir: %w", err)
@@ -378,9 +378,13 @@ func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, b *d
 	if err != nil {
 		return fmt.Errorf("init inbox service: %w", err)
 	}
-	memSvc, err := memory.NewService(pair, dataDir, nil,
+	memOpts := []memory.Option{
 		memory.WithCandidatePublisher(botsvc.NewInboxCandidatePublisher(inboxSvc)),
-	)
+	}
+	if redactor != nil {
+		memOpts = append(memOpts, memory.WithSecretRedactor(redactor.Redactor()))
+	}
+	memSvc, err := memory.NewService(pair, dataDir, nil, memOpts...)
 	if err != nil {
 		return fmt.Errorf("init memory service: %w", err)
 	}
@@ -393,7 +397,9 @@ func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, b *d
 	if err != nil {
 		return fmt.Errorf("init folder service: %w", err)
 	}
-	itemSvc, err := workitem.NewService(pair, attachRoot, nil)
+	itemSvc, err := workitem.NewService(pair, attachRoot, nil,
+		workitem.WithTerminalHook(botsvc.NewWorkItemJournalHook(memSvc)),
+	)
 	if err != nil {
 		return fmt.Errorf("init work item service: %w", err)
 	}
