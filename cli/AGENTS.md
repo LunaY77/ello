@@ -1,58 +1,45 @@
 # Ello 独立 Go CLI 开发规范（`cli/`）
 
-本文件定义独立二进制 `ello`（`cli/go.mod`）的模块隔离边界、AX-First 7 项核心契约、安全与输入防御红线以及本地验证要求。全仓通用规则见 [根目录 `AGENTS.md`](../AGENTS.md)，控制面后端规范见 [server/AGENTS.md](../server/AGENTS.md)。
+本文件定义独立命令行二进制 `ello`（`cli/go.mod`）的零服务端依赖边界、4 域 25 个一级入口 / 108 条可执行叶命令结构、AX-First 7 项硬契约、`skills-src` 单源生成流水线与验证门禁。关联文档：
+- 工程总约与后端契约：[根目录 `AGENTS.md`](../AGENTS.md) · [`server/AGENTS.md`](../server/AGENTS.md)
+- 横向技术文档：[AX-First CLI 与技能派生架构](../docs/backend/cli-ax-and-skills-architecture.md) · [控制面架构](../docs/backend/control-plane.md) · [配置、35 错误码与日志](../docs/operations/config-errors-and-observability.md)
+- 纵向特性技术方案：[04 Bot 生命周期](../docs/features/04-bots-lifecycle-offer-and-overview.md) · [05 会话与上下文](../docs/features/05-sessions-composer-and-context.md) · [06 工作项与决策卡](../docs/features/06-work-items-decisions-and-deck.md) · [08 工作台与终端](../docs/features/08-workbench-code-and-terminal.md) · [09 网页预览板与外部自动化技能](../docs/features/09-web-preview-and-external-automation-skills.md) · [10 邮箱、委派与事件等待](../docs/features/10-mailbox-delegation-and-waits.md) · [11 两层记忆与整理](../docs/features/11-layered-memory-soul-and-tidying.md) · [12 自动化、watch-pr 与连接器](../docs/features/12-automations-watch-pr-and-connectors.md)
 
 ---
 
-## 1. 模块物理隔离与编译红线
+## 1. 零 `server/` 依赖隔离与 25 一级入口 / 108 叶命令分层
 
-- **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅允许依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（锁定兼容 `go 1.25.0`、零 CGO）与 Go 标准库（离线读取 `.gz` 轮转日志直接使用标准库 `compress/gzip`），**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK、`coder/websocket`、`golang.org/x/term`、`golang.org/x/sys` 或其他未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
-- **纯 Go 零 CGO 交叉编译**：`CGO_ENABLED=0` 在 macOS、Linux 与 Windows (`GOOS=windows GOARCH=amd64`) 上必须均可零报错编译，不嵌入任何数据库迁移或服务端维护命令（严禁暴露 `serve` 或 `db`）。
-- **契约与内嵌 OpenAPI 自动生成**：`cli/internal/api/client_gen.go` 与确定性 gzip 压缩内嵌资产 `cli/internal/schemadata/openapi.json.gz`（固定清空头部时间戳 `ModTime = time.Time{}` 与 `OS = 255`，保证两次运行零 diff 且零 `/internal/` 路径泄漏）均由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成产物；极少量需要保留显式零值/空切片/传输扩展的手写端点封装统一收口在单文件 `cli/internal/api/endpoints.go`。
-- **目录分层与开发期工具隔离**：`cli/cmd/` 下仅保留可发布产品二进制入口 `cli/cmd/ello/`；开发期技能生成与防漂移校验器放在 `cli/tools/skillgen/`（`go run ./tools/skillgen --write|--check`）；公共运行时、语义错误包装、声明式校验链、写操作执行器与本地路径沙箱集中在 `cli/internal/clictx/`；`cli/internal/commands/` 仅保留极简顶层装配 `root.go` 与端到端命令测试，具体业务命令按 4 个领域子包组织：`collab/`（`bot`/`session`/`items`/`ask`/`approvals`/`mail`/`delegate`/`wait`）、`workbench/`（`terminal`/`open`/`browser`/`worktree`/`memory`）、`automation/`（`automation`/`github`/`events`）与 `system/`（`diagnostics`/`logs`/`schema`/`api`/`skills`）。
+- **模块物理隔离与 `CGO_ENABLED=0`**：
+  - `cli/go.mod` 独立维护，仅允许 **2 个直接第三方依赖**：`github.com/spf13/cobra v1.10.2` 与纯 Go `github.com/itchyny/gojq v0.12.19`，其余能力（含回环 HTTP / UDS 传输、WHATWG `StreamSSE` 消费器与 `.gz` 轮转日志读取）全部使用 Go 标准库；
+  - **严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何 LLM SDK、`golang.org/x/term` 或其他第三方包**（由 `archcheck` 的 `cli-module-isolation` 零豁免拦截），保证 macOS / Linux / Windows 纯静态交叉编译与 `10–25ms` 冷启动，且严禁暴露 `serve`、`db migrate` 或交互式 `terminal attach`。
+- **代码生成与 `skills-src` 单源派生**：
+  - `cli/internal/api/client_gen.go` 与确定性内嵌契约 `cli/internal/schemadata/openapi.json.gz`（清空 `ModTime`、`OS=255`、0 条 `/internal/`）由 `make openapi`（`bash server/script/gen_idl.sh`）生成；少量零值敏感或传输扩展方法集中放在单文件 `cli/internal/api/endpoints.go`，严禁手改生成物；
+  - 全仓官方技能文稿以 **`skills-src/**`** 为唯一手写源，修改后必须运行 `cd cli && go run ./tools/skillgen --write` 确定性更新 `skills/{ello,ello-help}/SKILL.md`、`server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md`、`cli/internal/skillsdata/bundle.json.gz` 与单调只增指纹表 `resources/skills/released-digests.json`（由 `skillgen --check` 与 `archcheck` 5 条技能门禁联合守卫）。
+- **目录结构与完整命令规模（4 域 / 25 个一级入口 / 108 条可执行叶命令）**：
+  - `cli/cmd/ello/` 为唯一产品二进制入口；`cli/tools/skillgen/` 隔离开发期生成器；`cli/internal/{clictx,output,schemadata,skillsdata,transport}/` 提供公共运行时、输出裁剪与传输层；
+  - `cli/internal/commands/root.go` 装配 4 个领域子包（17 个命令组 + 8 个直接命令 = **25 个一级入口**，合计 **108 条叶命令**）：
+    1. **`collab/`（8 个入口 / 44 条叶命令）**：`approvals`(3)、`ask`(1)、`bot`(6)、`delegate`(6)、`items`(14)、`mail`(4)、`session`(7)、`wait`(3)；
+    2. **`workbench/`（5 个入口 / 34 条叶命令）**：`browser`(9)、`memory`(5)、`open`(7)、`terminal`(7)、`worktree`(6)；
+    3. **`automation/`（3 个入口 / 17 条叶命令）**：`automation`(11)、`events`(1)、`github`(5)；
+    4. **`system/`（9 个入口 / 13 条叶命令）**：`api`(1)、`devices`(2)、`doctor`(1)、`logs`(1)、`schema`(1)、`skills`(4)、`token`(1)、`version`(1)、`whoami`(1)。
 
 ---
 
 ## 2. AX-First 7 项硬契约
 
-`ello` 是 100% 面向 Agent 与自动化脚本的控制面命令行工具，严格执行不对称双面投影定位：所有视觉呈现与交互式审批归 Electron GUI，CLI 保持极薄、确定、无阻塞、可自愈。
-
-1. **紧凑单行确定性 JSON 默认输出**：
-   - 所有命令默认向 `stdout` 输出单行紧凑确定性 JSON，顶层携带 `"ok":true`，保留空数组（`"items":[]`、`"entries":[]`）与零值/布尔假键（`0` / `false`），绝不因 `omitempty` 静默吞键。
-   - **禁止人类向 `--text` 美化表格、彩色 ANSI 装饰与任何交互式 `stdin` 确认提示**（危险操作统一采用显式 `--yes` / `--force` / `--offer` 标志，缺失时直接返回语义退出码 `5` 与 `common.conflict`）。
-2. **16 KiB 硬截断分页与 `--fields` 字段投影**：
-   - 列表、读取与离线日志查询类命令统一经 `cli/internal/output/` 裁剪输出，全局支持 `--fields <a,b.c>` 字段投影、以及按命令支持 `--limit` / `--tail` 与 `--cursor`。
-   - 单次响应超过 **16 KiB** 时按条目边界或 UTF-8 行边界安全截断，并附 `"truncated":true`、续读游标（`next_cursor`）与下一步命令提示（`next_command`），避免撑爆调用方上下文。
-3. **全局 7 档语义退出码 + 顶层扁平 RFC 9457 `stderr` 与 35 码统一词表**：
-   - 全部本地与远端错误码严格收敛至 35 个稳定 `domain.reason` 规范码（详见 `cli/internal/output/catalog.go`），细节保留在 `details.reason` / `details.entity` / `details.dom_reason`：
-     - **`0` (`ExitOK`)**：成功；
-     - **`1` (`ExitRuntime`)**：不可重试的内部或运行时错误（`500` / `common.internal_error`）、`session.run_cancelled`、本地文件/资源损坏、托管子命令失败（`terminal run|wait --wait-exit` / `doctor`）；
-     - **`2` (`ExitValidation`)**：HTTP `400` / `405` / `413` / `415` / `422`、Cobra 参数或标志错误、不可信路径/输入校验拦截、`--fields`/`--jq` 语法错、`harness.context_overflow`；
-     - **`3` (`ExitAuth`)**：HTTP `401` / `403`、`auth.*`（含 `auth.host_token_required`）、`workspace.path_forbidden`、`common.policy_blocked`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`；
-     - **`4` (`ExitNotFound`)**：HTTP `404`、`common.not_found`（含本地 Project/Schema/Skill/Reference/Profile 未找到）；
-     - **`5` (`ExitConflict`)**：HTTP `409`、`common.conflict`、`common.revision_conflict`、`common.resource_busy`、`common.idempotency_conflict`、`collab.already_resolved`（含缺失 `--yes` / `--offer`）；
-     - **`6` (`ExitRetryable`)**：所有非 409 的 `retryable: true` 故障——HTTP `429` / `502` / `503` / `504`、守护进程断连、网络/流/`--jq` 超时、`common.rate_limited`、`common.upstream_rate_limited`、`common.upstream_error`、`common.service_unavailable`、`common.timeout`、`harness.execution_error`、`harness.model_unavailable`、`browser.driver_error`、`host.unavailable`、`session.stop_unknown`。
-   - 所有命令失败统一向 `stderr` 输出与 `ello-server` 同构的单行紧凑**顶层扁平 RFC 9457** JSON 对象（零外层 `error` 套壳）：`{"type":"urn:ello:error:...","title":"...","status":...,"detail":"...","instance":"/v1/...","code":"domain.reason","origin":"client|system|upstream","retryable":false,"retry_after_seconds":...,"hint":"...","request_id":"...","trace_id":"...","fields":[...],"details":{...},"guidance":"...","next_actions":[...]}`。其中 `origin` 与 `retryable` 恒输出；`trace_id` 优先取响应体并兜底取 `X-Trace-ID` 响应头；`request_id` 优先取响应体并兜底取 `X-Request-ID` 响应头；`retry_after_seconds` 优先取 HTTP `Retry-After` 头并兜底取响应体。
-   - 浏览器动作/批处理失败（`browser action|batch|screenshot`）与会话流错误（`session send --stream` 解析 SSE 扁平 `ProblemDetail` 与 `trace_id`）全链路统一输出扁平 RFC 9457 `stderr`；仅 `terminal run|wait --wait-exit` 与 `doctor` 保留结构化 `stdout` 报告 + 退出码 `1` 语义。
-4. **不可信输入纵深校验 + `--dry-run` + `--idempotency-key` + 无锁只读**：
-   - 请求发出前统一拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码及 UNC / NTFS ADS / Windows 保留设备名，直接以退出码 `2` 零网络拒绝。
-   - 所有副作用写/删命令统一支持全局 `--dry-run`（本地校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` JSON，零网络发送）；核心写/发消息命令（`session send`、`items create`、`mail send`、`delegate start` 等）支持 `--idempotency-key <key>` 透传 HTTP `Idempotency-Key` 头。
-   - 只读查询命令严格无锁无副作用。
-5. **统一 `/v1/` 客户端与 Fail-Closed 凭据边界**：
-   - 控制面命令统一调用 `/v1/` 接口：Agent Run 环境使用受限 `ELLO_RUN_TOKEN`（`ert_*`）访问本机回环/UDS `/v1/`；宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并读取本机 `api.token`（或使用显式 `--token` / `ELLO_API_TOKEN`）。
-   - **Fail-Closed 硬铁律**：只要环境中检测到任意 Agent Run 标记（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话文件），**严禁静默回退读取宿主机 `api.token`**；凭据不完整时立即以 `auth.unauthenticated`（退出码 `3`）报错。
-   - `ello token`、`ello logs`、`ello devices list|revoke`、`ello github policy`、`ello bot delete`、`ello events watch`、`ello session list|new|send|stream|stop` 等宿主专用命令在 Agent Run 上下文中本地预检直接返回 `auth.host_token_required`（退出码 `3`）。
-6. **子命令退出码忠实传递**：
-   - `ello terminal run --wait-exit` 与 `ello terminal wait --wait-exit` 在托管子命令返回 `command_ok:false` 或 `exit_code != 0` 时，必须完整输出含 `command_ok` 与 `exit_code` 的 JSON 并返回进程退出码 **`1`**，绝不假成功返回 `0`；`ello doctor` 检查失败同理输出结构化报告并返回退出码 `1`。
-   - 顶层 `ello --help` 保持极薄清晰（`< 500 tokens`），任何未注册的命令或子命令直接返回 `common.invalid_request`（退出码 `2`）。
-7. **无 GUI 独立完整可用与离线排障**：
-   - 宿主机独立终端无需打开桌面 GUI 即可完成离线契约自省与通用 `/v1/` 调用（`ello schema [query]`、`ello api <METHOD> <PATH> [--jq]`）、离线日志检索（`ello logs [--errors] [--trace-id|--trace] [--request] [--run] [--session] [--level] [--event] [--since] [--tail] [--cursor]` 直读 `$ELLO_HOME/logs/` 或 `ELLO_LOG_DIR` 下的 `ello-server.jsonl` / `ello-error.jsonl` 及 `.gz` 轮转归档，拒绝软链与路径穿越）、健康体检（`ello doctor [--ping]` 含 `log_health` 日志目录体积/权限/OTLP 就绪度/近 10 分钟错误与 Panic 检查）、实时流式订阅（`ello events watch`、`ello session stream`、`ello session send --stream`）、无阻塞桌面导航（`ello open file|url|session|item|diff|bot|terminal`）、建 Bot（`ello bot create`）、建/发/停会话（`ello session new|send|stop`）、总览与管理工作树（`ello worktree ps|list|show|create|handover|release`）、受管终端与铺场（`ello terminal run|read|wait|kill|list|cleanup|stage`）、审批查撤（`ello approvals list|show|cancel`）及跨 Bot 委派与邮箱（`ello delegate *` / `ello mail *` / `ello wait *`）。
-   - 严禁引入人类向交互式 TTY 附着命令（如 `terminal attach`）。
+1. **紧凑单行确定性 JSON 默认输出**：除 `ello skills get` 默认输出能力过滤后的原始 Markdown（传 `--json` 才封装 JSON）外，全部命令默认向 `stdout` 输出单行紧凑 JSON（含 `"ok":true`，保留空数组 `[]` 与 `0`/`false` 零值键）；严禁添加 ANSI 彩色装饰、ASCII 美化表格或阻塞式 `stdin` 确认提示（高危动作统一要求显式 `--yes` / `--force` / `--offer`，缺失返退出码 `5`）。
+2. **`16 KiB` 边界安全截断与 `--fields` 投影**：单次 `stdout` 输出经 `cli/internal/output/` 硬限制在 **`16 KiB`** 以内，超限时按条目或完整 UTF-8 行边界截断并附 `"truncated":true`、`next_cursor` 与 `next_command`；全局支持 `--fields` 点路径投影（在 `ello api` 中与 `--jq` 互斥）。
+3. **7 档语义退出码（`0..6`）+ 14 字段扁平 RFC 9457 `stderr`**：
+   - 所有失败统一向 `stderr` 输出与 `ello-server` 同构的单行顶层扁平 RFC 9457 `ProblemDetail` JSON（无外层 `error` 嵌套，收敛至 35 个 `domain.reason` 错误码，必含 `origin`、`retryable`，优先从响应体并兜底从 `X-Trace-ID` / `X-Request-ID` / `Retry-After` 头提取关联元数据，并附加 `guidance` 与 `next_actions`）；
+   - 7 档退出码：**`0` (`ExitOK`)** 成功或 `--dry-run` 通过；**`1` (`ExitRuntime`)** 不可重试内部错误（`500`）、`session.run_cancelled`、`ello doctor` 检出异常、`terminal run|wait --wait-exit` 子命令非零退出；**`2` (`ExitValidation`)** HTTP `400/405/413/415/422`、未知子命令或标志、路径/输入语法拦截、`--fields`/`--jq` 语法错、`harness.context_overflow`；**`3` (`ExitAuth`)** HTTP `401/403`、`auth.*`（含 `auth.host_token_required`）、策略/路径越界、上游凭据错误；**`4` (`ExitNotFound`)** HTTP `404` 及本地 Schema/Skill/文件未找到；**`5` (`ExitConflict`)** HTTP `409`（乐观锁、资源忙、幂等冲突、已决议）或缺少 `--yes`/`--offer`；**`6` (`ExitRetryable`)** 非 409 可重试故障（`429/502/503/504`、守护进程不可达、超时、`session.stop_unknown`）。
+4. **不可信输入纵深防御 + `--dry-run` + `--idempotency-key`**：发请求或落盘前本地拦截 `..`、ASCII 控制字符、资源 ID 含 `?`/`#`/`%`、Windows 扩展前缀（`\\?\`/`\\.\`）、盘符相对路径、NTFS ADS、尾点/尾空格、保留设备名（`CON`/`NUL` 等）及软链/NTFS Junction（退出码 `2`）；写删命令统一支持 `--dry-run` 零网络预演与 `--idempotency-key` 幂等头透传。
+5. **单一 `/v1/` 双身份通道与 Fail-Closed Agent Run 隔离**：宿主机终端从 `$ELLO_DATA_DIR/run/server.json` 发现本机地址并读取 `0600` `api.token`（远端地址强制显式传 `--token` / `ELLO_API_TOKEN`）；**只要环境出现任意 Agent Run 标记**（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE`、`ELLO_ACP_SESSION_ENV_DIR`），立即锁定仅连本机回环/UDS，**严禁静默回退读宿主机 `api.token`**，并对 `logs`、`token`、`devices`、`events watch`、`bot delete`、`github policy`、`session list|new|send|stream|stop` 本地直接拦截返回退出码 `3` + `auth.host_token_required`。
+6. **子命令退出码忠实透传与未知命令硬拦截**：`terminal run|wait --wait-exit` 在 `command_ok:false` 或 `exit_code != 0` 时输出完整 JSON 并返回退出码 `1`；`enforceStrictSubcommandGroups` 对未注册子命令一律返回退出码 `2`（`common.invalid_request`）。
+7. **离线自省、离线日志排障与 300ms 能力门控**：`ello schema` 与 `ello skills` 断网可用；`ello skills get` 按本地身份与最多 1 次 `<= 300ms` 的 `/healthz` `desktop_online` 探针（超时静默回退 `false`）裁剪 `<!-- capability: ... -->` 条件块；`ello logs` 离线直读 `$ELLO_HOME/logs/`（或 `ELLO_LOG_DIR`）下的 `ello-server.jsonl`、`ello-error.jsonl` 及 `.gz` 归档。
 
 ---
 
-## 3. 编码规范与本地验证门禁
+## 3. 本地验证门禁
 
-- **格式与静态检查**：遵循 3 段导入分组（`standard` → 第三方 → `github.com/LunaY77/ello`）与 `gofumpt`，并在 macOS 与 `GOOS=windows GOARCH=amd64` 下通过 `cd cli && golangci-lint run ./...`（0 issues）。
-- **测试卫生**：单测集中在 `cli/internal/{output,transport,clictx,commands}/` 按业务域组织，使用 `httptest.NewServer`（`127.0.0.1:0`）与 `go test -race -count=1 ./...`，严禁在测试中引入固定 `time.Sleep` 或污染宿主机 `~/.ello`。
-- **L1 双二进制无 Mock 回归**：改动 CLI 路由、认证边界或命令行为时，必须编译真实 `ello-server` 与 `ello` 并在隔离临时 `ELLO_HOME` 下执行 `server/tests/live/` 的 L1 实测，核验退出码、输出契约与精确 PID 清场。
+- 遵循三段式 import 分组（标准库 > 第三方 > `github.com/LunaY77/ello`）与 `gofumpt`；提交前在当前平台与 `GOOS=windows GOARCH=amd64` 下通过 `bash server/script/check_arch.sh`、`cd cli && golangci-lint run ./...` 与 `cd cli && CGO_ENABLED=0 go test -race -count=1 ./...`（测试绑定 `127.0.0.1:0`，零固定 `time.Sleep`，不触碰宿主机 `~/.ello`）。
+- 涉及命令签名、认证边界或流消费改动时，必须编译真实 `ello-server` 与 `ello` 在隔离临时 `ELLO_HOME` 下跑通 `server/tests/live/` 的 L1 实测并确认精确 PID 清场。

@@ -1,140 +1,226 @@
-# 数据库 Schema（44 张控制表）、SQLite WAL 双池与 `goose` 迁移
+# 数据库结构（41 张表）、SQLite WAL 双池与迁移机制
 
-本篇定义控制面 SQLite 数据库 `ello.db` 的纯 Go WAL 显式读写双池架构、`WriteTx` 不可重入事务与 `SetOnCommittedChange` 有序事件广播协议、全部 **44 张表**的分域职责与约束不变量，以及 `goose` 嵌入式迁移与 `gorm/gen` 代码生成规范。源码位于 `server/biz/dal/`、`server/biz/dal/migrations/` 与 `server/cmd/gen/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](./control-plane.md) · [实时流与 WS 协议](./realtime-streaming-protocols.md) · [JSONL v4 日志与压缩](../kernel/journal-and-compaction.md)。
+本篇说明控制面 SQLite 数据库 `ello.db` 的纯 Go `ncruces/go-sqlite3/gormlite` 显式读写双池设计、单引号词法脱敏 Dialector、非重入 `WriteTx` 与 `change_events` 单调序 Outbox 原子广播、单文件规范迁移 `00001_init.sql` **全部 41 张表 × 11 个业务域完整清单**与核心 ER 图，以及 `goose/v3` 与 `gorm/gen` 工程规范。核心源码位于 `server/biz/dal/`、`server/biz/dal/migrations/00001_init.sql` 与 `server/cmd/gen/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](control-plane.md) · [实时流与 WebSocket 协议](realtime-streaming-protocols.md) · [轨迹日志与上下文压缩](../kernel/journal-and-compaction.md)。
 
 ---
 
-## 1. 纯 Go SQLite WAL 显式读写双池（`dal.DBPair`）
+## 1. 纯 Go SQLite WAL 显式读写双池与脱敏 Dialector
 
-在单进程高并发协程场景下，若多个读写操作共用同一个 `*sql.DB` 连接池：一方面两个读升级写事务同时争抢锁会立即触发无法通过 `busy_timeout` 自愈的 `SQLITE_BUSY` 升级死锁；另一方面慢查询或未隔离的写连接会互相阻塞。`server/biz/dal/` 基于零 CGo 的 **`ncruces/go-sqlite3/gormlite`**（`CGO_ENABLED=0`），在物理连接层显式拆分为 `WriterDB` 与 `ReaderDB`（严禁使用隐式切库的 `gorm.io/plugin/dbresolver`）：
+如果在单进程高并发 Go 服务里让所有读写协程共用同一个 SQLite `*sql.DB` 连接池，会立刻触发两类典型故障：
+1. **读升级写死锁（`SQLITE_BUSY`）**：两个默认 `DEFERRED` 事务先并发拿到读快照，随后同时尝试执行 `UPDATE` 升级为写锁时，SQLite 为防死锁会无视 `busy_timeout` 直接使其中一方立刻报错失败；
+2. **写事务阻塞只读查询或误用连接**：未加限制的多写连接会在 Go 连接池外剧烈争抢锁，而误在读路径执行写语句又缺乏数据库内核级防呆。
 
-| 物理连接池 | `MaxOpenConns` / `MaxIdleConns` | 核心连接 DSN 与 PRAGMA 参数 | 并发行为与职责 |
+`server/biz/dal/init.go` 采用零 CGO 的 **`github.com/ncruces/go-sqlite3/gormlite`**（`CGO_ENABLED=0`），禁用隐式切库的 `dbresolver`，在物理层显式构造 `WriterDB` 与 `ReaderDB`（合称 `dal.DBPair`）：
+
+| 物理池 | 连接池容量约束 | DSN 与 PRAGMA 参数 | 职责与内核级保证 |
 | :--- | :---: | :--- | :--- |
-| **`WriterDB`** | **`1` / `1`**（严格单写连接） | `_pragma=journal_mode(WAL)`、`_txlock=immediate`、`_pragma=busy_timeout(5000)`、`_pragma=synchronous(NORMAL)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 承接全进程所有写事务；`_txlock=immediate` 保证事务开启瞬间即拿写锁，彻底消灭读升级死锁 |
-| **`ReaderDB`** | **`4` / `4`**（支持 YAML 调整 `>= 1`） | `_pragma=query_only(ON)`、`_pragma=busy_timeout(5000)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 承接所有只读查询（`db.ReaderQuery.*`）；基于 WAL 多版本快照免锁并发读取，与活跃写事务互不阻塞；误走 `ReaderDB` 执行写 SQL 会被 SQLite 内核直接拦截报错 |
+| **`WriterDB`**<br>(`WriterQuery`) | **`MaxOpenConns = 1`**<br>`MaxIdleConns = 1`<br>（`configs.Validate()` 强校验 `!= 1` 拒绝启动） | `journal_mode(WAL)`、**`_txlock=immediate`**、`busy_timeout(5000)`、`synchronous(NORMAL)`、`foreign_keys(ON)`、`cache_size(-64000)`、`temp_store(MEMORY)` | 串行承接全进程唯一写通道；`_txlock=immediate` 使事务开启瞬间即执行 `BEGIN IMMEDIATE` 拿写锁，从根源消灭读升级死锁 |
+| **`ReaderDB`**<br>(`ReaderQuery`) | 默认 **`MaxOpenConns = 4`**<br>（可配 `>= 1`） | **`query_only(ON)`**、`busy_timeout(5000)`、`foreign_keys(ON)`、`cache_size(-64000)`、`temp_store(MEMORY)` | 基于 WAL 多版本快照免锁并发读取，与正在提交的写事务互不阻塞；任何误发到 `ReaderDB` 的写 SQL 均被 SQLite 内核直接拦截拒绝 |
 
-底层连接安全细节：
-- **SQLite URI 保留字符编码**：`formatSQLiteURI` 对磁盘路径中的 `%`、`?`、`#` 严格执行百分号转义（`%25`、`%3F`、`%23`），防止特殊目录名截断 DSN 查询参数导致 `foreign_keys(ON)` 或 `query_only(ON)` 静默失效；
-- **并行单测命名内存库隔离**：当路径传入 `:memory:` 时，自动分配进程内单调递增的独立 `memdb` VFS 名称（如 `/memdb_1`），使同一 `DBPair` 的 `WriterDB` 与 `ReaderDB` 共享同一内存库，而多个并行单测实例之间物理完全隔离；
-- **开启 `TranslateError: true`**：统一把底层外键冲突与唯一索引冲突翻译为标准 GORM 错误供 `pkg/errno` 精确映射。
+三项底层安全细节：
+- **单引号 SQL 词法脱敏包装（`sqliteDialector`）**：GORM SQLite 默认在 `Explain()` 拼装慢查询日志时可能混用引号；`biz/dal` 自定义包装 `sqliteDialector` 强制用标准 SQL 单引号 `'...'` 包裹所有绑定字符串字面量，配合 `server/pkg/logger/gorm.go` 的 `scrubSQLStringLiterals` 词法扫描器，可在慢查询或错误 SQL 日志中**100% 擦除单引号参数值（`'[REDACTED]'`），同时完整保留双引号包裹的 `"table"."column"` 表名与列名**供排障分析。
+- **URI 特殊字符转义**：`formatSQLiteURI` 对磁盘路径中的 `%`、`?`、`#` 严格做百分号编码，防止特殊目录名截断 DSN 参数导致 `foreign_keys(ON)` 或 `query_only(ON)` 静默失效。
+- **并行单测内存库隔离**：传入 `:memory:` 时自动生成进程内递增的独立 `memdb` VFS 名称（如 `/memdb_1`），保证同一 `DBPair` 内部读写双池共享同一内存库，而并行跑的数百个单测之间零串扰。
 
 ---
 
-## 2. `WriteTx` 不可重入事务与 `SetOnCommittedChange` 有序广播
+## 2. 非重入 `WriteTx` 与 `change_events` 单调序 Outbox
 
-若业务服务在写完数据库后各自异步发 SSE 通知，高并发下极易发生“后提交的事务先推到前端”或“事务已回滚却发出了幽灵通知”的顺序错乱。`DBPair.WriteTx` 通过外层互斥锁 `writePublishMu` 将 **「业务落库 + `change_events` 同事务写入 + 提交后同步推送」** 绑定为严格有序流水线：
+若业务代码先提交 SQLite 事务、释放锁后再异步向 SSE 总线发通知，两个并发事务极易出现“数据库里事务 101 先提交、SSE 流里事件 102 却先到达前端”的乱序覆盖，导致前端乐观锁 `revision` 倒退。
+
+`DBPair.WriteTx` 通过外层互斥锁 `writePublishMu` 将 **「业务表变更 + `change_events` 同事务写入 + 提交后按 `seq` 同步广播」** 绑定为原子有序管线：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Svc as 领域 Service
+    participant Svc as 业务域 Service
     participant Pair as dal.DBPair (writePublishMu)
     participant Writer as WriterDB (MaxOpenConns=1)
-    participant Hub as realtime.Hub (GlobalEventBus)
+    participant Bus as realtime.GlobalEventBus
 
     Svc->>Pair: WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error))
-    Pair->>Pair: 获取 writePublishMu.Lock() (串行化提交与事件发布顺序)
-    Pair->>Writer: BEGIN IMMEDIATE (带 ctx 超时绑定)
-    Svc->>Writer: 通过入参 tx 执行业务表增删改，返回 []OutboxEvent
-    loop 遍历每个 OutboxEvent
-        Pair->>Writer: 校验 Entity/EntityID/Action 并插入 change_events 分配单调自增 seq
+    Pair->>Pair: writePublishMu.Lock() 锁定提交与发布全局顺序
+    Pair->>Writer: BEGIN IMMEDIATE (绑定 ctx)
+    Svc->>Writer: 仅使用入参 tx 读写业务表，返回 []OutboxEvent
+    loop 遍历每个 OutboxEvent (created | updated | deleted | state_changed)
+        Pair->>Writer: INSERT INTO change_events 分配单调自增 seq
     end
     Pair->>Writer: COMMIT
-    opt 事务总耗时超过 slow_tx_warn_ms (默认 100ms)
-        Pair->>Pair: 打印结构化告警 event_name=db_slow_transaction
+    opt 事务耗时 > slow_tx_warn_ms (默认 100ms)
+        Pair->>Pair: 记录结构化告警日志 event_name="db_slow_transaction"
     end
-    loop 按刚才提交的 change_events.seq 严格升序
-        Pair->>Hub: 同步回调 onCommittedChange(row)
-        Note over Hub: 若为 device deleted 则立即跨全通道 4401 踢线，随后脱敏推入 GlobalEventBus
+    loop 按本次提交的 change_events.seq 严格升序
+        Pair->>Bus: 持有 writePublishMu 同步调用 onCommittedChange(event)
+        Note over Bus: 设备删除先跨全通道 4401 踢线，再脱敏推入 1024 帧内存环
     end
-    Pair->>Pair: 释放 writePublishMu.Unlock()
+    Pair->>Pair: writePublishMu.Unlock()
 ```
 
-### 四条事务并发硬红线
-
-1. **`WriteTx` 绝对禁止嵌套重入**：因为 `WriterDB` 物理连接数固定为 `1` 且外层握有不可重入的 `sync.Mutex`（`writePublishMu`），`WriteTx` 回调内部必须**只使用回调入参 `tx *query.Query`** 读写数据；若在回调内再次调用 `db.WriteTx`、`db.WriteTxWithEvents` 或任何内部自开写事务的仓储方法，当前协程会立即自锁直到 `ctx` 超时。
-2. **`onCommittedChange` 观察者禁止反向写库**：回调在持有 `writePublishMu` 期间同步运行以保证 `GlobalEventBus` 收到的 `seq` 100% 单调无乱序，因此观察者只允许做内存环形缓冲入队与非阻塞通知，严禁反向调用 `DBPair` 写方法。
-3. **100ms 纯内存+SQL 事务纪律**：默认 `slow_tx_warn_ms = 100`。写事务开启期间严禁发起外部 HTTP/LLM 请求、等待子进程退出或执行大文件磁盘拷贝；一切重 IO 必须在进入 `WriteTx` 前或退出 `WriteTx` 后执行。
-4. **时间戳比较强制经 `dal.ParseISO`**：全库时间戳统一采用 UTC 毫秒 ISO-8601（`2006-01-02T15:04:05.000Z`）；与外部传入的不带小数秒 RFC3339 字符串做过期比较时，必须调用 `dal.ParseISO` 解析为 `time.Time`（因为在 ASCII 字典序中 `'Z' > '.'`，直接按字符串比较会判反）。
-
----
-
-## 3. 全库 44 张 SQLite 控制表分域总览
-
-控制库共包含 **44 张业务与系统表**（由 `server/biz/dal/migrations/` 嵌入式 `goose` 迁移脚本顺序构建：覆盖基础业务表、`work_item_shares`、`work_item_comments` 结构化提问列、`connector_audit_logs` 与 `inbox_items.kind = 'soul_edit'`、`bot_messages.queued_at` 三阶段投递时间戳、`automations.last_run_at` 与 `automation_runs.{delivery_reason,output_summary}` 自动化可观测列，以及 `work_items` / `work_item_comments` 原话锚点列与 `sessions.{last_message_preview,origin_bot_id,origin_automation_id}` 组合索引），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`、`auto_<ULID>`、`arun_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
-
-| 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键索引字段 | 关联纵向规范 |
-| :--- | :--- | :--- | :--- | :--- |
-| **1. Bot、分组与记忆整理 (4)** | `bot_folders`<br>`bots`<br>`bot_projects`<br>`memory_tidy_runs` | `bfld_`<br>`bot_`<br>`(bot_id, project_id)`<br>`mtr_` | 单层文件夹（解散 `ON DELETE SET NULL` 不删 Bot）、Bot 身份与唯一 `paused` 状态及引擎/权限配置、多项目 M:N 绑定、记忆整理任务快照与撤回记录 | [02 壳层与侧栏](../product/02-app-shell-sidebar-and-navigation.md)<br>[04 Bot 生命周期](../product/04-bots-offer-and-inspector.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
-| **2. 工作区与代码批注 (4)** | `projects`<br>`worktrees`<br>`retired_worktree_names`<br>`code_comments` | `proj_`<br>`wt_`<br>`(project_id, dir_basename)`<br>`cmt_` | 本地/克隆 Git 仓库注册、隔离 Git Worktree（看板状态、`active\|sleeping` 休眠态与 `owner_bot_id`）、已回收工作树目录名防撞表、行级代码批注（`open -> sent -> resolved`） | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) |
-| **3. 会话、DAG 索引与运行调度 (6)** | `sessions`<br>`session_nodes`<br>`session_rewinds`<br>`session_harness_threads`<br>`runs`<br>`run_queue_items` | `sess_`<br>`nd_`<br>`rw_`<br>`(session_id, harness_id)`<br>`run_`<br>`rq_` | 四类会话与 `btw` 元数据（含 `active_head_node_id`、`latest_seq`、`last_read_seq`、`muted`、`last_message_preview`、`origin_bot_id`、`origin_automation_id` 及组合索引 `idx_sessions_bot_origin`）、`.v4.jsonl` 字节偏移 `(byte_offset, byte_length)` 索引、时光倒流审计、跨引擎原生引用 `native_ref` 与 `synced_up_to_node_id` 节点锚点、单活 Run 状态与 Token/费用统计、排队与转向输入队列 | [03 未读与通知](../product/03-unread-dnd-and-notifications.md)<br>[05 四类会话与上下文](../product/05-sessions-composer-and-context.md) |
-| **4. 审批与交互收件箱 (1)** | `inbox_items` | `inb_` | 工具风险审批（`cmd / browser_write / computer_foreground`，带 `args_hash` 防篡改）、工作项提问联动（`choice`，支持关联 `work_item_id`/`comment_id` 与无预设开放提问）、浏览器接力（`browser_handoff`）、记忆候选（`memory_candidate`）以及 `00005_connector_audit_logs.sql` 扩展的 `SOUL.md` 人设变更审批（`soul_edit`） | [07 三层权限与审批](../product/07-permissions-and-inline-approvals.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
-| **5. 扁平工作项、拍板与共享 (4)** | `work_items`<br>`work_item_comments`<br>`work_item_links`<br>**`work_item_shares`** | `witem_`<br>`wicmt_`<br>`wilnk_`<br>`(item_id, bot_id)` | 扁平工作项（含 `source_session_id`/`source_node_id` 原话锚点）、时间线评论与结构化 `Needs you` 提问列（`kind`: `comment\|ask\|answer\|status_change\|progress`、`ask_json`、`reply_to_comment_id`、`reply_to_question`、原话锚点 `source_session_id`/`source_node_id`/`source_run_id` 与索引 `idx_work_item_comments_item_kind`）、会话/PR/Swarm 资源链接、跨 Bot `read\|write` 协办共享授权 | [06 工作项、`Needs you` 与总控台](../product/06-work-items-needs-you-and-mission-control.md) |
-| **6. Swarm 编排与跨 Bot 邮箱 (7)** | `swarm_tasks`<br>`swarm_dispatches`<br>`worktree_leases`<br>`verification_receipts`<br>`swarm_telemetry_summaries`<br>`bot_messages`<br>`mailbox_deliveries` | `stask_`<br>`sdsp_`<br>`(worktree_id, holder_key)`<br>`vrc_`<br>`swarm_id`<br>`bmsg_`<br>`(session_id, message_id)` | Swarm 任务 DAG 与 `active_dispatch_id` 围栏、Worker 派发尝试记录、独占/共享工作树租约、独立校验回执、Swarm 汇总统计、跨 Bot 邮件及按目标会话去重的邮件投递追踪 | [10 跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md) |
-| **7. 自动化与一次性等待 (3)** | `automations`<br>`automation_runs`<br>`once_waits` | `auto_`<br>`arun_`<br>`wait_` | Cron / Interval / Event / Manual 自动化定义（含 `precheck_cmd`、重叠策略与 `last_run_at`）、真实完赛耗时、`delivery_reason` 与脱敏 `output_summary` 历史、一次性事件/截止时间等待器（如 `ello automation watch-pr`，支持回到原会话唤醒） | [12 自动化与连接器](../product/12-automations-and-connectors.md) |
-| **8. 外部渠道、调用审计与可靠外发 (6)** | `connectors`<br>`connector_whitelist`<br>`connector_bot_acl`<br>`connector_routes`<br>**`connector_audit_logs`**<br>`outbox_items` | `conn_`<br>`(connector_id, peer_id)`<br>`(connector_id, bot_id)`<br>`(connector_id, peer_id, bot_id)`<br>`caud_`<br>`obx_` | 飞书/GitHub 连接器实例（密文存 `secret_ref`）、入站白名单、按 Bot 访问控制表、外部对端与目标 Bot 到 Ello 会话的三元复合键路由映射、`00005_connector_audit_logs.sql` 新增的连接器调用审计表（记录 `bot_id`/`bot_name`/`session_id`/`run_id`/`operation`/`target_ref`/`outcome` 及 4 条组合查询索引）、带退避重试与 `uncertain` 人工兜底的外发队列 | [12 自动化与连接器](../product/12-automations-and-connectors.md) |
-| **9. 浏览器与外部对象快照 (3)** | `browser_profiles`<br>`browser_tabs`<br>`github_object_snapshots` | `bprof_`<br>`btab_`<br>`ghs_` | 持久化 Cookie 配置档（默认自动初始化 `default`）、受管标签页与归属控制元数据、GitHub PR/Issue ETag 缓存快照 | [09 内置浏览器与接力](../product/09-builtin-browser-and-handoff.md)<br>[12 自动化与连接器](../product/12-automations-and-connectors.md) |
-| **10. 设备配对与系统控制 (5)** | `paired_devices`<br>`pairing_sessions`<br>`change_events`<br>`idempotency_keys`<br>`app_settings` | `dev_`<br>`pair_`<br>自增 `seq` (`INTEGER`)<br>`idem_key`<br>`key` | 已配对客户端与 `ello-node` 凭据哈希及角色、短期 Ed25519 配对会话、Global Delta SSE 单调递增变更事件流、HTTP 写接口幂等响应缓存（以复合作用域派生的 `idem_key` 为主键）、跨端同步全局设置与 DND 偏好 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md)<br>[13 全局设置与用量](../product/13-settings-and-usage.md) |
-
-### 3.1 迁移 `00005_connector_audit_logs.sql` 明细（`connector_audit_logs` 与 `soul_edit`）
-
-`00005_connector_audit_logs.sql` 以 `NO TRANSACTION` 配合 `PRAGMA foreign_keys = OFF` + `BEGIN IMMEDIATE` 原子完成两项 Schema 演进：
-
-1. **新增 `connector_audit_logs` 表（第 44 张表）**：
-   - 核心字段：`id`（`TEXT PRIMARY KEY NOT NULL`，前缀 `caud_`）、`connector_id`（外键关联 `connectors(id) ON DELETE SET NULL`）、`connector_kind`（如 `github`）、`bot_id`、`bot_name`、`session_id`、`run_id`、`operation`（如 `github.status`、`github.pr_view`、`github.watch_pr`、`github.unwatch_pr`）、`target_ref`（如 `LunaY77/ello#363`）、`outcome`（`CHECK (outcome IN ('allowed', 'denied', 'error'))`）、`detail` 与 `created_at`。
-   - 四条倒序分页索引：
-     - `idx_connector_audit_logs_created (created_at DESC, id DESC)`：全局时间倒序翻页；
-     - `idx_connector_audit_logs_bot_created (bot_id, created_at DESC, id DESC)`：按 Bot 筛选与 Agent 自身审计自查；
-     - `idx_connector_audit_logs_kind_outcome (connector_kind, outcome, created_at DESC, id DESC)`：按连接器类型与放行/拦截状态筛选；
-     - `idx_connector_audit_logs_connector (connector_id, created_at DESC, id DESC) WHERE connector_id IS NOT NULL`：按连接器实例定向检索。
-2. **重建 `inbox_items` 约束以支持 `soul_edit`**：
-   - 将 `ck_inbox_items_kind` 扩展为 `('cmd', 'choice', 'fail', 'memory_candidate', 'browser_handoff', 'browser_write', 'computer_foreground', 'soul_edit')`，保留 `idx_inbox_state_created` 与 `idx_inbox_session_call` 索引。
-
-### 3.2 迁移 `00006`、`00007`、`00008` 与 `00009` 明细
-
-- **`00006`**：通过 `ALTER TABLE bots DROP COLUMN` 清理 `bots` 表冗余工具配置 JSON 列（全库表数量保持 **44 张**），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
-- **`00007_bot_message_queued_at.sql`**：通过 `ALTER TABLE bot_messages ADD COLUMN queued_at TEXT` 新增可空列记录邮箱唤醒消息进入 `run_queue_items` 排队的时间戳（全库表数量保持 **44 张**），支撑 `pending -> queued -> consumed` 三阶段投递可见性与 `ello swarm status` 的 `coordinator_wake` 视图；回滚块通过 `ALTER TABLE bot_messages DROP COLUMN queued_at` 可逆撤销。
-- **自动化可观测列与会话来源索引**：
-  - `automations` 携带 `last_run_at TEXT`、`automation_runs` 携带 `delivery_reason TEXT` 与 `output_summary TEXT`，支撑自动化最近完赛时间、确定性外发原因与脱敏摘要；
-  - `work_items` 携带可空列 `source_session_id TEXT`、`source_node_id TEXT`，`work_item_comments` 携带可空列 `source_session_id TEXT`、`source_node_id TEXT`、`source_run_id TEXT`；
-  - `sessions` 携带 `last_message_preview TEXT NOT NULL DEFAULT ''`、`origin_bot_id TEXT`、`origin_automation_id TEXT`，并建立组合索引 `idx_sessions_bot_origin (bot_id, origin_bot_id)` 与 `idx_automation_runs_session_id (automation_runs.session_id)`。
+**四条事务纪律**：
+1. **严格非重入**：`WriterDB` 只有 1 条物理连接且外层持有不可重入的 `writePublishMu`，`WriteTx` 回调内部必须**仅通过入参 `tx *query.Query`** 操作数据库；回调内再次调用 `db.WriteTx` 会立即自锁直至 `ctx` 超时。
+2. **提交后钩子禁反向写库**：`onCommittedChange` 在 `writePublishMu` 锁内同步执行以锁死 `seq` 广播顺序，只允许向内存环形缓冲投递事件，严禁反向开启写事务。
+3. **`100ms` 纯内存 + SQL 边界**：严禁在 `WriteTx` 内发起网络请求、调用大模型、等待子进程退出或拷贝大文件；所有慢速 IO 必须在事务外完成。
+4. **UTC 时间比较统一走 `dal.ParseISO`**：库内时间统一存毫秒级 UTC ISO-8601（`2006-01-02T15:04:05.000Z`），与不带毫秒的外部 RFC3339 字符串比大小时必须经 `dal.ParseISO` 转为 `time.Time`（ASCII 字典序中 `'Z' > '.'`，裸字符串比较会判反）。
 
 ---
 
-## 4. 数据库层核心防错约束与级联设计
+## 3. 宏观核心 ER 图与全部 41 张表 × 11 个业务域真值清单
 
-Ello 将高危并发不变量直接下沉为 SQLite 内核级部分唯一索引（Partial Unique Index）、`CHECK` 约束与显式外键策略，不依赖应用层“先查后插”的脆弱判断：
+控制库由唯一规范迁移文件 **`server/biz/dal/migrations/00001_init.sql`** 定义（`CREATE TABLE` **41 张**，`DROP TABLE` **41 张**，完全对称）。全部业务实体主键采用 `server/pkg/constants/` 定义的 **32 种带前缀时间排序 Crockford Base32 大写 ULID**（如 `bot_`、`sess_`、`witem_`、`sdsp_`、`ewait_`）。各领域完整状态机请单向查阅对应的 `docs/features/01..13-*.md`。
 
-1. **单会话单活跃 Run 部分唯一索引（`uq_runs_one_active_per_session`）**：
-   - `runs` 表在 `session_id` 上建立部分唯一索引 `WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')`（不含排队态 `queued`，允许后续消息进入 `queued` 排队），从存储引擎层根除同一会话并发双跑竞态。
-2. **单 Bot 唯一未归档 `Home` 会话部分唯一索引（`uq_sessions_bot_home`）**：
-   - `sessions` 表通过 `ON sessions (bot_id) WHERE session_kind = 'home' AND archived_at IS NULL` 保证每个 `bot_id` 在同一时刻至多存在一条活跃 `session_kind = 'home'` 主会话；重置主会话在同一 `WriteTx` 内归档旧主会话并创建新主会话。
-3. **Swarm 过期回写围栏（Fencing）**：
-   - `swarm_tasks.active_dispatch_id` 指向当前唯一合法的 `swarm_dispatches.id`；超时改派新 Worker 后，旧 Worker 迟到的 `submit/complete` 在写事务内核对失败立即拒为 `409 STALE_DISPATCH`。
-4. **规范变更动作枚举**：
-   - `change_events` 强制 `ck_change_events_action CHECK (action IN ('created', 'updated', 'deleted', 'state_changed'))`。
-5. **精确外键级联与安全删除**：
-   - `bots.folder_id`、`work_item_shares.granted_by_bot_id`、`work_item_links.inbox_item_id` 使用 `ON DELETE SET NULL`（解散文件夹或撤销授权人绝不误删主体数据）；
-   - `work_item_shares.item_id` / `bot_id`、`session_nodes.session_id` 使用 `ON DELETE CASCADE` 自动清理从属索引；
-   - 删除参与过 Swarm 或邮箱通信的 Bot 时，服务层在单次 `WriteTx` 内统一完成 `work_items / worktrees / swarm_dispatches / bot_messages` 的资产转交或孤儿清理后再删除 `bots` 行，杜绝 `ON DELETE RESTRICT` 外键 `500` 报错。
+### 3.1 控制库宏观核心实体关系图
 
----
+```mermaid
+erDiagram
+    bot_folders ||--o{ bots : "folder_id (SET NULL)"
+    bots ||--o{ bot_projects : "bot_id (CASCADE)"
+    projects ||--o{ bot_projects : "project_id (CASCADE)"
+    projects ||--o{ worktrees : "project_id (CASCADE)"
+    worktrees ||--o{ worktree_leases : "worktree_id (CASCADE)"
+    worktrees ||--o{ code_comments : "worktree_id (CASCADE)"
 
-## 5. `goose` 嵌入式迁移与 `gorm/gen` 演进规程
+    bots ||--o{ sessions : "bot_id (RESTRICT · 单活 home)"
+    sessions ||--o{ session_nodes : "session_id (CASCADE · JSONL 偏移)"
+    sessions ||--o{ session_rewinds : "session_id (CASCADE)"
+    sessions ||--o{ session_harness_threads : "session_id (CASCADE)"
+    sessions ||--o{ runs : "session_id (CASCADE · 单活局部唯一)"
+    sessions ||--o{ run_queue_items : "session_id (CASCADE)"
+    sessions ||--o{ inbox_items : "session_id (CASCADE)"
 
-所有 SQL 迁移脚本位于 `server/biz/dal/migrations/`，通过 `embed.go`（`//go:embed *.sql`）直接编译进 `ello-server` 二进制，运行时无需挂载外部 SQL 目录。
+    bots ||--o{ work_items : "owner_bot_id (RESTRICT · 严格扁平)"
+    work_items ||--o{ work_item_comments : "item_id (CASCADE)"
+    work_items ||--o{ work_item_links : "item_id (CASCADE)"
+    work_items ||--o{ work_item_shares : "item_id (CASCADE)"
 
-### 5.1 新增或演进表结构的标准 4 步
+    sessions ||--o{ delegation_tasks : "coordinator_session_id (CASCADE)"
+    delegation_tasks ||--o{ delegation_dispatches : "task_id (CASCADE · active_dispatch_id 围栏)"
+    bots ||--o{ bot_messages : "from_bot_id / to_bot_id (RESTRICT)"
+    bot_messages ||--o{ mailbox_deliveries : "message_id (CASCADE)"
+    bots ||--o{ event_waits : "target_bot_id (CASCADE)"
 
-1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00010_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
-2. **同步手工模型并重新生成强类型查询器**：先在手工维护的 `server/biz/dal/model/*.go` 中新增或更新对应结构体并注册至 `model.AllModels()`，再运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 读取 `model.AllModels()`，仅自动生成 `server/biz/dal/query/` 下的 `*.gen.go` 与 `gen.go`，不会自动生成 `biz/dal/model/*.go`），**严禁手改 `server/biz/dal/query/*.gen.go` 生成物**；
-3. **验证迁移往返与外键完整性**：运行 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...`，自动覆盖 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 全周期测试；
-4. **所有查询强制透传 `ctx`**：业务层调用生成查询器时一律书写 `tx.WorkItem.WithContext(ctx)...` 或 `db.ReaderQuery.Session.WithContext(ctx)...`，确保请求取消与超时能立即中断底层 SQLite 操作。
+    bots ||--o{ automations : "bot_id (CASCADE)"
+    automations ||--o{ automation_runs : "automation_id (CASCADE)"
+    connectors ||--o{ connector_whitelist : "connector_id (CASCADE)"
+    connectors ||--o{ connector_bot_acl : "connector_id (CASCADE)"
+    connectors ||--o{ connector_routes : "connector_id (CASCADE)"
+    connectors ||--o{ connector_audit_logs : "connector_id (SET NULL)"
+    connectors ||--o{ outbox_items : "connector_id (CASCADE)"
 
-### 5.2 运行期 WAL 在线备份铁律
-
-SQLite WAL 模式下，最新已提交事务的数据页可能仍驻留在伴生文件 `ello.db-wal` 与共享内存索引 `ello.db-shm` 中。**严禁在 `ello-server` 运行期间用 `cp` 直接拷贝单个 `ello.db` 文件**（会导致备份库损坏或丢失最近提交）；在线热备必须执行原子备份命令：
-
-```bash
-sqlite3 ~/.ello/ello.db ".backup '/path/to/ello-backup.db'"
+    browser_profiles ||--o{ browser_tabs : "profile_id (CASCADE)"
+    paired_devices ||--o{ pairing_sessions : "consumed_by_device_id (SET NULL)"
 ```
+
+### 3.2 全部 41 张表分域完整清单（精确对齐 `00001_init.sql`）
+
+#### 域 1：Bot 与文件夹域（2 张表 · 详见 [04 Bot 生命周期与概览](../features/04-bots-lifecycle-offer-and-overview.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 1 | `bot_folders` | `id` (`bfld_`) | `name` (1..64), `position`, `revision` | 无 | `idx_bot_folders_position`；`length(trim(name)) BETWEEN 1 AND 64` |
+| 2 | `bots` | `id` (`bot_`) | `name`, `name_key`, `role`, `avatar_ref`, `enabled`, `paused`, `muted`, `archived_at`, `default_harness_id`, `default_model`, `fallback_model`, `default_effort`, `default_fast`, `default_permission_mode`, `computer_target`, `who_can_ask`, `allowed_skills_json`, `mem_tidy_config_json`, `notify_prefs_json`, `soul_revision`, `folder_id`, `revision` | `folder_id -> bot_folders(id) SET NULL` | **局部唯一** `uq_bots_active_name_key (name_key) WHERE archived_at IS NULL`；`default_permission_mode`: `inherit\|ask\|accept_edits\|smart_auto\|full_access`；`who_can_ask`: `owner_only\|whitelist\|any_connector_peer` |
+
+#### 域 2：工作区与 Git 工作树域（4 张表 · 详见 [08 分屏工作台、代码与终端](../features/08-workbench-code-and-terminal.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 3 | `projects` | `id` (`proj_`) | `name`, `root_path`, `host_id` (`local`), `is_git_repo`, `nested_repos_json`, `default_branch`, `repo_remote`, `default_bot_id`, `archived_at`, `gh_account_json`, `revision` | `default_bot_id -> bots(id) SET NULL` | **局部唯一** `uq_projects_active_root_path (root_path) WHERE archived_at IS NULL` |
+| 4 | `bot_projects` | `(bot_id, project_id)` | `bot_id`, `project_id`, `access_role`, `created_at` | `bot_id -> bots(id) CASCADE`；`project_id -> projects(id) CASCADE` | `idx_bot_projects_project`；`access_role`: `member\|readonly` |
+| 5 | `worktrees` | `id` (`wt_`) | `project_id`, `repo_rel_path`, `path`, `branch`, `base_branch`, `is_primary`, `owner_bot_id`, `parent_worktree_id`, `display_name`, `kanban_status`, `sleep_state`, `notes_md`, `linked_refs_json`, `revision` | `project_id -> projects(id) CASCADE`；`owner_bot_id -> bots(id) SET NULL`；`parent_worktree_id -> worktrees(id) SET NULL` | `UNIQUE (project_id, path)`；**局部唯一** `uq_worktrees_primary_per_repo (project_id, repo_rel_path) WHERE is_primary = 1`；`kanban_status`: `todo\|in_progress\|in_review\|done`；`sleep_state`: `active\|sleeping` |
+| 6 | `retired_worktree_names` | `(project_id, dir_basename)` | `project_id`, `dir_basename`, `retired_at` | `project_id -> projects(id) CASCADE` | 防止新建子工作树重用已回收的目录名引起路径残留混淆 |
+
+#### 域 3：会话、DAG 节点与执行调度域（8 张表 · 详见 [05 会话、输入器与上下文](../features/05-sessions-composer-and-context.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 7 | `sessions` | `id` (`sess_`) | `session_kind`, `bot_id`, `project_id`, `worktree_id`, `harness_id`, `harness_ref`, `harness_ref_stale`, `parent_session_id`, `forked_from_session_id`, `forked_at_node_id`, `active_head_node_id`, `latest_seq`, `last_read_seq`, `title`, `pinned`, `muted`, `archived_at`, `model_override`, `effort_override`, `fast_override`, `permission_mode_override`, `context_tokens`, `context_window`, `context_breakdown_json`, `last_message_preview`, `origin_bot_id`, `origin_automation_id`, `revision` | `bot_id -> bots(id) RESTRICT`；`project_id`/`worktree_id`/`parent_session_id`/`forked_from_session_id`/`origin_bot_id`/`origin_automation_id` 均为 `SET NULL` | **局部唯一** `uq_sessions_bot_home (bot_id) WHERE session_kind = 'home' AND archived_at IS NULL`；`session_kind`: `home\|project\|btw\|delegation\|automation` |
+| 8 | `session_nodes` | `node_id` (`nd_`) | `session_id`, `parent_node_id`, `seq`, `kind`, `role`, `reply_to_node_id`, `run_id`, `input_id`, `git_checkpoint_ref`, `has_file_changes`, `byte_offset`, `byte_length`, `token_estimate`, `is_on_active_branch` | `session_id -> sessions(id) CASCADE`；`parent_node_id`/`reply_to_node_id`/`run_id` `SET NULL` | `UNIQUE (session_id, seq)`；`idx_nodes_session_active_seq`；支撑 `.v4.jsonl` `ReadAt` O(k) 随机读取 |
+| 9 | `session_rewinds` | `rewind_id` (`rw_`) | `session_id`, `prev_head_node_id`, `new_head_node_id`, `prev_harness_ref`, `discarded_count`, `prefill_text`, `git_checkpoint_ref`, `restored_at` | `session_id -> sessions(id) CASCADE` | `idx_rewinds_session (session_id, created_at DESC)` |
+| 10 | `session_harness_threads` | `(session_id, harness_id)` | `session_id`, `harness_id`, `native_ref`, `synced_up_to_node_id`, `updated_at` | `session_id -> sessions(id) CASCADE` | 记录各外部引擎原生线程 ID 与已同步节点锚点 |
+| 11 | `runs` | `id` (`run_`) | `session_id`, `bot_id`, `harness_id`, `status`, `trigger_kind`, `priority`, `harness_pid`, `trace_id`, `parent_span_id`, `usage_json`, `cost_usd_est`, `cache_savings_usd_est`, `error_code`, `error_message`, `dispatch_id` | `session_id -> sessions(id) CASCADE`；`bot_id -> bots(id) RESTRICT`；`dispatch_id -> delegation_dispatches(id) SET NULL` | **局部唯一** `uq_runs_one_active_per_session (session_id) WHERE status IN ('running','waiting_for_user','waiting_for_peer')`；`status` 8 态；`trigger_kind` 8 态 |
+| 12 | `run_queue_items` | `id` (`rq_`) | `session_id`, `delivery_mode`, `status`, `input_id`, `payload_json`, `position`, `trigger_kind`, `priority`, `dispatch_id`, `traceparent`, `tracestate` | `session_id -> sessions(id) CASCADE`；`dispatch_id -> delegation_dispatches(id) SET NULL` | `UNIQUE (input_id)`；`delivery_mode`: `auto\|steer\|queue`；`status`: `queued\|steering\|injected\|consumed\|cancelled` |
+| 13 | `memory_tidy_runs` | `id` (`mtr_`) | `bot_id`, `session_id`, `status`, `snapshot_dir`, `sessions_scanned`, `changes_count`, `diff_summary_json`, `duration_ms`, `undone_at` | `bot_id -> bots(id) CASCADE`；`session_id -> sessions(id) SET NULL` | `idx_memory_tidy_bot`；`status`: `running\|completed\|failed\|undone`（详见 [11 两层记忆与整理](../features/11-layered-memory-soul-and-tidying.md)） |
+| 14 | `code_comments` | `id` (`cmt_`) | `session_id`, `project_id`, `worktree_id`, `file_path`, `commit_sha`, `start_line`, `end_line`, `side`, `body`, `status`, `revision` | `session_id` / `project_id` / `worktree_id` 均为 `CASCADE` | `side`: `file\|new\|old`；`status`: `open\|sent\|resolved` |
+
+#### 域 4：统一审批收件箱域（1 张表 · 详见 [07 权限与统一审批](../features/07-permissions-and-unified-approvals.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 15 | `inbox_items` | `id` (`inb_`) | `kind`, `state`, `bot_id`, `session_id`, `run_id`, `call_id`, `title`, `summary`, `payload_json`, `args_hash`, `resolution_json`, `decided_via`, `expires_at`, `revision` | `bot_id -> bots(id) CASCADE`；`session_id -> sessions(id) CASCADE`；`run_id -> runs(id) SET NULL` | **9 种 `kind`**：`cmd\|choice\|fail\|memory_candidate\|browser_handoff\|browser_write\|computer_foreground\|soul_edit\|bot_offer`；**8 种 `state`**：`pending` + 7 终态 |
+
+#### 域 5：委派、扁平工作项、邮箱与事件等待域（10 张表 · 详见 [06 工作项](../features/06-work-items-decisions-and-deck.md) · [10 邮箱、委派与等待](../features/10-mailbox-delegation-and-waits.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 16 | `delegation_tasks` | `id` (`stask_`) | `swarm_id`, `coordinator_session_id`, `title`, `spec_json`, `status`, `active_dispatch_id`, `assigned_bot_id`, `assigned_session_id`, `worktree_id`, `result_json`, `origin_bot_id`, `work_item_id`, `max_attempts` (`3`), `depth` (`1`), `revision` | `coordinator_session_id` `CASCADE`；`active_dispatch_id -> delegation_dispatches(id) SET NULL DEFERRABLE INITIALLY DEFERRED`；其余 `SET NULL` | `status` 6 态：`pending\|running\|blocked\|completed\|failed\|cancelled`；通过 `active_dispatch_id` 实施单写围栏（无跨任务阻塞依赖列） |
+| 17 | `delegation_dispatches` | `id` (`sdsp_`) | `task_id`, `run_id`, `session_id`, `bot_id`, `attempt`, `status`, `traceparent`, `tracestate`, `progress_note` | `task_id -> delegation_tasks(id) CASCADE`；`session_id -> sessions(id) CASCADE`；`bot_id -> bots(id) RESTRICT`；`run_id` `SET NULL` | `UNIQUE (task_id, attempt)`；`status` 5 态：`running\|completed\|failed\|stale\|cancelled` |
+| 18 | `work_items` | `id` (`witem_`) | `owner_bot_id`, `origin_bot_id`, `project_id`, `worktree_id`, `session_id`, `swarm_task_id`, `title`, `description`, `done_means`, `status`, `waiting_note`, `priority`, `source_session_id`, `source_node_id`, `revision` | `owner_bot_id -> bots(id) RESTRICT`；其余全部关联键 `SET NULL` | **严格扁平结构**（无父子层级列）；**6 态 `status`**：`planned\|in_progress\|needs_you\|waiting\|done\|cancelled`；`priority`: `p0..p3` |
+| 19 | `work_item_comments` | `id` (`wicmt_`) | `item_id`, `author_kind`, `author_bot_id`, `body`, `attachments_json`, `kind`, `ask_json`, `progress_json`, `reply_to_comment_id`, `reply_to_question`, `source_session_id`, `source_node_id`, `source_run_id` | `item_id -> work_items(id) CASCADE`；其余 `SET NULL` | `author_kind`: `user\|bot\|system`；**5 种 `kind`**：`comment\|ask\|answer\|status_change\|progress` |
+| 20 | `work_item_links` | `id` (`wilnk_`) | `item_id`, `link_kind`, `target_ref`, `inbox_item_id`, `label` | `item_id -> work_items(id) CASCADE`；`inbox_item_id -> inbox_items(id) SET NULL` | `uq_work_item_links_item_kind_target (item_id, link_kind, target_ref)`；**8 种 `link_kind`**：`session\|inbox_item\|swarm_task\|swarm_dispatch\|github_pr\|github_issue\|browser_tab\|url` |
+| 21 | `work_item_shares` | `(item_id, bot_id)` | `item_id`, `bot_id`, `access_level`, `granted_by_bot_id` | `item_id` & `bot_id` `CASCADE`；`granted_by_bot_id` `SET NULL` | `access_level`: `read\|write` |
+| 22 | `worktree_leases` | `(worktree_id, holder_key)` | `worktree_id`, `holder_key`, `holder_dispatch_id`, `holder_session_id`, `mode`, `acquired_at`, `expires_at` | `worktree_id -> worktrees(id) CASCADE`；其余 `SET NULL` | **局部唯一** `idx_worktree_leases_exclusive (worktree_id) WHERE mode = 'exclusive'`；`mode`: `exclusive\|shared_readonly` |
+| 23 | `bot_messages` | `id` (`bmsg_`) | `from_session_id`, `from_bot_id`, `to_session_id`, `to_bot_id`, `thread_id`, `reply_to_msg_id`, `kind`, `payload_json`, `status`, `dispatch_id`, `traceparent`, `tracestate`, `queued_at`, `delivered_at`, `consumed_at`, `hop_count`, `awaits_answer` | `from_bot_id` / `to_bot_id` `RESTRICT`；其余 `SET NULL` | **6 种 `kind`**：`task\|question\|reply\|broadcast\|handoff\|status`；**4 态 `status`**：`pending\|delivered\|consumed\|expired` |
+| 24 | `mailbox_deliveries` | `(session_id, message_id)` | `session_id`, `message_id`, `operation_id`, `delivered_at` | `session_id` & `message_id` `CASCADE` | 按目标会话投递幂等去重表 |
+| 25 | `event_waits` | `id` (`ewait_`) | `target_bot_id`, `target_session_id`, `work_item_id`, `wait_kind`, `match_ref_id`, `event_filter_json`, `deadline_at`, `prompt_note`, `state`, `outcome_json`, `traceparent`, `tracestate` | `target_bot_id -> bots(id) CASCADE`；其余 `SET NULL` | **局部索引** `idx_event_waits_active_match (state, wait_kind, match_ref_id) WHERE state = 'active'`（无 `cancel_on` 列，由 `ResolveMatchingInTx` 同事务提前结算）；**4 种 `wait_kind`**：`delegate_settled\|mail_reply\|timer\|external_event`；**4 态 `state`**：`active\|resolved_by_event\|timed_out\|cancelled` |
+
+#### 域 6：外部连接器与可靠出站投递域（6 张表 · 详见 [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 26 | `connectors` | `id` (`conn_`) | `kind`, `name`, `mark`, `enabled`, `transport_mode`, `endpoint`, `app_id`, `secret_ref`, `config_json`, `default_bot_id`, `connection_state`, `last_error`, `revision` | `default_bot_id -> bots(id) SET NULL` | **局部唯一** `uq_connectors_singleton_github (kind) WHERE kind = 'github'`；`connection_state`: `connected\|connecting\|disconnected\|error` |
+| 27 | `connector_whitelist` | `(connector_id, peer_id)` | `connector_id`, `peer_id`, `peer_kind` (`dm`), `display_name`, `note` | `connector_id -> connectors(id) CASCADE` | 入站对端白名单 |
+| 28 | `connector_bot_acl` | `(connector_id, bot_id)` | `connector_id`, `bot_id` | `connector_id` & `bot_id` `CASCADE` | 控制哪些 Bot 可通过该连接器收发消息 |
+| 29 | `connector_routes` | `(connector_id, peer_id, bot_id)` | `connector_id`, `peer_id`, `bot_id`, `active_session_id`, `updated_at` | `connector_id` / `bot_id` / `active_session_id` 均为 `CASCADE` | 外部会话到内部 `sessions` 的粘性路由表 |
+| 30 | `connector_audit_logs` | `id` (`caud_`) | `connector_id`, `connector_kind`, `bot_id`, `bot_name`, `session_id`, `run_id`, `operation`, `target_ref`, `outcome`, `detail`, `created_at` | `connector_id -> connectors(id) SET NULL` | 4 条时间/Bot/类型结果复合索引；`outcome`: `allowed\|denied\|error` |
+| 31 | `outbox_items` | `id` (`obx_`) | `connector_id`, `peer_id`, `session_id`, `run_id`, `kind`, `idem_key`, `payload_json`, `status`, `attempts`, `last_error`, `next_retry_at` | `connector_id -> connectors(id) CASCADE`；`session_id`/`run_id` `SET NULL` | `UNIQUE (idem_key)`；`kind`: `reply\|proactive\|inbox_prompt\|automation`；**6 态 `status`**：`pending\|sending\|sent\|uncertain\|dead\|cancelled` |
+
+#### 域 7：自动化规则与运行记录域（2 张表 · 详见 [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 32 | `automations` | `id` (`auto_`) | `name`, `bot_id`, `project_id`, `worktree_id`, `trigger_kind`, `schedule_expr`, `timezone`, `overlap_policy`, `precheck_cmd`, `precheck_timeout_s`, `prompt`, `delivery_policy`, `target_connector_id`, `target_peer_id`, `enabled`, `next_fire_at`, `last_run_id`, `last_run_at`, `last_status`, `once`, `deadline_at`, `work_item_id`, `revision` | `bot_id -> bots(id) CASCADE`；其余外键 `SET NULL` | 局部索引 `idx_automations_next_fire (enabled, next_fire_at) WHERE enabled = 1`；`trigger_kind`: `cron\|interval\|event\|manual`；`overlap_policy`: `skip\|queue\|parallel`；`delivery_policy`: `always\|on_non_empty\|on_alert\|never` |
+| 33 | `automation_runs` | `id` (`arun_`) | `automation_id`, `session_id`, `run_id`, `trigger_source`, `status`, `precheck_exit`, `precheck_output`, `delivery_status`, `delivery_reason`, `output_summary`, `duration_ms`, `error_code` | `automation_id -> automations(id) CASCADE`；`session_id`/`run_id` `SET NULL` | `trigger_source`: `schedule\|manual\|event`；`status`: `queued\|prechecking\|skipped_precheck\|running\|completed\|failed` |
+
+#### 域 8：网页预览板域（2 张表 · 详见 [09 网页预览板与外部自动化技能](../features/09-web-preview-and-external-automation-skills.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 34 | `browser_profiles` | `id` (`bprof_`) | `name`, `scope_kind`, `owner_id`, `partition_key`, `created_at` | 无 | `UNIQUE (partition_key)`；`scope_kind`: `global\|project\|bot` |
+| 35 | `browser_tabs` | `id` (`btab_`) | `session_id`, `project_id`, `profile_id`, `url`, `title`, `host_kind`, `is_pinned`, `last_active_at` | `session_id -> sessions(id) CASCADE`；`profile_id -> browser_profiles(id) CASCADE`；`project_id` `SET NULL` | `idx_browser_tabs_session`；`host_kind`: `desktop\|headless` |
+
+#### 域 9：GitHub 对象快照域（1 张表 · 详见 [12 自动化、watch-pr 与连接器](../features/12-automations-watch-pr-and-connectors.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 36 | `github_object_snapshots` | `id` (`ghs_`) | `host`, `owner`, `repo`, `kind`, `number`, `title`, `url`, `state`, `mergeable`, `ci_status`, `ci_summary`, `unresolved_threads`, `head_sha`, `base_branch`, `etag`, `synced_at` | 无 | `UNIQUE (host, owner, repo, kind, number)`；`kind`: `pr\|issue`；`state`: `draft\|open\|merged\|closed`；`ci_status`: `passed\|failed\|pending\|neutral` |
+
+#### 域 10：设备配对与鉴权域（2 张表 · 详见 [01 启动配对与多机](../features/01-startup-pairing-and-multihost.md)）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 37 | `paired_devices` | `id` (`dev_`) | `name`, `role`, `scopes_json`, `token_hash`, `token_prefix`, `platform`, `public_key`, `host_id`, `last_seen_at`, `revoked_at`, `last_ip` | 无 | `role`: `ui_client\|execution_node`；`platform`: `macos\|windows\|linux\|android\|web` |
+| 38 | `pairing_sessions` | `id` (`pair_`) | `code_hash`, `role`, `label`, `scopes_json`, `transport_hint`, `expires_at`, `consumed_at`, `consumed_by_device_id` | `consumed_by_device_id -> paired_devices(id) SET NULL` | `UNIQUE (code_hash)`；`role`: `ui_client\|execution_node`；`transport_hint`: `direct\|relay` |
+
+#### 域 11：系统基础设施域（3 张表）
+| # | 表名 | 主键 / 前缀 | 核心字段 | 外键策略（`ON DELETE`） | 局部唯一 / 关键索引与 `CHECK` 枚举 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 39 | `change_events` | `seq` (`INTEGER AUTOINCREMENT`) | `entity`, `action`, `entity_id`, `scope_json`, `revision`, `patch_json`, `created_at` | 无 | `idx_change_events_created_at`；`action`: `created\|updated\|deleted\|state_changed` |
+| 40 | `idempotency_keys` | `idem_key` | `method`, `route`, `request_hash`, `status_code`, `response_json`, `created_at`, `expires_at` | 无 | `idx_idempotency_keys_expires (expires_at)` |
+| 41 | `app_settings` | `key` | `value_json`, `revision`, `updated_at` | 无 | 跨端同步全局偏好（免打扰、默认引擎、默认权限模式等） |
+
+---
+
+## 4. 内核级局部唯一约束、外键级联策略与迁移规范
+
+### 4.1 下沉至 SQLite 内核的五道防并发竞态防线
+
+1. **单会话单活跃 Run 保证（`uq_runs_one_active_per_session`）**：仅对 `status IN ('running','waiting_for_user','waiting_for_peer')` 建立局部唯一索引，既允许后续新消息以 `queued` 状态入库排队，又在存储引擎层彻底杜绝同一会话并发跑起两个 Run。
+2. **单 Bot 唯一未归档主会话（`uq_sessions_bot_home`）**：`WHERE session_kind = 'home' AND archived_at IS NULL` 保证每个 Bot 同时最多只有一条活跃主对话，归档旧主会话与建新主会话在同一个 `WriteTx` 内原子完成。
+3. **软删实体名称与路径可复用（`uq_bots_active_name_key` / `uq_projects_active_root_path`）**：局部唯一索引限定 `WHERE archived_at IS NULL`，归档旧 Bot 或旧项目后无需物理抹除历史审计关联即可重新注册同名实体。
+4. **独占工作树租约与委派单写围栏（`idx_worktree_leases_exclusive` & `active_dispatch_id`）**：`worktree_leases` 对 `WHERE mode = 'exclusive'` 建局部唯一索引阻断双写工作树；`delegation_tasks.active_dispatch_id` 采用 `DEFERRABLE INITIALLY DEFERRED` 外键指向当前唯一有效派发，被超时取代的旧会话回写时核对失败立即返回 `409`。
+5. **事件等待同事务提前结算（`idx_event_waits_active_match`）**：当委派完结或邮件收到回复时，`ResolveMatchingInTx` 在业务提交的同一个 `WriteTx` 内按 `(state='active', wait_kind, match_ref_id)` 将等待单原子流转为 `resolved_by_event`，使 `deadline_at` 定时器到期扫描自然跳过，从根源消除“事件唤醒 + 超时唤醒”双触发。
+
+### 4.2 `goose/v3` 迁移、`gorm/gen` 生成规程与在线备份
+
+- **嵌入式迁移与 `gorm/gen` 同步**：`server/biz/dal/migrations/00001_init.sql` 通过 `//go:embed *.sql` 编入二进制。演进表结构时，同步更新 `00001_init.sql`（或递增双向迁移脚本）与手工维护的 `server/biz/dal/model/*.go`（注册进 `model.AllModels()`），随后运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 生成 `server/biz/dal/query/` 下 42 个 `*.gen.go` 文件，严禁手改生成物），并用 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...` 验证 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 对称无损。
+- **运行期 WAL 热备份铁律**：运行期间最新提交页可能尚未 Checkpoint 回主库文件，**严禁直接 `cp ello.db`**；在线备份必须执行 `sqlite3 ~/.ello/ello.db ".backup '/path/to/ello-backup.db'"`。
+
+---
+
+## 5. 关键工程取舍
+
+1. **物理分离 `WriterDB(1)` + `ReaderDB(4)` 显式双池，对比单连接池或 `gorm/plugin/dbresolver`**：
+   - **备选路线**：使用单一 `MaxOpenConns=8` 连接池，或借助 ORM 插件按 SQL 动词自动路由读写。
+   - **当前取舍**：单连接池在 SQLite WAL 下必现读升级写 `SQLITE_BUSY` 死锁；而隐式读写路由插件在事务边界或 `RETURNING` 语句上常出现路由歧义。直接把 `db.ReaderQuery` 与 `db.WriteTx` 分成两个显式 Go API 入口，配合 `query_only=1` 与 `_txlock=immediate`，在编译期与内核期同时锁死读写边界。
+2. **同事务写入 `change_events` 表 + `writePublishMu` 锁内广播，对比内存异步发布或轮询查表**：
+   - **备选路线**：业务提交事务后直接往 Go Channel 异步扔一条事件，或起后台协程每 100ms 轮询数据库最新变更。
+   - **当前取舍**：纯内存异步发送在进程崩溃或断线重连时无法通过 `GET /v1/events/changes?after=<seq>` 做游标追平，且高并发下提交顺序与入队顺序可能倒挂；定时轮询则会平白增加 `100ms` 界面延迟与空闲磁盘唤醒。在单写连接锁内一步完成落盘与内存环投递，兼顾了 0ms 实时推送与断线精确回放。
