@@ -21,9 +21,13 @@ export const IME_POST_COMPOSITION_GUARD_MS = 50;
 interface DocumentCompositionState {
   refCount: number;
   composing: boolean;
+  composingTarget: Node | null;
   lastCompositionEndAt: number;
-  onCompositionStart: () => void;
+  onCompositionStart: (event: Event) => void;
   onCompositionEnd: () => void;
+  onCompositionCancel: () => void;
+  onFocusOut: (event: FocusEvent) => void;
+  onWindowBlur: () => void;
 }
 
 const documentCompositionTrackers = new WeakMap<
@@ -31,27 +35,87 @@ const documentCompositionTrackers = new WeakMap<
   DocumentCompositionState
 >();
 
+function resolveEventPathTarget(event: Event): EventTarget | null {
+  if (typeof event.composedPath === 'function') {
+    const path = event.composedPath();
+    if (path.length > 0 && path[0]) {
+      return path[0];
+    }
+  }
+  return event.target;
+}
+
+function resolveEventNode(target: EventTarget | null): Node | null {
+  return target instanceof Node ? target : null;
+}
+
 /**
- * 在文档级维护引用计数的 `compositionstart` / `compositionend` 监听，
- * 首个 `useGlobalKeydown` 挂载时注册，最后一个卸载时完整移除并复位状态（零泄漏）。
+ * 在文档级维护引用计数的 `compositionstart` / `compositionend` / `compositioncancel` / `focusout`
+ * 与 `window` `blur` 监听：首个 `useGlobalKeydown` 挂载时注册，最后一个卸载时完整移除并复位状态（零泄漏），
+ * 同时避免组字中途元素卸载或窗口失焦导致 `composing` 永久锁死。
  */
 function acquireDocumentCompositionTracker(doc: Document): () => void {
   let state = documentCompositionTrackers.get(doc);
   if (!state) {
+    const resetComposing = (tracker: DocumentCompositionState) => {
+      tracker.composing = false;
+      tracker.composingTarget = null;
+    };
+
     const tracker: DocumentCompositionState = {
       refCount: 0,
       composing: false,
+      composingTarget: null,
       lastCompositionEndAt: -Infinity,
-      onCompositionStart: () => {
+      onCompositionStart: (event: Event) => {
         tracker.composing = true;
+        tracker.composingTarget = resolveEventNode(
+          resolveEventPathTarget(event),
+        );
       },
       onCompositionEnd: () => {
-        tracker.composing = false;
+        resetComposing(tracker);
         tracker.lastCompositionEndAt = Date.now();
+      },
+      onCompositionCancel: () => {
+        resetComposing(tracker);
+      },
+      onFocusOut: (event: FocusEvent) => {
+        if (!tracker.composing) return;
+        const target = tracker.composingTarget;
+        if (!target || target === doc) return;
+        if (!target.isConnected) {
+          resetComposing(tracker);
+          return;
+        }
+        const leaving = resolveEventNode(resolveEventPathTarget(event));
+        const nextFocus = resolveEventNode(event.relatedTarget);
+        const leftComposingTarget =
+          leaving === target ||
+          (target instanceof Element &&
+            leaving !== null &&
+            target.contains(leaving));
+        const stayedInsideTarget =
+          target instanceof Element &&
+          nextFocus !== null &&
+          target.contains(nextFocus);
+        if (leftComposingTarget && !stayedInsideTarget) {
+          resetComposing(tracker);
+        }
+      },
+      onWindowBlur: () => {
+        resetComposing(tracker);
       },
     };
     doc.addEventListener('compositionstart', tracker.onCompositionStart, true);
     doc.addEventListener('compositionend', tracker.onCompositionEnd, true);
+    doc.addEventListener(
+      'compositioncancel',
+      tracker.onCompositionCancel,
+      true,
+    );
+    doc.addEventListener('focusout', tracker.onFocusOut, true);
+    doc.defaultView?.addEventListener('blur', tracker.onWindowBlur);
     documentCompositionTrackers.set(doc, tracker);
     state = tracker;
   }
@@ -70,7 +134,15 @@ function acquireDocumentCompositionTracker(doc: Document): () => void {
         true,
       );
       doc.removeEventListener('compositionend', state.onCompositionEnd, true);
+      doc.removeEventListener(
+        'compositioncancel',
+        state.onCompositionCancel,
+        true,
+      );
+      doc.removeEventListener('focusout', state.onFocusOut, true);
+      doc.defaultView?.removeEventListener('blur', state.onWindowBlur);
       state.composing = false;
+      state.composingTarget = null;
       state.lastCompositionEndAt = -Infinity;
       documentCompositionTrackers.delete(doc);
     }
@@ -108,7 +180,22 @@ function isImeOrPostCompositionKeyEvent(event: KeyboardEvent): boolean {
     return false;
   }
   if (tracker.composing) {
-    return true;
+    if (tracker.composingTarget && !tracker.composingTarget.isConnected) {
+      tracker.composing = false;
+      tracker.composingTarget = null;
+    } else if (
+      tracker.composingTarget instanceof Element &&
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement &&
+      !tracker.composingTarget.contains(document.activeElement) &&
+      !tracker.composingTarget.shadowRoot?.contains(document.activeElement)
+    ) {
+      tracker.composing = false;
+      tracker.composingTarget = null;
+    } else {
+      return true;
+    }
   }
   if (
     isWebKitPostCompositionConfirmKey(event) &&
@@ -153,13 +240,7 @@ function resolveEventElement(node: EventTarget | null): Element | null {
 
 /** 优先从 `event.composedPath()[0]` 取真实事件源（穿透开放 Shadow DOM），回退 `event.target`。 */
 function resolveKeyboardEventTarget(event: KeyboardEvent): EventTarget | null {
-  if (typeof event.composedPath === 'function') {
-    const path = event.composedPath();
-    if (path.length > 0 && path[0]) {
-      return path[0];
-    }
-  }
-  return event.target;
+  return resolveEventPathTarget(event);
 }
 
 /** 逐层穿透 Shadow DOM 获取最深层焦点元素。 */
@@ -185,23 +266,16 @@ function hasInlineZeroSizeClip(el: HTMLElement): boolean {
   return false;
 }
 
-function hasZeroSizeClipClass(el: Element): boolean {
-  const cls = el.classList;
-  if (cls.contains('hidden') || cls.contains('invisible')) {
-    return true;
-  }
-  return (
-    (cls.contains('w-0') || cls.contains('h-0')) &&
-    (cls.contains('overflow-hidden') || cls.contains('overflow-clip'))
-  );
-}
-
 /**
  * 判断节点或其任一祖先是否处于未连接、`[inert]`、`[hidden]`、`aria-hidden="true"`、
  * 隐藏样式或零尺寸裁剪保活子树中（兼容真实浏览器与 jsdom）。
  *
- * 性能策略：先执行零成本 DOM 属性、内联样式与常见隐藏类短路；仅在未短路时于真实浏览器使用 O(1)
- * `element.checkVisibility({ checkVisibilityCSS: true })`，避免每次按键对整条祖先链触发昂贵的 `getComputedStyle`。
+ * 性能与正确性策略：
+ * - 先执行零成本 DOM 语义属性（`inert`/`hidden`/`aria-hidden`）与内联样式短路；
+ * - 绝不对 `hidden`/`invisible` 等 CSS 类名做静态臆断，避免误杀 Tailwind 响应式/状态可见元素
+ *   （如 `hidden @[440px]:flex`、`hidden group-focus-within:inline-flex`）；
+ * - 真实浏览器通过 O(1) `element.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })`
+ *   判定真实生效样式，缺失该 API 的环境（如 jsdom）回退 `getComputedStyle`。
  */
 export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
   const element = resolveEventElement(node);
@@ -218,6 +292,7 @@ export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
     }
     if (cursor instanceof HTMLElement) {
       if (
+        cursor.hidden ||
         cursor.style.display === 'none' ||
         cursor.style.visibility === 'hidden' ||
         cursor.style.visibility === 'collapse' ||
@@ -226,17 +301,17 @@ export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
         return true;
       }
     }
-    if (hasZeroSizeClipClass(cursor)) {
-      return true;
-    }
     cursor = cursor.parentElement;
   }
 
   if (typeof element.checkVisibility === 'function') {
-    return !element.checkVisibility({ checkVisibilityCSS: true });
+    return !element.checkVisibility({
+      checkVisibilityCSS: true,
+      visibilityProperty: true,
+    });
   }
 
-  // jsdom 或缺少 checkVisibility 的旧环境：仅对元素自身读一次计算样式（`visibility` 自动沿祖先继承）
+  // jsdom 或缺少 checkVisibility 的旧环境：读取真实计算样式（visibility 自动继承；存在样式表时同步检查祖先 display）
   if (typeof window !== 'undefined') {
     const selfStyle = window.getComputedStyle(element);
     if (
@@ -245,6 +320,15 @@ export function isInertOrHiddenSubtree(node: EventTarget | null): boolean {
       selfStyle.visibility === 'collapse'
     ) {
       return true;
+    }
+    if (document.styleSheets.length > 0) {
+      let ancestor = element.parentElement;
+      while (ancestor && ancestor !== document.documentElement) {
+        if (window.getComputedStyle(ancestor).display === 'none') {
+          return true;
+        }
+        ancestor = ancestor.parentElement;
+      }
     }
   }
 

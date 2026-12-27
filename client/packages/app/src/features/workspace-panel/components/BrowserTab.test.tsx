@@ -838,11 +838,14 @@ describe('BrowserTab', () => {
     );
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    await act(async () => {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 40);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
       });
-    });
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
       'btab_real_comments_popover',

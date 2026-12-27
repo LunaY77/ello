@@ -163,6 +163,44 @@ describe('useGlobalKeydown five-layer guards', () => {
     }
   });
 
+  it('guard 3C: auto-resets composition state when composing input unmounts without compositionend or when window blurs', () => {
+    const handler = vi.fn();
+    const hook = renderHook(() => {
+      useGlobalKeydown(handler, {
+        allowInEditable: true,
+        allowWhenModalOpen: true,
+      });
+    });
+
+    const inputA = document.createElement('input');
+    document.body.appendChild(inputA);
+    inputA.focus();
+
+    // Start composition on inputA, then unmount inputA directly (no compositionend fires)
+    inputA.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    dispatchWindowKey('k', { isComposing: false });
+    expect(handler).not.toHaveBeenCalled();
+
+    inputA.remove();
+    dispatchWindowKey('k', { isComposing: false });
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // Start composition on inputB, then blur the window (no compositionend fires)
+    const inputB = document.createElement('input');
+    document.body.appendChild(inputB);
+    inputB.focus();
+    inputB.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    dispatchWindowKey('k', { isComposing: false });
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event('blur'));
+    dispatchWindowKey('k', { isComposing: false });
+    expect(handler).toHaveBeenCalledTimes(2);
+
+    inputB.remove();
+    hook.unmount();
+  });
+
   it('guard 4: blocks [inert] / hidden keep-alive scopeRef or [inert] event targets while allowing foreground scope', () => {
     const inertScopedHandler = vi.fn();
     const activeScopedHandler = vi.fn();
@@ -217,6 +255,42 @@ describe('useGlobalKeydown five-layer guards', () => {
 
     inertBtn.blur();
     view.unmount();
+  });
+
+  it('guard 4B: does NOT misclassify responsive Tailwind elements carrying "hidden" class when computed style is visible', () => {
+    const handler = vi.fn();
+    const hook = renderHook(() => {
+      useGlobalKeydown(handler);
+    });
+
+    const responsiveNav = document.createElement('nav');
+    responsiveNav.className = 'hidden md:flex @[440px]:flex';
+    responsiveNav.style.display = 'flex';
+    responsiveNav.style.visibility = 'visible';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Responsive tick';
+    responsiveNav.appendChild(btn);
+    document.body.appendChild(responsiveNav);
+
+    // Works with jsdom getComputedStyle fallback
+    btn.focus();
+    fireEvent.keyDown(btn, { key: 'j' });
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // Also works when browser checkVisibility API reports visible
+    const mockCheckVisibility = vi.fn(() => true);
+    Object.defineProperty(btn, 'checkVisibility', {
+      configurable: true,
+      value: mockCheckVisibility,
+    });
+    fireEvent.keyDown(btn, { key: 'k' });
+    expect(mockCheckVisibility).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(2);
+
+    btn.blur();
+    responsiveNav.remove();
+    hook.unmount();
   });
 
   it('guard 5A: blocks non-modal shortcuts when Dialog / AlertDialog / Popover menu is open, allows topmost modal scope or allowWhenModalOpen, and ignores tooltips & closed poppers', () => {
