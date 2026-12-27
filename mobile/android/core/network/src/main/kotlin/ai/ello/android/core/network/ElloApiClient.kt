@@ -432,7 +432,7 @@ class ElloApiClient @Inject constructor(
         allowTruncated: Boolean = true,
     ): FileContentResponse = readWorktreeFileContent(
         host = host,
-        worktreeId = "item_${itemId.removePrefix("item_")}",
+        worktreeId = "item_$itemId",
         relPath = relPath,
         allowTruncated = allowTruncated,
     )

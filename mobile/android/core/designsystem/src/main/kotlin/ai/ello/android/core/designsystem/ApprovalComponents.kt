@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /**
  * Borderless recessed key-value metadata well (`15.dp` concentric radius, `16.dp` indented hairlines).
@@ -508,7 +510,8 @@ fun Ed25519FingerprintBox(
  * Full-screen scrim + centered `24.dp` borderless paper-and-ink modal (`14-auth-401-modal`)
  * dedicated to single-host HTTP `401` credential isolation recovery.
  *
- * Non-dismissable on outside scrim tap so the user explicitly chooses a recovery action.
+ * Uses [DialogProperties] (`dismissOnBackPress = false`, `dismissOnClickOutside = false`) so
+ * neither outside taps nor the Android system Back key can bypass recovery.
  */
 @Composable
 fun HostAuthInvalidDialog(
@@ -523,58 +526,67 @@ fun HostAuthInvalidDialog(
     val interceptClicks = remember { MutableInteractionSource() }
     val secondaryLabel = secondaryLabelOverride ?: if (hasOtherHosts) "切换到其他主机" else "暂时离线查看缓存"
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim)
-            .clickable(
-                interactionSource = interceptClicks,
-                indication = null,
-                onClick = {},
-            )
-            .padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center,
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(ElloRadii.ModalAndDeckCard),
-            color = elloColors.surfaceFloating,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(kind = StatusDotKind.ERROR)
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = "$hostName 凭据已失效",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-
-                Text(
-                    text = "该主机的访问权限已被撤销或已过期。当前仅停用这台主机并清除本机凭据，其余已配对主机不受影响。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim)
+                .clickable(
+                    interactionSource = interceptClicks,
+                    indication = null,
+                    onClick = {},
                 )
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(ElloRadii.ModalAndDeckCard),
+                color = elloColors.surfaceFloating,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(kind = StatusDotKind.ERROR)
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            text = "$hostName 凭据已失效",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
 
-                Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "该主机的访问权限已被撤销或已过期。当前仅停用这台主机并清除本机凭据，其余已配对主机不受影响。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ElloPrimaryButton(
-                        text = "重新扫码配对",
-                        onClick = onRescanQr,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ElloSecondaryButton(
-                        text = secondaryLabel,
-                        onClick = onSecondaryAction,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Spacer(Modifier.height(4.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ElloPrimaryButton(
+                            text = "重新扫码配对",
+                            onClick = onRescanQr,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ElloSecondaryButton(
+                            text = secondaryLabel,
+                            onClick = onSecondaryAction,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

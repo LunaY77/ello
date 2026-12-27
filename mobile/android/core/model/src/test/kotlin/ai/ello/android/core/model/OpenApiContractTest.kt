@@ -554,6 +554,93 @@ class OpenApiContractTest {
         assertEquals("git status --short", InboxPayloadExtractor.extractCommandText(item))
     }
 
+    @Test
+    fun workItemDetailAndArtifactListDecodeRealGoArtifactViewPathAndUpdatedAt() {
+        val goDetailJson = """
+            {
+              "id": "item_01JREAL99",
+              "owner_bot_id": "bot_dev",
+              "owner_bot_name": "后端研发",
+              "title": "核验共享产物契约",
+              "status": "in_progress",
+              "priority": "p1",
+              "revision": 3,
+              "created_at": "2026-12-27T01:00:00Z",
+              "updated_at": "2026-12-27T02:00:00Z",
+              "artifacts": [
+                {
+                  "item_id": "item_01JREAL99",
+                  "path": "reports/verification.md",
+                  "filename": "verification.md",
+                  "uri": "/v1/worktrees/item_item_01JREAL99/files/content?path=reports/verification.md",
+                  "content_type": "text/markdown",
+                  "size_bytes": 2048,
+                  "sha256": "deadbeef",
+                  "label": "验证报告",
+                  "kind": "report",
+                  "producer_bot_id": "bot_dev",
+                  "source": "artifacts",
+                  "updated_at": "2026-12-27T02:05:00Z"
+                }
+              ],
+              "comments": [],
+              "links": []
+            }
+        """.trimIndent()
+
+        val detail = ElloJson.decodeFromString(WorkItemDetailView.serializer(), goDetailJson)
+        assertEquals("item_01JREAL99", detail.id)
+        assertEquals(1, detail.artifacts.size)
+        val art = detail.artifacts.single()
+        assertEquals("reports/verification.md", art.relPath)
+        assertEquals("verification.md", art.filename)
+        assertEquals("2026-12-27T02:05:00Z", art.createdAt)
+        assertEquals("验证报告", art.label)
+        assertEquals("report", art.kind)
+        assertEquals("bot_dev", art.producerBotId)
+
+        val goArtifactListJson = """
+            {
+              "item_id": "item_01JREAL99",
+              "artifacts_dir": "items/item_01JREAL99/artifacts",
+              "artifacts": [
+                {
+                  "item_id": "item_01JREAL99",
+                  "path": "screens/home.png",
+                  "filename": "home.png",
+                  "uri": "/v1/items/item_01JREAL99/attachments/home.png",
+                  "content_type": "image/png",
+                  "size_bytes": 4096,
+                  "source": "attachments",
+                  "updated_at": "2026-12-27T02:06:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val listResp = ElloJson.decodeFromString(WorkItemArtifactListResponse.serializer(), goArtifactListJson)
+        assertEquals(1, listResp.items.size)
+        assertEquals("screens/home.png", listResp.items.single().relPath)
+        assertEquals("2026-12-27T02:06:00Z", listResp.items.single().createdAt)
+
+        // OpenAPI canonical `rel_path` / `created_at` / `items` also remain supported
+        val openApiArtifactListJson = """
+            {
+              "item_id": "item_01JREAL99",
+              "items": [
+                {
+                  "item_id": "item_01JREAL99",
+                  "rel_path": "docs/spec.md",
+                  "filename": "spec.md",
+                  "created_at": "2026-12-27T03:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val openApiResp = ElloJson.decodeFromString(WorkItemArtifactListResponse.serializer(), openApiArtifactListJson)
+        assertEquals("docs/spec.md", openApiResp.items.single().relPath)
+        assertEquals("2026-12-27T03:00:00Z", openApiResp.items.single().createdAt)
+    }
+
     private fun assertSchemaContainsProperties(
         schemaName: String,
         expectedProperties: Set<String>,

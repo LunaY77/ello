@@ -82,6 +82,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class ManualEntryMode {
     PASTE_URI,
@@ -587,6 +588,7 @@ private fun CameraQrPreview(
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isDisposed = remember { AtomicBoolean(false) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val barcodeScanner = remember {
         val options = BarcodeScannerOptions.Builder()
@@ -594,11 +596,20 @@ private fun CameraQrPreview(
             .build()
         BarcodeScanning.getClient(options)
     }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            barcodeScanner.close()
-            analysisExecutor.shutdown()
+            // Strict teardown sequence: stop new bindings/callbacks, detach analyzer & unbind camera
+            // before closing ML Kit scanner and shutting down the analysis executor.
+            isDisposed.set(true)
+            runCatching { boundAnalysis?.clearAnalyzer() }
+            runCatching { boundProvider?.unbindAll() }
+            boundAnalysis = null
+            boundProvider = null
+            runCatching { barcodeScanner.close() }
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
@@ -609,7 +620,13 @@ private fun CameraQrPreview(
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener(
                 {
-                    val cameraProvider = cameraProviderFuture.get()
+                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
+                        ?: return@addListener
+                    if (isDisposed.get()) {
+                        runCatching { cameraProvider.unbindAll() }
+                        return@addListener
+                    }
+
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
@@ -626,29 +643,45 @@ private fun CameraQrPreview(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                        if (isDisposed.get()) {
+                            imageProxy.close()
+                            return@setAnalyzer
+                        }
                         val mediaImage = imageProxy.image
                         if (mediaImage != null) {
                             val inputImage = InputImage.fromMediaImage(
                                 mediaImage,
                                 imageProxy.imageInfo.rotationDegrees,
                             )
-                            barcodeScanner.process(inputImage)
-                                .addOnSuccessListener { barcodes ->
-                                    val pairUri = barcodes.firstNotNullOfOrNull { it.rawValue }
-                                        ?.takeIf { it.startsWith("ello://pair") }
-                                    if (pairUri != null) {
-                                        onQrDetected(pairUri)
+                            runCatching {
+                                barcodeScanner.process(inputImage)
+                                    .addOnSuccessListener { barcodes ->
+                                        if (isDisposed.get()) return@addOnSuccessListener
+                                        val pairUri = barcodes.firstNotNullOfOrNull { it.rawValue }
+                                            ?.takeIf { it.startsWith("ello://pair") }
+                                        if (pairUri != null) {
+                                            onQrDetected(pairUri)
+                                        }
                                     }
-                                }
-                                .addOnCompleteListener {
-                                    imageProxy.close()
-                                }
+                                    .addOnCompleteListener {
+                                        imageProxy.close()
+                                    }
+                            }.onFailure {
+                                imageProxy.close()
+                            }
                         } else {
                             imageProxy.close()
                         }
                     }
 
                     runCatching {
+                        if (isDisposed.get()) {
+                            analysis.clearAnalyzer()
+                            cameraProvider.unbindAll()
+                            return@runCatching
+                        }
+                        boundProvider = cameraProvider
+                        boundAnalysis = analysis
                         cameraProvider.unbindAll()
                         val camera = cameraProvider.bindToLifecycle(
                             lifecycleOwner,

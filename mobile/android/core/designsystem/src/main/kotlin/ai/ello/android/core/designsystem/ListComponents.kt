@@ -315,7 +315,18 @@ fun BorderlessAvatar(
 
     val decodedBitmap = remember(avatarRef) {
         val bytes = BotAvatarResolver.decodeSafeRasterDataUrl(avatarRef) ?: return@remember null
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxSide > 192) {
+                val half = maxSide / 2
+                while (half / sample >= 192) sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        }.getOrNull()
     }
 
     val darkImageFilter = remember(elloColors.isDark) {

@@ -496,7 +496,8 @@ fun ElloRootApp(
             auth401State != null &&
             authHost != null &&
             dismissedOffline401HostId != authHost.id &&
-            !isScannerRoute
+            !isScannerRoute &&
+            !showHostSwitcher
         ) {
             HostAuthInvalidDialog(
                 hostName = authHost.serverName,

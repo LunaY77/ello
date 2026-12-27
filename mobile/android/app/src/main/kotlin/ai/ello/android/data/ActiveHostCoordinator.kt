@@ -313,6 +313,7 @@ class ActiveHostCoordinator @Inject constructor(
         val stateMachine = SyncRecoveryStateMachine()
         val persistedCursor = syncCursorDao.getCursor(host.id, "global") ?: 0L
         stateMachine.seedCursor(persistedCursor)
+        var skipNextBootstrap = false
 
         while (true) {
             _connectionState.value = if (stateMachine.reconnectAttempt == 0) {
@@ -322,35 +323,39 @@ class ActiveHostCoordinator @Inject constructor(
             }
 
             // 1) Initial bootstrap, Bot avatar hydration, & auxiliary lists
-            val bootstrapResult = runCatching {
-                val bootstrap = apiClient.bootstrap(host)
-                val avatarMap = fetchAvatarMapSafely(host)
-                persistBootstrap(host.id, bootstrap, avatarMap)
-                stateMachine.resetCursor(bootstrap.latestChangeSeq)
-                persistGlobalCursor(host.id, stateMachine.lastEventSeq)
-                lastSyncedEpochMs = System.currentTimeMillis()
-                refreshAuxiliaryLists(host)
-            }
-            if (bootstrapResult.isFailure) {
-                val err = bootstrapResult.exceptionOrNull()
-                if (err is CancellationException) throw err
-                val statusCode = (err as? ApiHttpException)?.statusCode
-                when (val action = stateMachine.onStreamFailure(statusCode)) {
-                    SyncRecoveryAction.StopAndClearRevokedToken -> {
-                        handleUnauthorized401(host.id)
-                        return
+            //    (skipped right after `performResyncFallback` already synced fresh state)
+            if (!skipNextBootstrap) {
+                val bootstrapResult = runCatching {
+                    val bootstrap = apiClient.bootstrap(host)
+                    val avatarMap = fetchAvatarMapSafely(host)
+                    persistBootstrap(host.id, bootstrap, avatarMap)
+                    stateMachine.resetCursor(bootstrap.latestChangeSeq)
+                    persistGlobalCursor(host.id, stateMachine.lastEventSeq)
+                    lastSyncedEpochMs = System.currentTimeMillis()
+                    refreshAuxiliaryLists(host)
+                }
+                if (bootstrapResult.isFailure) {
+                    val err = bootstrapResult.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val statusCode = (err as? ApiHttpException)?.statusCode
+                    when (val action = stateMachine.onStreamFailure(statusCode)) {
+                        SyncRecoveryAction.StopAndClearRevokedToken -> {
+                            handleUnauthorized401(host.id)
+                            return
+                        }
+                        is SyncRecoveryAction.ScheduleReconnect -> {
+                            _connectionState.value = SyncConnectionState.OfflineReconnecting(
+                                attempt = action.attempt,
+                                reason = err?.message,
+                            )
+                            delay(action.delayMs)
+                            continue
+                        }
+                        else -> Unit
                     }
-                    is SyncRecoveryAction.ScheduleReconnect -> {
-                        _connectionState.value = SyncConnectionState.OfflineReconnecting(
-                            attempt = action.attempt,
-                            reason = err?.message,
-                        )
-                        delay(action.delayMs)
-                        continue
-                    }
-                    else -> Unit
                 }
             }
+            skipNextBootstrap = false
 
             // 2) Exchange short-lived 30s stream-ticket & connect Global SSE
             val ticketResult = runCatching {
@@ -415,6 +420,7 @@ class ActiveHostCoordinator @Inject constructor(
             if (shouldResync) {
                 val shouldContinue = performResyncFallback(host, stateMachine)
                 if (!shouldContinue) return
+                skipNextBootstrap = true
                 continue
             }
 

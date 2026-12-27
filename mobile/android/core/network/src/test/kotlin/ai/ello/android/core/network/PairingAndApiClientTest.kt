@@ -21,6 +21,7 @@ import com.google.crypto.tink.subtle.Ed25519Sign
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -59,7 +60,7 @@ class PairingAndApiClientTest {
         AeadConfig.register()
         server = MockWebServer()
         server.start()
-        httpClient = OkHttpClient()
+        httpClient = NetworkModule.createHardenedOkHttpClient()
     }
 
     @After
@@ -466,5 +467,95 @@ class PairingAndApiClientTest {
             blocked is PairingUriException.CleartextPublicEndpointNotAllowed,
         )
         assertEquals(listOf("host_new"), unauthorizedIds)
+    }
+
+    @Test
+    fun readWorkItemArtifactTextUsesLiteralItemPrefixWithoutStrippingExistingPrefix() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.newFolder(), "art_${UUID.randomUUID()}.preferences_pb") },
+        )
+        val hostStore = EncryptedHostStore(dataStore, InMemoryTinkAeadProvider())
+        val apiClient = ElloApiClient(httpClient, hostStore)
+        val endpoint = server.url("").toString().trimEnd('/')
+        val host = HostProfile("host_art", "srv_art", "Host", endpoint, "AAAAAAAAAAA", "dev_1", "11111111", addedAtEpochMs = 1L)
+        hostStore.savePairedHost(host, HostCredentials("host_art", "dev_1", "ello_dev_art", "pub", "AAAAAAAAAAA"))
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"path":"reports/summary.md","content":"# OK","etag":"e1","language":"markdown","size_bytes":4,"is_binary":false,"truncated":false}""",
+            ),
+        )
+        val fileResp = apiClient.readWorkItemArtifactText(host, "item_01JXYZ", "reports/summary.md")
+        assertEquals("# OK", fileResp.content)
+
+        val recorded = server.takeRequest()
+        val reqUrl = recorded.requestUrl!!
+        assertEquals("/v1/worktrees/item_item_01JXYZ/files/content", reqUrl.encodedPath)
+        assertEquals("reports/summary.md", reqUrl.queryParameter("path"))
+        assertEquals("true", reqUrl.queryParameter("allow_truncated"))
+    }
+
+    @Test
+    fun hardenedOkHttpClientBlocks302And307RedirectsToPublicCleartextAndNeverReplaysPairingCode() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.newFolder(), "redir_${UUID.randomUUID()}.preferences_pb") },
+        )
+        val hostStore = EncryptedHostStore(dataStore, InMemoryTinkAeadProvider())
+        val apiClient = ElloApiClient(httpClient, hostStore)
+        val pairingService = PairingService(apiClient, TinkEd25519PairingVerifier(), hostStore)
+        val endpoint = server.url("").toString().trimEnd('/')
+
+        val keyPair = Ed25519Sign.KeyPair.newKeyPair()
+        val fp = PairingExchangeCrypto.computePublicKeyFingerprint(keyPair.publicKey)
+        val code = Base64UrlCodec.encodeNoPad(ByteArray(16) { (it + 9).toByte() })
+        val uri = "ello://pair?v=1&e=${Base64UrlCodec.encodeNoPad(endpoint.toByteArray())}" +
+            "&c=$code&fp=$fp&r=u&x=2500000000"
+        val parsed = pairingService.parseForConfirmation(
+            rawUri = uri,
+            nowEpochSeconds = 1_700_000_000L,
+            allowLoopback = true,
+        ).getOrThrow()
+
+        // 1) HTTP 302 on /v1/pairing/exchange MUST NOT follow redirect to http://8.8.8.8/...
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .addHeader("Location", "http://8.8.8.8/v1/pairing/exchange"),
+        )
+        val pair302 = pairingService.completePairing(parsed, nowEpochSeconds = 1_700_000_000L, allowLoopback = true)
+        assertTrue(pair302.isFailure)
+        val pairErr = pair302.exceptionOrNull() as? ApiHttpException
+        assertNotNull("Expected ApiHttpException for 302 without following redirect", pairErr)
+        assertEquals(302, pairErr!!.statusCode)
+        assertEquals(1, server.requestCount)
+        assertTrue(hostStore.hostProfiles.first().isEmpty())
+        server.takeRequest()
+
+        // 2) HTTP 307 on authenticated /v1/bootstrap MUST NOT follow redirect to http://8.8.8.8/...
+        val host = HostProfile("host_r", "srv_r", "Host", endpoint, fp, "dev_r", "rrrrrrrr", addedAtEpochMs = 1L)
+        hostStore.savePairedHost(host, HostCredentials("host_r", "dev_r", "ello_dev_secret_r", "pub", fp))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(307)
+                .addHeader("Location", "http://8.8.8.8/v1/bootstrap"),
+        )
+        val boot307 = runCatching { apiClient.bootstrap(host) }.exceptionOrNull() as? ApiHttpException
+        assertNotNull("Expected ApiHttpException for 307 without following redirect", boot307)
+        assertEquals(307, boot307!!.statusCode)
+        server.takeRequest()
+
+        // 3) Network-layer EndpointSecurityNetworkInterceptor directly blocks raw public cleartext HTTP
+        val directErr = runCatching {
+            httpClient.newCall(
+                Request.Builder().url("http://8.8.8.8/v1/bootstrap").get().build(),
+            ).execute()
+        }.exceptionOrNull()
+        assertTrue("Expected IOException from EndpointSecurityNetworkInterceptor, got $directErr", directErr is IOException)
+        assertTrue(
+            "Expected CleartextPublicEndpointNotAllowed cause, got ${directErr?.cause}",
+            directErr?.cause is PairingUriException.CleartextPublicEndpointNotAllowed,
+        )
     }
 }

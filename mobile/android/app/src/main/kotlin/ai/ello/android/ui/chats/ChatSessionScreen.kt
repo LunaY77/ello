@@ -21,11 +21,12 @@ import ai.ello.android.core.model.InboxItemView
 import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.ParsedImageAttachment
 import ai.ello.android.core.model.ParsedToolCallStep
+import ai.ello.android.ui.common.ElloMediaSupport
 import ai.ello.android.ui.common.ElloUiFormatters
+import ai.ello.android.ui.common.rememberDownsampledImageBitmap
 import ai.ello.android.ui.voice.SpeechCapability
 import ai.ello.android.ui.voice.VoiceSpeechSupport
 import android.app.Activity
-import android.graphics.BitmapFactory
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -85,6 +86,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +94,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +106,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private data class ActiveToolSheetPayload(
@@ -149,6 +151,7 @@ fun ChatSessionScreen(
     val clipboard = LocalClipboardManager.current
     val reducedMotion = rememberReducedMotionEnabled()
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     var activeToolSheet by remember { mutableStateOf<ActiveToolSheetPayload?>(null) }
     var showSessionSwitcher by remember { mutableStateOf(false) }
@@ -169,12 +172,14 @@ fun ChatSessionScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                val ext = mime.substringAfter('/', "jpg")
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    viewModel.addStagedImage("img_${System.currentTimeMillis()}.$ext", mime, bytes)
+            coroutineScope.launch {
+                val loaded = ElloMediaSupport.readBoundedUriImage(
+                    context = context,
+                    uri = uri,
+                    fallbackPrefix = "img",
+                )
+                if (loaded != null) {
+                    viewModel.addStagedImage(loaded.filename, loaded.contentType, loaded.bytes)
                 }
             }
         }
@@ -671,9 +676,11 @@ private fun UserMessageBubble(
         if (images.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 images.take(3).forEach { img ->
-                    val bitmap = remember(img.imageUrl) {
-                        val bytes = BotAvatarResolver.decodeSafeRasterDataUrl(img.imageUrl) ?: return@remember null
-                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                    val bitmap = rememberDownsampledImageBitmap(
+                        cacheKey = img.imageUrl,
+                        maxDimensionPx = 384,
+                    ) {
+                        BotAvatarResolver.decodeSafeRasterDataUrl(img.imageUrl)
                     }
                     if (bitmap != null) {
                         Image(
@@ -956,10 +963,11 @@ private fun StagedImageRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(images, key = { it.id }) { img ->
-            val bitmap = remember(img.id) {
-                runCatching {
-                    BitmapFactory.decodeByteArray(img.rawBytes, 0, img.rawBytes.size)?.asImageBitmap()
-                }.getOrNull()
+            val bitmap = rememberDownsampledImageBitmap(
+                cacheKey = img.id,
+                maxDimensionPx = 224,
+            ) {
+                img.rawBytes
             }
             Box(modifier = Modifier.size(56.dp)) {
                 if (bitmap != null) {

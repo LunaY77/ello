@@ -22,6 +22,7 @@ import ai.ello.android.core.model.StreamChannel
 import ai.ello.android.core.network.ElloApiClient
 import ai.ello.android.core.network.SseStreamClient
 import ai.ello.android.core.network.SseStreamMessage
+import ai.ello.android.ui.common.ElloMediaSupport
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -368,26 +369,35 @@ class ChatRepository @Inject constructor(
         }
 
         /**
-         * Downscales and compresses an outgoing image on-device to <= ~1.5 MB JPEG Base64 so
-         * inline `parts: [{"type": "input_image", ...}]` transfers reliably over Tailscale/cellular.
+         * Downscales and compresses an outgoing image on-device to <= ~1.5 MB JPEG Base64 using
+         * two-pass `BitmapFactory.Options` (`inSampleSize`) and deterministic intermediate bitmap
+         * recycling so high-megapixel photos transfer reliably without exhausting heap memory.
          */
         fun compressImageForIngress(
             rawBytes: ByteArray,
             mimeTypeHint: String = "image/jpeg",
         ): Pair<String, String> {
-            if (rawBytes.size <= TARGET_INLINE_IMAGE_BYTES && mimeTypeHint.startsWith("image/")) {
-                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
-                if (
-                    boundsOpts.outWidth in 1..MAX_INLINE_IMAGE_DIMENSION_PX &&
-                    boundsOpts.outHeight in 1..MAX_INLINE_IMAGE_DIMENSION_PX
-                ) {
-                    return Base64.encodeToString(rawBytes, Base64.NO_WRAP) to mimeTypeHint
-                }
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+
+            if (
+                rawBytes.size <= TARGET_INLINE_IMAGE_BYTES &&
+                mimeTypeHint.startsWith("image/") &&
+                boundsOpts.outWidth in 1..MAX_INLINE_IMAGE_DIMENSION_PX &&
+                boundsOpts.outHeight in 1..MAX_INLINE_IMAGE_DIMENSION_PX
+            ) {
+                return Base64.encodeToString(rawBytes, Base64.NO_WRAP) to mimeTypeHint
             }
 
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = ElloMediaSupport.calculateInSampleSize(
+                    srcWidth = boundsOpts.outWidth,
+                    srcHeight = boundsOpts.outHeight,
+                    reqMaxDimensionPx = MAX_INLINE_IMAGE_DIMENSION_PX,
+                )
+            }
             val decoded = runCatching {
-                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
             }.getOrNull() ?: return Base64.encodeToString(rawBytes, Base64.NO_WRAP) to mimeTypeHint.ifBlank { "image/jpeg" }
 
             val maxSide = max(decoded.width, decoded.height)
@@ -395,19 +405,27 @@ class ChatRepository @Inject constructor(
                 val ratio = MAX_INLINE_IMAGE_DIMENSION_PX.toFloat() / maxSide.toFloat()
                 val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) {
+                    decoded.recycle()
+                }
+                scaled
             } else {
                 decoded
             }
 
             var quality = 85
             var outputBytes: ByteArray
-            do {
-                val buffer = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, buffer)
-                outputBytes = buffer.toByteArray()
-                quality -= 15
-            } while (outputBytes.size > TARGET_INLINE_IMAGE_BYTES && quality >= 40)
+            try {
+                do {
+                    val buffer = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, buffer)
+                    outputBytes = buffer.toByteArray()
+                    quality -= 15
+                } while (outputBytes.size > TARGET_INLINE_IMAGE_BYTES && quality >= 40)
+            } finally {
+                bitmap.recycle()
+            }
 
             return Base64.encodeToString(outputBytes, Base64.NO_WRAP) to "image/jpeg"
         }

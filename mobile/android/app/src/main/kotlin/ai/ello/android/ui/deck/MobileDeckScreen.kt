@@ -23,9 +23,9 @@ import ai.ello.android.core.model.InboxChoiceOption
 import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.InboxPayloadExtractor
 import ai.ello.android.core.model.InboxSoulEditDetails
+import ai.ello.android.ui.common.ElloMediaSupport
 import ai.ello.android.ui.common.ElloUiFormatters
-import android.graphics.BitmapFactory
-import android.provider.OpenableColumns
+import ai.ello.android.ui.common.rememberDownsampledImageBitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -83,13 +83,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -116,6 +117,7 @@ fun MobileDeckScreen(
     val elloColors = ElloTheme.colors
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotionEnabled()
+    val coroutineScope = rememberCoroutineScope()
 
     var fullScreenDiffCardId by remember { mutableStateOf<String?>(null) }
     var imagePickerTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
@@ -126,27 +128,19 @@ fun MobileDeckScreen(
         val target = imagePickerTarget
         imagePickerTarget = null
         if (uri != null && target != null) {
-            runCatching {
-                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                val ext = mime.substringAfter('/', "jpg")
-                var displayName = "screenshot_${System.currentTimeMillis()}.$ext"
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) {
-                                cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                            }
-                        }
-                    }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
+            coroutineScope.launch {
+                val loaded = ElloMediaSupport.readBoundedUriImage(
+                    context = context,
+                    uri = uri,
+                    fallbackPrefix = "screenshot",
+                )
+                if (loaded != null) {
                     viewModel.attachChoiceImage(
                         cardId = target.first,
                         workItemId = target.second,
-                        filename = displayName,
-                        contentType = mime,
-                        rawBytes = bytes,
+                        filename = loaded.filename,
+                        contentType = loaded.contentType,
+                        rawBytes = loaded.bytes,
                     )
                 }
             }
@@ -734,9 +728,11 @@ private fun ChoiceAttachmentChip(
     onRemove: () -> Unit,
 ) {
     val elloColors = ElloTheme.colors
-    val thumbnail = remember(attachment.previewBytes) {
-        val bytes = attachment.previewBytes ?: return@remember null
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    val thumbnail = rememberDownsampledImageBitmap(
+        cacheKey = attachment.filename to attachment.previewBytes?.size,
+        maxDimensionPx = 96,
+    ) {
+        attachment.previewBytes
     }
 
     Row(

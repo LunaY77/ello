@@ -15,9 +15,10 @@ import ai.ello.android.core.model.GitHubLinkSnapshotView
 import ai.ello.android.core.model.WorkItemArtifactView
 import ai.ello.android.core.model.WorkItemCommentView
 import ai.ello.android.ui.common.ArtifactDisplayKind
+import ai.ello.android.ui.common.ElloMediaSupport
 import ai.ello.android.ui.common.ElloUiFormatters
+import ai.ello.android.ui.common.rememberDownsampledImageBitmap
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -71,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +80,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -94,7 +95,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
-import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * Flat WorkItem detail & shared artifacts screen (`04-task-detail-artifacts`):
@@ -118,14 +119,18 @@ fun TaskDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val elloColors = ElloTheme.colors
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         viewModel.downloadEvents.collect { event ->
             runCatching {
                 val safeName = event.filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "artifact.bin" }
-                val dir = File(context.cacheDir, "shared_artifacts").apply { mkdirs() }
-                val target = File(dir, safeName)
-                target.writeBytes(event.bytes)
+                val target = ElloMediaSupport.writeCacheShareFile(
+                    context = context,
+                    subdir = "shared_artifacts",
+                    safeFilename = safeName,
+                    bytes = event.bytes,
+                )
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = event.contentType.ifBlank { "application/octet-stream" }
@@ -141,12 +146,14 @@ fun TaskDetailScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                val ext = mime.substringAfter('/', "jpg")
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    viewModel.uploadImageAttachment("photo_${System.currentTimeMillis()}.$ext", mime, bytes)
+            coroutineScope.launch {
+                val loaded = ElloMediaSupport.readBoundedUriImage(
+                    context = context,
+                    uri = uri,
+                    fallbackPrefix = "photo",
+                )
+                if (loaded != null) {
+                    viewModel.uploadImageAttachment(loaded.filename, loaded.contentType, loaded.bytes)
                 }
             }
         }
@@ -864,10 +871,11 @@ private fun ArtifactPreviewOverlay(
             }
 
             is ArtifactPreviewState.Image -> {
-                val bitmap = remember(preview.bytes) {
-                    runCatching {
-                        BitmapFactory.decodeByteArray(preview.bytes, 0, preview.bytes.size)?.asImageBitmap()
-                    }.getOrNull()
+                val bitmap = rememberDownsampledImageBitmap(
+                    cacheKey = preview.filename to preview.bytes.size,
+                    maxDimensionPx = 2048,
+                ) {
+                    preview.bytes
                 }
                 var scale by remember { mutableFloatStateOf(1f) }
                 var offset by remember { mutableStateOf(Offset.Zero) }

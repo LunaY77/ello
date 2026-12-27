@@ -1,7 +1,9 @@
 package ai.ello.android.core.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 /** WorkItem lifecycle status (`WorkItemStatus` in OpenAPI). */
 @Serializable
@@ -142,26 +144,31 @@ data class WorkItemListResponse(
     @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
-/** Shared artifact entry registered on a WorkItem (`WorkItemArtifactView` in OpenAPI). */
+/** Shared artifact entry registered on a WorkItem (`WorkItemArtifactView` / Go `ArtifactView`). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class WorkItemArtifactView(
-    @SerialName("item_id") val itemId: String,
-    val filename: String,
-    @SerialName("rel_path") val relPath: String,
+    @SerialName("item_id") val itemId: String = "",
+    val filename: String = "",
+    @SerialName("rel_path") @JsonNames("path", "rel_path") val relPath: String = "",
     @SerialName("content_type") val contentType: String = "application/octet-stream",
     @SerialName("size_bytes") val sizeBytes: Long = 0L,
     val sha256: String? = null,
-    val source: String = "artifact",
+    val label: String? = null,
+    val kind: String? = null,
+    @SerialName("producer_bot_id") val producerBotId: String? = null,
+    val source: String = "artifacts",
     val uri: String = "",
-    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("created_at") @JsonNames("updated_at", "created_at") val createdAt: String = "",
 )
 
-/** `GET /v1/items/{item_id}/artifacts` response (`WorkItemArtifactListResponse` in OpenAPI). */
+/** `GET /v1/items/{item_id}/artifacts` response (`WorkItemArtifactListResponse` / Go `ArtifactListResponse`). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class WorkItemArtifactListResponse(
     @SerialName("item_id") val itemId: String = "",
     @SerialName("artifacts_dir") val artifactsDir: String = "",
-    val items: List<WorkItemArtifactView> = emptyList(),
+    @JsonNames("artifacts", "items") val items: List<WorkItemArtifactView> = emptyList(),
 )
 
 /** Structured progress milestone payload (`WorkItemProgressPayload` in OpenAPI). */
