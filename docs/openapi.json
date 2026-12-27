@@ -106,6 +106,66 @@
         },
         "type": "object"
       },
+      "AggregatedPeerBotView": {
+        "description": "AggregatedPeerBotView represents a local or remote Bot entry with peer freshness metadata.",
+        "properties": {
+          "default_harness_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "freshness": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_local": {
+            "type": "boolean"
+          },
+          "last_seen_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "peer_name": {
+            "type": "string"
+          },
+          "peer_status": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_harness_id",
+          "enabled",
+          "freshness",
+          "id",
+          "is_local",
+          "name",
+          "paused",
+          "peer_id",
+          "peer_name",
+          "peer_status",
+          "role",
+          "server_id"
+        ],
+        "type": "object"
+      },
       "AgyAuthCancelRequest": {
         "description": "AgyAuthCancelRequest cancels an active Antigravity login flow.",
         "properties": {
@@ -545,6 +605,10 @@
           "new_session": {
             "type": "boolean"
           },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
           "payload": {
             "additionalProperties": true,
             "nullable": true,
@@ -552,6 +616,9 @@
           },
           "question": {
             "type": "string"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
           },
           "session_id": {
             "nullable": true,
@@ -594,11 +661,27 @@
       "AskBotMailResponse": {
         "description": "AskBotMailResponse reports peer question delivery and optional inline reply.",
         "properties": {
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "message": {
             "$ref": "#/components/schemas/BotMessageView"
           },
           "ok": {
             "type": "boolean"
+          },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_status": {
+            "nullable": true,
+            "type": "string"
           },
           "reply": {
             "allOf": [
@@ -3512,6 +3595,13 @@
             "nullable": true,
             "type": "string"
           },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
+          },
           "reason": {
             "nullable": true,
             "type": "string"
@@ -3541,8 +3631,16 @@
             "nullable": true,
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "ok": {
             "type": "boolean"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
           },
           "reason": {
             "nullable": true,
@@ -3553,6 +3651,9 @@
           },
           "status": {
             "type": "string"
+          },
+          "stop_owed": {
+            "type": "boolean"
           },
           "task": {
             "allOf": [
@@ -5165,6 +5266,29 @@
         },
         "type": "object"
       },
+      "CreatePeerInviteRequest": {
+        "description": "CreatePeerInviteRequest binds POST /v1/peers/codes.",
+        "properties": {
+          "endpoint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "label": {
+            "nullable": true,
+            "type": "string"
+          },
+          "transport_hint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "CreateRunScoreRequest": {
         "description": "CreateRunScoreRequest records a local run score audit entry and forwards to Langfuse.",
         "properties": {
@@ -5458,6 +5582,22 @@
             "nullable": true,
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_status": {
+            "nullable": true,
+            "type": "string"
+          },
           "session_reuse_mode": {
             "nullable": true,
             "type": "string"
@@ -5498,6 +5638,13 @@
           "model": {
             "nullable": true,
             "type": "string"
+          },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
           },
           "spec": {
             "additionalProperties": true,
@@ -5548,6 +5695,10 @@
             "format": "int32",
             "nullable": true,
             "type": "integer"
+          },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
           },
           "status": {
             "nullable": true,
@@ -6490,6 +6641,13 @@
             "nullable": true,
             "type": "string"
           },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
+          },
           "reason": {
             "nullable": true,
             "type": "string"
@@ -6547,8 +6705,24 @@
             "nullable": true,
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "ok": {
             "type": "boolean"
+          },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_status": {
+            "nullable": true,
+            "type": "string"
           },
           "session_reuse_mode": {
             "nullable": true,
@@ -8388,6 +8562,46 @@
         ],
         "type": "string"
       },
+      "JoinPeerRequest": {
+        "description": "JoinPeerRequest binds POST /v1/peers/join.",
+        "properties": {
+          "advertise_endpoint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "trust": {
+            "type": "boolean"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "JoinPeerResponse": {
+        "description": "JoinPeerResponse reports the mutually paired server after POST /v1/peers/join.",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "peer": {
+            "$ref": "#/components/schemas/PairedServerView"
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "peer",
+          "trusted"
+        ],
+        "type": "object"
+      },
       "KanbanStatus": {
         "enum": [
           "todo",
@@ -9258,6 +9472,86 @@
         "properties": {},
         "type": "object"
       },
+      "PairedServerView": {
+        "description": "PairedServerView exposes a paired peer server without secret tokens or hashes.",
+        "properties": {
+          "cached_bots": {
+            "items": {
+              "$ref": "#/components/schemas/PeerCachedBotSummary"
+            },
+            "type": "array"
+          },
+          "cached_bots_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "disconnected_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "endpoint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "freshness": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tailscale_node": {
+            "nullable": true,
+            "type": "string"
+          },
+          "transport_hint": {
+            "type": "string"
+          },
+          "trust_revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cached_bots",
+          "created_at",
+          "fingerprint",
+          "freshness",
+          "id",
+          "name",
+          "public_key",
+          "server_id",
+          "status",
+          "transport_hint",
+          "trust_revision"
+        ],
+        "type": "object"
+      },
       "PairingCodeResponse": {
         "description": "PairingCodeResponse is returned by POST /v1/pairing/codes.",
         "properties": {
@@ -9502,12 +9796,255 @@
         },
         "type": "object"
       },
+      "PeerAllowanceResponse": {
+        "description": "PeerAllowanceResponse wraps an updated peer allowance rule.",
+        "properties": {
+          "allowance": {
+            "$ref": "#/components/schemas/PeerAllowanceView"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowance",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "PeerAllowanceView": {
+        "description": "PeerAllowanceView describes a stored inbound peer allowance rule.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "local_bot_id": {
+            "type": "string"
+          },
+          "peer_fingerprint": {
+            "type": "string"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "local_bot_id",
+          "peer_fingerprint",
+          "peer_id",
+          "policy",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PeerBotDirectoryResponse": {
+        "description": "PeerBotDirectoryResponse returns aggregated local and paired-peer Bots for --all-peers.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AggregatedPeerBotView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "PeerCachedBotSummary": {
+        "description": "PeerCachedBotSummary summarizes a remote Bot cached from a paired Ello server.",
+        "properties": {
+          "default_harness_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_harness_id",
+          "enabled",
+          "id",
+          "name",
+          "paused",
+          "role"
+        ],
+        "type": "object"
+      },
+      "PeerExchangeRequest": {
+        "description": "PeerExchangeRequest carries the initiator's Ed25519 challenge-signed identity on POST /v1/peers/exchange.",
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/PeerCachedBotSummary"
+            },
+            "type": "array"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "endpoint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "inbound_token": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PeerExchangeResponse": {
+        "description": "PeerExchangeResponse returns the responder's mutual Ed25519 proof and tunnel credentials.",
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/PeerCachedBotSummary"
+            },
+            "type": "array"
+          },
+          "endpoint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "inbound_token": {
+            "type": "string"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "trust_revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bots",
+          "fingerprint",
+          "inbound_token",
+          "peer_id",
+          "public_key",
+          "server_id",
+          "server_name",
+          "signature",
+          "trust_revision"
+        ],
+        "type": "object"
+      },
+      "PeerInviteResponse": {
+        "description": "PeerInviteResponse is returned with HTTP 201 Created by POST /v1/peers/codes.",
+        "properties": {
+          "code_preview": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "label": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "transport_hint": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code_preview",
+          "endpoint",
+          "expires_at",
+          "pair_id",
+          "role",
+          "transport_hint",
+          "uri"
+        ],
+        "type": "object"
+      },
       "PeerKind": {
         "enum": [
           "dm",
           "group"
         ],
         "type": "string"
+      },
+      "PeerListResponse": {
+        "description": "PeerListResponse returns paired servers from GET /v1/peers.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PairedServerView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
       },
       "PendingApprovalSummary": {
         "description": "PendingApprovalSummary describes a pending user approval blocking a Swarm task session.",
@@ -11627,6 +12164,41 @@
         ],
         "type": "object"
       },
+      "RevokePeerResponse": {
+        "description": "RevokePeerResponse reports revocation, WS 4401 kick count, and fail-closed peer_links count.",
+        "properties": {
+          "failed_links": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "kicked_connections": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "trust_revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed_links",
+          "kicked_connections",
+          "ok",
+          "peer_id",
+          "server_id",
+          "trust_revision"
+        ],
+        "type": "object"
+      },
       "RewindSessionRequest": {
         "description": "RewindSessionRequest non-destructively rewinds a session DAG before a node.",
         "properties": {
@@ -12045,10 +12617,17 @@
           "new_session": {
             "type": "boolean"
           },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
           "payload": {
             "additionalProperties": true,
             "nullable": true,
             "type": "object"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
           },
           "session_id": {
             "nullable": true,
@@ -12101,6 +12680,10 @@
             "nullable": true,
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "message": {
             "allOf": [
               {
@@ -12111,6 +12694,18 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_status": {
+            "nullable": true,
+            "type": "string"
           },
           "recorded": {
             "type": "boolean"
@@ -12649,6 +13244,19 @@
         ],
         "type": "object"
       },
+      "SetPeerAllowanceRequest": {
+        "description": "SetPeerAllowanceRequest binds POST /v1/peers/:peer_id/allowances.",
+        "properties": {
+          "bot": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ShareWorkItemRequest": {
         "description": "ShareWorkItemRequest grants another Bot explicit read or write visibility on a work item.",
         "properties": {
@@ -12973,6 +13581,13 @@
             "nullable": true,
             "type": "string"
           },
+          "on_peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queue_if_offline": {
+            "type": "boolean"
+          },
           "spec": {
             "additionalProperties": true,
             "nullable": true,
@@ -13040,6 +13655,10 @@
             "nullable": true,
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/DelegationSpawnResult"
@@ -13048,6 +13667,18 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_link_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_status": {
+            "nullable": true,
+            "type": "string"
           },
           "session_reuse_mode": {
             "nullable": true,
@@ -13299,6 +13930,10 @@
           "created_at": {
             "type": "string"
           },
+          "freshness": {
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -13314,6 +13949,14 @@
             "nullable": true,
             "type": "string"
           },
+          "peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "peer_name": {
+            "nullable": true,
+            "type": "string"
+          },
           "pending_approval_count": {
             "format": "int32",
             "type": "integer"
@@ -13325,6 +13968,10 @@
             "type": "array"
           },
           "progress_summary": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reconnect_deadline_at": {
             "nullable": true,
             "type": "string"
           },
@@ -13343,6 +13990,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/SwarmTaskStatus"
+          },
+          "stop_owed": {
+            "type": "boolean"
           },
           "swarm_id": {
             "type": "string"
@@ -23831,6 +24481,261 @@
         ]
       }
     },
+    "/v1/peers": {
+      "get": {
+        "description": "List paired peer servers. Returns paired servers with connection status, freshness, trust revision, and cached remote Bots.",
+        "operationId": "PeerService_ListPeers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_revoked",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "List paired peer servers",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/bots": {
+      "get": {
+        "description": "List aggregated Bots across local and paired peer servers. Combines local Bots with cached or live peer Bots and freshness annotations.",
+        "operationId": "PeerService_ListPeerBots",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_offline",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerBotDirectoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "List aggregated Bots across local and paired peer servers",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/codes": {
+      "post": {
+        "description": "Create a one-time peer server pairing invite. Issues an expiring ello://pair?v=1&...&r=p URI with automatic Tailscale or LAN address detection.",
+        "operationId": "PeerService_CreatePeerInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePeerInviteRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerInviteResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Create a one-time peer server pairing invite",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/exchange": {
+      "post": {
+        "description": "Exchange mutual Ed25519 peer pairing proof. Atomically consumes a paired_server pairing code after verifying the initiator's Ed25519 signature.",
+        "operationId": "PeerService_ExchangePeer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PeerExchangeRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerExchangeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Exchange mutual Ed25519 peer pairing proof",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/join": {
+      "post": {
+        "description": "Join a remote peer server via pairing URI. Executes mutual Ed25519 challenge-signature verification and establishes bidirectional peer credentials.",
+        "operationId": "PeerService_JoinPeer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinPeerRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinPeerResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Join a remote peer server via pairing URI",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/{peer_id}": {
+      "delete": {
+        "description": "Revoke a paired peer server. Increments trust_revision, disconnects active WebSocket tunnels with 4401, and fails pending peer_links fail-closed.",
+        "operationId": "PeerService_RevokePeer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "peer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokePeerResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Revoke a paired peer server",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
+    "/v1/peers/{peer_id}/allowances": {
+      "post": {
+        "description": "Configure inbound allowance policy for a paired peer. Sets always_allow, ask, or deny for a specific local Bot or all local Bots.",
+        "operationId": "PeerService_SetPeerAllowance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "peer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPeerAllowanceRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerAllowanceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Configure inbound allowance policy for a paired peer",
+        "tags": [
+          "PeerService"
+        ]
+      }
+    },
     "/v1/projects": {
       "get": {
         "description": "List managed projects. Returns paginated projects; agent_run callers see only projects permitted by their three-tier visibility scope.",
@@ -28825,6 +29730,10 @@
     {
       "description": "OrchestrateService exposes public Swarm read-only endpoints, Automation control-plane endpoints, peer Mail, Delegation, and persistent Event Wait endpoints under /v1/.",
       "name": "OrchestrateService"
+    },
+    {
+      "description": "PeerService exposes mutual Ed25519 server pairing, trust revocation, inbound Bot allowance configuration, and cross-peer Bot discovery under /v1/peers.",
+      "name": "PeerService"
     },
     {
       "description": "SessionService exposes the public Session control-plane routes, structured prompt preview routes, and GET /v1/usage.",

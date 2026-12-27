@@ -17,6 +17,7 @@ func Register(root *cobra.Command, rt *clictx.Runtime) {
 		newDelegateCmd(rt),
 		newItemsCmd(rt),
 		newMailCmd(rt),
+		newPeerCmd(rt),
 		newSessionCmd(rt),
 		newWaitCmd(rt),
 	)

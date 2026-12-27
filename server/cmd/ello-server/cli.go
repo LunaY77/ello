@@ -35,6 +35,8 @@ type serveCLIOptions struct {
 	identityPath    string
 	serverName      string
 	pairingEndpoint string
+	tailscaleWhoIs  bool
+	tailscaleSocket string
 	allowPublic     bool
 	refusePublic    bool
 	maxBodyBytes    int64
@@ -119,6 +121,8 @@ func newServeCmd(version string, gopts *globalCLIOptions, stdout, stderr io.Writ
 	cmd.Flags().StringVar(&sopts.identityPath, "identity", "", "Override path to server_identity.json")
 	cmd.Flags().StringVar(&sopts.serverName, "server-name", "", "Override server display name in Ed25519 identity")
 	cmd.Flags().StringVar(&sopts.pairingEndpoint, "pairing-endpoint", strings.TrimSpace(os.Getenv("ELLO_PAIRING_ENDPOINT")), "Override endpoint URL embedded in ello://pair URIs")
+	cmd.Flags().BoolVar(&sopts.tailscaleWhoIs, "tailscale-whois", strings.EqualFold(strings.TrimSpace(os.Getenv("ELLO_TAILSCALE_WHOIS")), "true") || strings.TrimSpace(os.Getenv("ELLO_TAILSCALE_WHOIS")) == "1", "Verify incoming Tailscale peer identities via local tailscaled WhoIs API")
+	cmd.Flags().StringVar(&sopts.tailscaleSocket, "tailscale-socket", firstNonEmpty(os.Getenv("ELLO_TAILSCALE_SOCKET"), os.Getenv("TAILSCALE_LOCALAPI_SOCK")), "Override local tailscaled LocalAPI Unix socket path")
 	cmd.Flags().BoolVar(&sopts.allowPublic, "allow-public", false, "Explicitly permit binding to a public IP listen host")
 	cmd.Flags().BoolVar(&sopts.refusePublic, "refuse-public", true, "Unconditionally refuse binding to a public IP listen host (overrides --allow-public)")
 	cmd.Flags().Int64Var(&sopts.maxBodyBytes, "max-body-bytes", 0, "Override global BodyLimit maximum request body size in bytes")
@@ -253,6 +257,12 @@ func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *gl
 	if sopts.sseHeartbeatMS > 0 {
 		cfg.Server.SSEHeartbeatIntervalMS = sopts.sseHeartbeatMS
 	}
+	if cmd.Flags().Changed("tailscale-whois") || sopts.tailscaleWhoIs {
+		cfg.Server.TailscaleWhoIs = sopts.tailscaleWhoIs
+	}
+	if sopts.tailscaleSocket != "" {
+		cfg.Server.TailscaleSocket = sopts.tailscaleSocket
+	}
 
 	refusePublic := sopts.refusePublic
 	if sopts.allowPublic && !cmd.Flags().Changed("refuse-public") {
@@ -282,6 +292,8 @@ func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *gl
 		TokenOverride:   sopts.token,
 		ServerName:      sopts.serverName,
 		PairingEndpoint: sopts.pairingEndpoint,
+		TailscaleWhoIs:  cfg.Server.TailscaleWhoIs,
+		TailscaleSocket: cfg.Server.TailscaleSocket,
 		AllowPublic:     sopts.allowPublic,
 		RefusePublic:    refusePublic,
 		ReadyFile:       sopts.readyFile,

@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS inbox_items (
             kind IN (
                 'cmd', 'choice', 'fail', 'memory_candidate',
                 'browser_handoff', 'browser_write', 'computer_foreground',
-                'soul_edit', 'bot_offer'
+                'soul_edit', 'bot_offer', 'peer_ask'
             )
         ),
     state TEXT NOT NULL DEFAULT 'pending'
@@ -1113,7 +1113,7 @@ CREATE TABLE IF NOT EXISTS pairing_sessions (
     id TEXT PRIMARY KEY NOT NULL,
     code_hash TEXT NOT NULL,
     role TEXT NOT NULL
-        CONSTRAINT ck_pairing_sessions_role CHECK (role IN ('ui_client', 'execution_node')),
+        CONSTRAINT ck_pairing_sessions_role CHECK (role IN ('ui_client', 'execution_node', 'paired_server')),
     label TEXT,
     scopes_json TEXT NOT NULL DEFAULT '[]',
     transport_hint TEXT NOT NULL DEFAULT 'direct'
@@ -1166,10 +1166,175 @@ CREATE TABLE IF NOT EXISTS app_settings (
     revision INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
 );
+
+-- ============================================================================
+-- 12. Peer Federation Domain (paired_servers, peer_outbox,
+--     peer_mutation_receipts, peer_links, peer_allowances)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS paired_servers (
+    id TEXT PRIMARY KEY NOT NULL,
+    server_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    endpoint TEXT,
+    transport_hint TEXT NOT NULL DEFAULT 'direct'
+        CONSTRAINT ck_paired_servers_transport CHECK (transport_hint IN ('direct', 'relay')),
+    inbound_token_hash TEXT NOT NULL,
+    outbound_token_cipher TEXT NOT NULL DEFAULT '',
+    trust_revision INTEGER NOT NULL DEFAULT 1
+        CONSTRAINT ck_paired_servers_trust_rev CHECK (trust_revision >= 1),
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    cached_bots_json TEXT NOT NULL DEFAULT '[]',
+    cached_bots_at TEXT,
+    tailscale_node TEXT,
+    last_seen_at TEXT,
+    disconnected_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CONSTRAINT uq_paired_servers_server_id UNIQUE (server_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_paired_servers_fingerprint
+    ON paired_servers (fingerprint);
+
+CREATE INDEX IF NOT EXISTS idx_paired_servers_revoked
+    ON paired_servers (revoked_at);
+
+CREATE TABLE IF NOT EXISTS peer_outbox (
+    id TEXT PRIMARY KEY NOT NULL,
+    peer_id TEXT NOT NULL REFERENCES paired_servers (id) ON DELETE CASCADE,
+    conversation_key TEXT NOT NULL DEFAULT '',
+    coalesce_key TEXT,
+    request_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CONSTRAINT ck_peer_outbox_status CHECK (
+            status IN ('pending', 'sending', 'held', 'acked', 'failed', 'expired')
+        ),
+    held_reason TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    next_retry_at TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CONSTRAINT uq_peer_outbox_peer_request UNIQUE (peer_id, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_drain
+    ON peer_outbox (peer_id, status, next_retry_at, created_at ASC, id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_coalesce
+    ON peer_outbox (peer_id, coalesce_key, status);
+
+CREATE INDEX IF NOT EXISTS idx_peer_outbox_conversation
+    ON peer_outbox (peer_id, conversation_key, status);
+
+CREATE TABLE IF NOT EXISTS peer_mutation_receipts (
+    caller_server_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    status_code INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (caller_server_id, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_mutation_receipts_expires
+    ON peer_mutation_receipts (expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_peer_mutation_receipts_created
+    ON peer_mutation_receipts (created_at ASC);
+
+CREATE TABLE IF NOT EXISTS peer_links (
+    id TEXT PRIMARY KEY NOT NULL,
+    peer_id TEXT NOT NULL REFERENCES paired_servers (id) ON DELETE CASCADE,
+    peer_server_id TEXT NOT NULL,
+    direction TEXT NOT NULL
+        CONSTRAINT ck_peer_links_direction CHECK (direction IN ('outbound', 'inbound')),
+    kind TEXT NOT NULL
+        CONSTRAINT ck_peer_links_kind CHECK (kind IN ('mail', 'delegate')),
+    origin_hop INTEGER NOT NULL DEFAULT 0
+        CONSTRAINT ck_peer_links_origin_hop CHECK (origin_hop IN (0, 1)),
+    conversation_key TEXT NOT NULL DEFAULT '',
+    local_ref_id TEXT NOT NULL DEFAULT '',
+    remote_ref_id TEXT NOT NULL DEFAULT '',
+    local_dispatch_id TEXT,
+    remote_dispatch_id TEXT,
+    local_bot_id TEXT,
+    local_session_id TEXT,
+    remote_bot_ref TEXT NOT NULL DEFAULT '',
+    work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL,
+    inbox_item_id TEXT REFERENCES inbox_items (id) ON DELETE SET NULL,
+    state TEXT NOT NULL DEFAULT 'running'
+        CONSTRAINT ck_peer_links_state CHECK (
+            state IN (
+                'pending_approval', 'queued_offline', 'running', 'blocked',
+                'completed', 'failed', 'cancelled'
+            )
+        ),
+    freshness TEXT NOT NULL DEFAULT 'live'
+        CONSTRAINT ck_peer_links_freshness CHECK (
+            freshness IN ('live', 'cached', 'unverifiable')
+        ),
+    stop_owed INTEGER NOT NULL DEFAULT 0
+        CONSTRAINT ck_peer_links_stop_owed CHECK (stop_owed IN (0, 1)),
+    reconnect_deadline_at TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_peer_state
+    ON peer_links (peer_id, state, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_local_ref
+    ON peer_links (kind, local_ref_id);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_remote_ref
+    ON peer_links (peer_id, kind, remote_ref_id);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_local_session
+    ON peer_links (local_session_id, direction);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_inbox_item
+    ON peer_links (inbox_item_id);
+
+CREATE INDEX IF NOT EXISTS idx_peer_links_deadline
+    ON peer_links (state, reconnect_deadline_at);
+
+CREATE TABLE IF NOT EXISTS peer_allowances (
+    id TEXT PRIMARY KEY NOT NULL,
+    peer_fingerprint TEXT NOT NULL,
+    local_bot_id TEXT NOT NULL DEFAULT '*',
+    policy TEXT NOT NULL
+        CONSTRAINT ck_peer_allowances_policy CHECK (
+            policy IN ('always_allow', 'ask', 'deny')
+        ),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CONSTRAINT uq_peer_allowances_fp_bot UNIQUE (peer_fingerprint, local_bot_id)
+);
 -- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
+DROP TABLE IF EXISTS peer_allowances;
+DROP TABLE IF EXISTS peer_links;
+DROP TABLE IF EXISTS peer_mutation_receipts;
+DROP TABLE IF EXISTS peer_outbox;
+DROP TABLE IF EXISTS paired_servers;
+
 DROP TABLE IF EXISTS app_settings;
 DROP TABLE IF EXISTS idempotency_keys;
 DROP TABLE IF EXISTS change_events;

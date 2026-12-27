@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Ello's 3 physically decoupled Go binaries (ello-server, ello, ello-node)
+# Build Ello's 2 physically decoupled Go binaries (ello-server, ello)
 # with CGO_ENABLED=0, -trimpath, and -ldflags="-s -w" (strictly NO UPX).
 #
 # Usage:
@@ -11,7 +11,7 @@
 #   --all                Build all 4 standard targets (linux/amd64, darwin/amd64,
 #                        darwin/arm64, windows/amd64).
 #   --universal          Combine darwin/amd64 and darwin/arm64 via lipo (macOS only).
-#   --stage-electron     Stage ONLY ello-server and ello (never ello-node) into
+#   --stage-electron     Stage ello-server and ello into
 #                        client/packages/desktop-electron/resources/bin/<os>-<arch>/.
 #   --out-dir <path>     Output root directory (default: <repo>/dist/bin).
 #   --version <semver>   Inject main.Version via ldflags (default: 0.1.0).
@@ -142,8 +142,6 @@ build_target() {
     cd "${SERVER_DIR}"
     CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
       go build -trimpath -ldflags="${ldflags}" -o "${out_dir}/ello-server${ext}" ./cmd/ello-server
-    CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-      go build -trimpath -ldflags="${ldflags}" -o "${out_dir}/ello-node${ext}" ./cmd/ello-node
   )
 
   (
@@ -157,10 +155,8 @@ build_target() {
     stage_subdir="$(electron_platform_dir "${goos}" "${goarch}")"
     local stage_dir="${ELECTRON_BIN_ROOT}/${stage_subdir}"
     mkdir -p "${stage_dir}"
-    # Electron extraResources bundles ONLY ello-server and ello (never ello-node).
     cp -f "${out_dir}/ello-server${ext}" "${stage_dir}/ello-server${ext}"
     cp -f "${out_dir}/ello${ext}" "${stage_dir}/ello${ext}"
-    rm -f "${stage_dir}/ello-node${ext}"
     echo "[build.sh] Staged Electron binaries (ello-server, ello) -> ${stage_dir}"
   fi
 }
@@ -176,7 +172,7 @@ if [[ "${BUILD_UNIVERSAL}" -eq 1 ]]; then
   fi
   univ_dir="${OUT_ROOT}/darwin-universal"
   mkdir -p "${univ_dir}"
-  for bin in ello-server ello ello-node; do
+  for bin in ello-server ello; do
     lipo -create \
       "${OUT_ROOT}/darwin-amd64/${bin}" \
       "${OUT_ROOT}/darwin-arm64/${bin}" \
@@ -189,7 +185,6 @@ if [[ "${BUILD_UNIVERSAL}" -eq 1 ]]; then
     mkdir -p "${stage_univ}"
     cp -f "${univ_dir}/ello-server" "${stage_univ}/ello-server"
     cp -f "${univ_dir}/ello" "${stage_univ}/ello"
-    rm -f "${stage_univ}/ello-node"
     echo "[build.sh] Staged universal Electron binaries -> ${stage_univ}"
   fi
 fi

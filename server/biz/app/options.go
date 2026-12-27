@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/LunaY77/ello/server/pkg/configs"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -37,20 +38,26 @@ func (d *DrainState) SetDraining(v bool) {
 
 // Options configures full assembly of the ello-server control-plane daemon.
 type Options struct {
-	Version          string
-	Config           *configs.Config
-	DataDir          string
-	IdentityPath     string
-	TokenPath        string
-	ConnectorKeyPath string
-	TokenOverride    string
-	ServerName       string
-	PairingEndpoint  string
-	AllowPublic      bool
-	RefusePublic     bool
-	ReadyFile        string
-	ReadyWriter      io.Writer
-	ErrorWriter      io.Writer
+	Version                  string
+	Config                   *configs.Config
+	DataDir                  string
+	IdentityPath             string
+	TokenPath                string
+	ConnectorKeyPath         string
+	TokenOverride            string
+	ServerName               string
+	PairingEndpoint          string
+	TailscaleWhoIs           bool
+	TailscaleSocket          string
+	PeerHeartbeatInterval    time.Duration
+	PeerReadTimeout          time.Duration
+	PeerReconnectGracePeriod time.Duration
+	PeerStaleThreshold       time.Duration
+	AllowPublic              bool
+	RefusePublic             bool
+	ReadyFile                string
+	ReadyWriter              io.Writer
+	ErrorWriter              io.Writer
 }
 
 // ReadyEvent is emitted to stdout / ready-file once ello-server is accepting requests.

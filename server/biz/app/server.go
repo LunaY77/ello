@@ -121,6 +121,9 @@ func buildPublicServer(
 		runTokens = domains.runTokens
 	}
 	verifier := newCompositeTokenVerifier(deviceSvc, runTokens)
+	if domains != nil && domains.peerSvc != nil {
+		h.Use(domains.peerSvc.TargetProxyMiddleware(verifier))
+	}
 
 	mountPublicDomainRouters(h, pair, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
 
@@ -196,6 +199,7 @@ func mountPublicDomainRouters(
 		domains.inboxSvc,
 		domains.askWaiters,
 		bothandler.WithBotOfferResolver(domains.sessionSvc),
+		bothandler.WithPeerAskResolver(domains.peerSvc),
 		bothandler.WithSlotReleaser(domains.slotCoord),
 		bothandler.WithProjectVisibility(domains.isAgentProjectVisible),
 		bothandler.WithSecretRedactor(redactor.Redactor()),

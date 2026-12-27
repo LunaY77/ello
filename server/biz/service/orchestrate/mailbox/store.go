@@ -107,7 +107,9 @@ func (s *Service) persistReplyAndConsumeOriginal(
 		replyRow      *model.BotMessage
 		consumedOrig  *model.BotMessage
 		resolvedWaits []ports.ResolvedEventWait
+		drainPeerID   string
 	)
+	hook := s.peerSyncHook()
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		origRow, qErr := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.ID.Eq(original.ID)).First()
 		if qErr != nil {
@@ -185,8 +187,18 @@ func (s *Service) persistReplyAndConsumeOriginal(
 			resolvedWaits = rw
 			events = append(events, ewEvs...)
 		}
+		if hook != nil {
+			pID, hErr := hook.NotifyReplyPersistedInTx(ctx, tx, origRow, replyRow, now)
+			if hErr != nil {
+				return nil, hErr
+			}
+			drainPeerID = pID
+		}
 		return events, nil
 	})
+	if err == nil && drainPeerID != "" && hook != nil {
+		hook.TriggerOutboxDrain(ctx, drainPeerID)
+	}
 	return replyRow, consumedOrig, resolvedWaits, err
 }
 

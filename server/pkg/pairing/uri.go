@@ -24,7 +24,7 @@ type ParsedURI struct {
 	TransportHint string
 }
 
-// FormatURI builds a canonical ello://pair?v=1&e=...&c=...&fp=...&r=<u|n>&x=<unix>[&m=r] URI.
+// FormatURI builds a canonical ello://pair?v=1&e=...&c=...&fp=...&r=<u|n|p>&x=<unix>[&m=r] URI.
 func FormatURI(endpoint, code, fingerprint, role string, expiresUnix int64, transportHint string) (string, error) {
 	trimmedEndpoint := strings.TrimSpace(endpoint)
 	if trimmedEndpoint == "" {
@@ -45,6 +45,8 @@ func FormatURI(endpoint, code, fingerprint, role string, expiresUnix int64, tran
 		roleShort = "u"
 	case "execution_node":
 		roleShort = "n"
+	case "paired_server":
+		roleShort = "p"
 	default:
 		return "", fmt.Errorf("unsupported pairing role %q", role)
 	}
@@ -139,6 +141,8 @@ func parseRoleCode(raw string) (string, error) {
 		return "ui_client", nil
 	case "n":
 		return "execution_node", nil
+	case "p":
+		return "paired_server", nil
 	default:
 		return "", fmt.Errorf("invalid role code in pairing URI: %q", raw)
 	}

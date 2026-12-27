@@ -194,6 +194,10 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 	ghID := constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot)
 	devID := constants.MustNewPrefixedID(constants.PrefixDevice)
 	pairID := constants.MustNewPrefixedID(constants.PrefixPairingSession)
+	peerSrvID := constants.MustNewPrefixedID(constants.PrefixPairedServer)
+	peerObxID := constants.MustNewPrefixedID(constants.PrefixPeerOutbox)
+	peerLnkID := constants.MustNewPrefixedID(constants.PrefixPeerLink)
+	peerAlwID := constants.MustNewPrefixedID(constants.PrefixPeerAllowance)
 
 	must := func(table string, err error) {
 		t.Helper()
@@ -407,6 +411,39 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		Key: "theme", ValueJSON: `"dark"`, Revision: 1, UpdatedAt: now,
 	}))
 
+	// 12. paired_servers, peer_outbox, peer_mutation_receipts, peer_links, peer_allowances
+	peerInbID := constants.MustNewPrefixedID(constants.PrefixInboxItem)
+	must("inbox_items(peer_ask)", q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+		ID: peerInbID, Kind: "peer_ask", BotID: botID, Title: "Remote peer ask", PayloadJSON: `{}`, CreatedAt: now,
+	}))
+	must("paired_servers", q.PairedServer.WithContext(ctx).Create(&model.PairedServer{
+		ID: peerSrvID, ServerID: "srv_remote_01", Name: "WinDesktop",
+		PublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", Fingerprint: "AAAAAAAAAAA",
+		InboundTokenHash: "inb_hash_1", OutboundTokenCipher: "cipher_1",
+		TrustRevision: 1, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("peer_outbox", q.PeerOutbox.WithContext(ctx).Create(&model.PeerOutbox{
+		ID: peerObxID, PeerID: peerSrvID, ConversationKey: "conv_1", RequestID: "req_1",
+		Method: "peer.mail.deliver", PayloadJSON: `{"body":"hi"}`, Status: "pending",
+		ExpiresAt: "2099-01-01T00:00:00.000Z", CreatedAt: now, UpdatedAt: now,
+	}))
+	must("peer_mutation_receipts", q.PeerMutationReceipt.WithContext(ctx).Create(&model.PeerMutationReceipt{
+		CallerServerID: "srv_remote_01", RequestID: "req_1", Method: "peer.mail.deliver",
+		PayloadHash: "sha256_1", StatusCode: 200, ResponseJSON: `{"ok":true}`,
+		CreatedAt: now, ExpiresAt: "2099-01-01T00:00:00.000Z",
+	}))
+	must("peer_links", q.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+		ID: peerLnkID, PeerID: peerSrvID, PeerServerID: "srv_remote_01",
+		Direction: "inbound", Kind: "delegate", OriginHop: 1, ConversationKey: "conv_1",
+		LocalBotID: &botID, LocalSessionID: &sessID, WorkItemID: &item1ID, InboxItemID: &peerInbID,
+		State: "pending_approval", Freshness: "live", StopOwed: 0,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	must("peer_allowances", q.PeerAllowance.WithContext(ctx).Create(&model.PeerAllowance{
+		ID: peerAlwID, PeerFingerprint: "AAAAAAAAAAA", LocalBotID: botID,
+		Policy: "always_allow", CreatedAt: now, UpdatedAt: now,
+	}))
+
 	// Verify every table has >= 1 row via ReaderDB and 0 FK violations.
 	for _, tbl := range expectedModelTables(t) {
 		var count int64
@@ -545,6 +582,25 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 				return q.ConnectorAuditLog.WithContext(ctx).Create(&model.ConnectorAuditLog{
 					ID: constants.MustNewPrefixedID(constants.PrefixConnectorAudit), ConnectorKind: "github",
 					BotID: botID, BotName: "Developer", Operation: "status", Outcome: "unknown", CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "peer_links rejects origin_hop > 1",
+			fn: func() error {
+				return q.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+					ID: constants.MustNewPrefixedID(constants.PrefixPeerLink), PeerID: peerSrvID,
+					PeerServerID: "srv_remote_01", Direction: "inbound", Kind: "mail",
+					OriginHop: 2, State: "running", Freshness: "live", CreatedAt: now, UpdatedAt: now,
+				})
+			},
+		},
+		{
+			name: "peer_allowances rejects invalid policy",
+			fn: func() error {
+				return q.PeerAllowance.WithContext(ctx).Create(&model.PeerAllowance{
+					ID: constants.MustNewPrefixedID(constants.PrefixPeerAllowance), PeerFingerprint: "BBBBBBBBBBB",
+					LocalBotID: "*", Policy: "super_trust", CreatedAt: now, UpdatedAt: now,
 				})
 			},
 		},
@@ -807,7 +863,12 @@ var _ = func(q *query.Query) {
 	_ = q.MemoryTidyRun
 	_ = q.OutboxItem
 	_ = q.PairedDevice
+	_ = q.PairedServer
 	_ = q.PairingSession
+	_ = q.PeerAllowance
+	_ = q.PeerLink
+	_ = q.PeerMutationReceipt
+	_ = q.PeerOutbox
 	_ = q.Project
 	_ = q.RetiredWorktreeName
 	_ = q.RunQueueItem

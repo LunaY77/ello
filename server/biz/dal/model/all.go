@@ -57,6 +57,12 @@ func AllModels() []any {
 		// Devices & Pairing
 		PairedDevice{},
 		PairingSession{},
+		// Peer Federation
+		PairedServer{},
+		PeerOutbox{},
+		PeerMutationReceipt{},
+		PeerLink{},
+		PeerAllowance{},
 		// System
 		ChangeEvent{},
 		IdempotencyKey{},

@@ -2624,6 +2624,146 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/peers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List paired peer servers
+     * @description List paired peer servers. Returns paired servers with connection status, freshness, trust revision, and cached remote Bots.
+     */
+    get: operations['PeerService_ListPeers'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/bots': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List aggregated Bots across local and paired peer servers
+     * @description List aggregated Bots across local and paired peer servers. Combines local Bots with cached or live peer Bots and freshness annotations.
+     */
+    get: operations['PeerService_ListPeerBots'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/codes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create a one-time peer server pairing invite
+     * @description Create a one-time peer server pairing invite. Issues an expiring ello://pair?v=1&...&r=p URI with automatic Tailscale or LAN address detection.
+     */
+    post: operations['PeerService_CreatePeerInvite'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/exchange': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Exchange mutual Ed25519 peer pairing proof
+     * @description Exchange mutual Ed25519 peer pairing proof. Atomically consumes a paired_server pairing code after verifying the initiator's Ed25519 signature.
+     */
+    post: operations['PeerService_ExchangePeer'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/join': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Join a remote peer server via pairing URI
+     * @description Join a remote peer server via pairing URI. Executes mutual Ed25519 challenge-signature verification and establishes bidirectional peer credentials.
+     */
+    post: operations['PeerService_JoinPeer'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/{peer_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Revoke a paired peer server
+     * @description Revoke a paired peer server. Increments trust_revision, disconnects active WebSocket tunnels with 4401, and fails pending peer_links fail-closed.
+     */
+    delete: operations['PeerService_RevokePeer'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/peers/{peer_id}/allowances': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Configure inbound allowance policy for a paired peer
+     * @description Configure inbound allowance policy for a paired peer. Sets always_allow, ask, or deny for a specific local Bot or all local Bots.
+     */
+    post: operations['PeerService_SetPeerAllowance'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/projects': {
     parameters: {
       query?: never;
@@ -4526,6 +4666,22 @@ export interface components {
       link_kind?: components['schemas']['WorkItemLinkKind'];
       target_ref?: string;
     };
+    /** @description AggregatedPeerBotView represents a local or remote Bot entry with peer freshness metadata. */
+    AggregatedPeerBotView: {
+      default_harness_id: string;
+      enabled: boolean;
+      freshness: string;
+      id: string;
+      is_local: boolean;
+      last_seen_at?: string | null;
+      name: string;
+      paused: boolean;
+      peer_id: string;
+      peer_name: string;
+      peer_status: string;
+      role: string;
+      server_id: string;
+    };
     /** @description AgyAuthCancelRequest cancels an active Antigravity login flow. */
     AgyAuthCancelRequest: {
       flow_id?: string;
@@ -4670,10 +4826,12 @@ export interface components {
       from_session_id?: string | null;
       item_id?: string | null;
       new_session?: boolean;
+      on_peer?: string | null;
       payload?: {
         [key: string]: unknown;
       } | null;
       question?: string;
+      queue_if_offline?: boolean;
       session_id?: string | null;
       swarm_id?: string | null;
       thread_id?: string | null;
@@ -4687,8 +4845,12 @@ export interface components {
     };
     /** @description AskBotMailResponse reports peer question delivery and optional inline reply. */
     AskBotMailResponse: {
+      freshness?: string | null;
       message: components['schemas']['BotMessageView'];
       ok: boolean;
+      peer_id?: string | null;
+      peer_link_id?: string | null;
+      peer_status?: string | null;
       reply?: components['schemas']['BotMessageView'] | null;
       status: string;
       target_active_run_id?: string | null;
@@ -5547,6 +5709,8 @@ export interface components {
     CancelDelegationRequest: {
       from_bot_id?: string | null;
       from_session_id?: string | null;
+      on_peer?: string | null;
+      queue_if_offline?: boolean;
       reason?: string | null;
       swarm_id?: string | null;
       task_id?: string;
@@ -5555,10 +5719,13 @@ export interface components {
     CancelDelegationResponse: {
       dispatch?: components['schemas']['SwarmDispatchView'] | null;
       dispatch_id?: string | null;
+      freshness?: string | null;
       ok: boolean;
+      peer_link_id?: string | null;
       reason?: string | null;
       run_cancelled: boolean;
       status: string;
+      stop_owed?: boolean;
       task?: components['schemas']['SwarmTaskView'] | null;
       task_id: string;
     };
@@ -6049,6 +6216,14 @@ export interface components {
       /** Format: int32 */
       ttl_seconds?: number | null;
     };
+    /** @description CreatePeerInviteRequest binds POST /v1/peers/codes. */
+    CreatePeerInviteRequest: {
+      endpoint?: string | null;
+      label?: string | null;
+      transport_hint?: string | null;
+      /** Format: int32 */
+      ttl_seconds?: number | null;
+    };
     /** @description CreateRunScoreRequest records a local run score audit entry and forwards to Langfuse. */
     CreateRunScoreRequest: {
       comment?: string | null;
@@ -6141,6 +6316,10 @@ export interface components {
       delivery_disposition?: string | null;
       dispatch: components['schemas']['SwarmDispatchView'];
       event_wait_id?: string | null;
+      freshness?: string | null;
+      peer_id?: string | null;
+      peer_link_id?: string | null;
+      peer_status?: string | null;
       session_reuse_mode?: string | null;
       target: components['schemas']['ResolvedPeerTargetView'];
       task: components['schemas']['SwarmTaskView'];
@@ -6153,6 +6332,8 @@ export interface components {
       /** Format: int64 */
       max_attempts?: number;
       model?: string | null;
+      on_peer?: string | null;
+      queue_if_offline?: boolean;
       spec?: {
         [key: string]: unknown;
       } | null;
@@ -6170,6 +6351,7 @@ export interface components {
       caller_session_id?: string | null;
       /** Format: int32 */
       limit?: number | null;
+      on_peer?: string | null;
       status?: string | null;
       swarm_id?: string | null;
       task_id?: string | null;
@@ -6473,6 +6655,8 @@ export interface components {
       harness_id?: string | null;
       instruction?: string | null;
       model?: string | null;
+      on_peer?: string | null;
+      queue_if_offline?: boolean;
       reason?: string | null;
       swarm_id?: string | null;
       task_id?: string;
@@ -6490,7 +6674,11 @@ export interface components {
       delivery_disposition?: string | null;
       dispatch: components['schemas']['SwarmDispatchView'];
       event_wait_id?: string | null;
+      freshness?: string | null;
       ok: boolean;
+      peer_id?: string | null;
+      peer_link_id?: string | null;
+      peer_status?: string | null;
       session_reuse_mode?: string | null;
       task: components['schemas']['SwarmTaskView'];
       task_id?: string | null;
@@ -7050,6 +7238,19 @@ export interface components {
       | 'superseded'
       | 'ignored'
       | 'expired';
+    /** @description JoinPeerRequest binds POST /v1/peers/join. */
+    JoinPeerRequest: {
+      advertise_endpoint?: string | null;
+      name?: string | null;
+      trust?: boolean;
+      uri?: string;
+    };
+    /** @description JoinPeerResponse reports the mutually paired server after POST /v1/peers/join. */
+    JoinPeerResponse: {
+      ok: boolean;
+      peer: components['schemas']['PairedServerView'];
+      trusted: boolean;
+    };
     /** @enum {string} */
     KanbanStatus: 'todo' | 'in_progress' | 'in_review' | 'done';
     /** @description LinkedRef represents an external PR or Issue reference attached to a Worktree. */
@@ -7301,6 +7502,27 @@ export interface components {
     };
     /** @description OrchestrateEmptyResponse represents an empty HTTP 204 No Content response. */
     OrchestrateEmptyResponse: Record<string, never>;
+    /** @description PairedServerView exposes a paired peer server without secret tokens or hashes. */
+    PairedServerView: {
+      cached_bots: components['schemas']['PeerCachedBotSummary'][];
+      cached_bots_at?: string | null;
+      created_at: string;
+      disconnected_at?: string | null;
+      endpoint?: string | null;
+      fingerprint: string;
+      freshness: string;
+      id: string;
+      last_seen_at?: string | null;
+      name: string;
+      public_key: string;
+      revoked_at?: string | null;
+      server_id: string;
+      status: string;
+      tailscale_node?: string | null;
+      transport_hint: string;
+      /** Format: int64 */
+      trust_revision: number;
+    };
     /** @description PairingCodeResponse is returned by POST /v1/pairing/codes. */
     PairingCodeResponse: {
       code_preview: string;
@@ -7370,8 +7592,77 @@ export interface components {
       title?: string | null;
       worktree_id?: string | null;
     };
+    /** @description PeerAllowanceResponse wraps an updated peer allowance rule. */
+    PeerAllowanceResponse: {
+      allowance: components['schemas']['PeerAllowanceView'];
+      ok: boolean;
+    };
+    /** @description PeerAllowanceView describes a stored inbound peer allowance rule. */
+    PeerAllowanceView: {
+      created_at: string;
+      id: string;
+      local_bot_id: string;
+      peer_fingerprint: string;
+      peer_id: string;
+      policy: string;
+      updated_at: string;
+    };
+    /** @description PeerBotDirectoryResponse returns aggregated local and paired-peer Bots for --all-peers. */
+    PeerBotDirectoryResponse: {
+      items: components['schemas']['AggregatedPeerBotView'][];
+    };
+    /** @description PeerCachedBotSummary summarizes a remote Bot cached from a paired Ello server. */
+    PeerCachedBotSummary: {
+      default_harness_id: string;
+      enabled: boolean;
+      id: string;
+      name: string;
+      paused: boolean;
+      role: string;
+    };
+    /** @description PeerExchangeRequest carries the initiator's Ed25519 challenge-signed identity on POST /v1/peers/exchange. */
+    PeerExchangeRequest: {
+      bots?: components['schemas']['PeerCachedBotSummary'][];
+      challenge?: string;
+      code?: string;
+      endpoint?: string | null;
+      inbound_token?: string;
+      public_key?: string;
+      server_id?: string;
+      server_name?: string;
+      signature?: string;
+    };
+    /** @description PeerExchangeResponse returns the responder's mutual Ed25519 proof and tunnel credentials. */
+    PeerExchangeResponse: {
+      bots: components['schemas']['PeerCachedBotSummary'][];
+      endpoint?: string | null;
+      fingerprint: string;
+      inbound_token: string;
+      peer_id: string;
+      public_key: string;
+      server_id: string;
+      server_name: string;
+      signature: string;
+      /** Format: int64 */
+      trust_revision: number;
+    };
+    /** @description PeerInviteResponse is returned with HTTP 201 Created by POST /v1/peers/codes. */
+    PeerInviteResponse: {
+      code_preview: string;
+      endpoint: string;
+      expires_at: string;
+      label?: string | null;
+      pair_id: string;
+      role: string;
+      transport_hint: string;
+      uri: string;
+    };
     /** @enum {string} */
     PeerKind: 'dm' | 'group';
+    /** @description PeerListResponse returns paired servers from GET /v1/peers. */
+    PeerListResponse: {
+      items: components['schemas']['PairedServerView'][];
+    };
     /** @description PendingApprovalSummary describes a pending user approval blocking a Swarm task session. */
     PendingApprovalSummary: {
       created_at: string;
@@ -8030,6 +8321,18 @@ export interface components {
       session_id: string;
       status: components['schemas']['RunStatus'];
     };
+    /** @description RevokePeerResponse reports revocation, WS 4401 kick count, and fail-closed peer_links count. */
+    RevokePeerResponse: {
+      /** Format: int32 */
+      failed_links: number;
+      /** Format: int32 */
+      kicked_connections: number;
+      ok: boolean;
+      peer_id: string;
+      server_id: string;
+      /** Format: int64 */
+      trust_revision: number;
+    };
     /** @description RewindSessionRequest non-destructively rewinds a session DAG before a node. */
     RewindSessionRequest: {
       before_node_id?: string;
@@ -8158,9 +8461,11 @@ export interface components {
       item_id?: string | null;
       kind?: string;
       new_session?: boolean;
+      on_peer?: string | null;
       payload?: {
         [key: string]: unknown;
       } | null;
+      queue_if_offline?: boolean;
       session_id?: string | null;
       swarm_id?: string | null;
       thread_id?: string | null;
@@ -8176,8 +8481,12 @@ export interface components {
       created_session: boolean;
       delivered: boolean;
       delivery_disposition?: string | null;
+      freshness?: string | null;
       message?: components['schemas']['BotMessageView'] | null;
       ok: boolean;
+      peer_id?: string | null;
+      peer_link_id?: string | null;
+      peer_status?: string | null;
       recorded: boolean;
       resolved_to_session_id?: string | null;
       routing_note?: string | null;
@@ -8328,6 +8637,11 @@ export interface components {
       };
       revision: string;
     };
+    /** @description SetPeerAllowanceRequest binds POST /v1/peers/:peer_id/allowances. */
+    SetPeerAllowanceRequest: {
+      bot?: string | null;
+      policy?: string;
+    };
     /** @description ShareWorkItemRequest grants another Bot explicit read or write visibility on a work item. */
     ShareWorkItemRequest: {
       access?: components['schemas']['WorkItemShareAccess'];
@@ -8420,6 +8734,8 @@ export interface components {
       /** Format: int64 */
       max_attempts?: number;
       model?: string | null;
+      on_peer?: string | null;
+      queue_if_offline?: boolean;
       spec?: {
         [key: string]: unknown;
       } | null;
@@ -8440,8 +8756,12 @@ export interface components {
     StartDelegationResponse: {
       dispatch?: components['schemas']['SwarmDispatchView'] | null;
       event_wait_id?: string | null;
+      freshness?: string | null;
       items: components['schemas']['DelegationSpawnResult'][];
       ok: boolean;
+      peer_id?: string | null;
+      peer_link_id?: string | null;
+      peer_status?: string | null;
       session_reuse_mode?: string | null;
       swarm_id: string;
       task?: components['schemas']['SwarmTaskView'] | null;
@@ -8508,14 +8828,18 @@ export interface components {
       coordinator_session_id: string;
       coordinator_wake?: components['schemas']['CoordinatorWakeView'] | null;
       created_at: string;
+      freshness?: string | null;
       id: string;
       last_progress_at?: string | null;
       origin_bot_id?: string | null;
       origin_bot_name?: string | null;
+      peer_id?: string | null;
+      peer_name?: string | null;
       /** Format: int32 */
       pending_approval_count: number;
       pending_approvals?: components['schemas']['PendingApprovalSummary'][];
       progress_summary?: string | null;
+      reconnect_deadline_at?: string | null;
       result?: {
         [key: string]: unknown;
       } | null;
@@ -8525,6 +8849,7 @@ export interface components {
         [key: string]: unknown;
       };
       status: components['schemas']['SwarmTaskStatus'];
+      stop_owed?: boolean;
       swarm_id: string;
       title: string;
       updated_at: string;
@@ -13664,6 +13989,177 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['PairingExchangeResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_ListPeers: {
+    parameters: {
+      query?: {
+        include_revoked?: boolean | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PeerListResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_ListPeerBots: {
+    parameters: {
+      query?: {
+        include_offline?: boolean | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PeerBotDirectoryResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_CreatePeerInvite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CreatePeerInviteRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PeerInviteResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_ExchangePeer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PeerExchangeRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PeerExchangeResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_JoinPeer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['JoinPeerRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['JoinPeerResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_RevokePeer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        peer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RevokePeerResponse'];
+        };
+      };
+      default: components['responses']['DefaultError'];
+    };
+  };
+  PeerService_SetPeerAllowance: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        peer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['SetPeerAllowanceRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PeerAllowanceResponse'];
         };
       };
       default: components['responses']['DefaultError'];

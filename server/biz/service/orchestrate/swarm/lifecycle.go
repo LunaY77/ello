@@ -505,8 +505,30 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 		}
 	}
 
+	taskIDs := make([]string, len(runningRows))
+	for i, r := range runningRows {
+		taskIDs[i] = r.ID
+	}
+	outboundPeerTasks := make(map[string]bool)
+	if len(taskIDs) > 0 {
+		pl := s.db.ReaderQuery.PeerLink
+		if links, lErr := pl.WithContext(ctx).
+			Select(pl.LocalRefID).
+			Where(pl.Direction.Eq("outbound"), pl.Kind.Eq("delegate"), pl.LocalRefID.In(taskIDs...)).
+			Find(); lErr == nil {
+			for _, l := range links {
+				outboundPeerTasks[l.LocalRefID] = true
+			}
+		}
+	}
+
 	var recoveredIDs []string
 	for _, row := range runningRows {
+		if outboundPeerTasks[row.ID] {
+			// Outbound federated tasks execute on a paired server and are
+			// governed by peer_links reconnect grace windows rather than local runs.
+			continue
+		}
 		sid := ""
 		if row.AssignedSessionID != nil {
 			sid = strings.TrimSpace(*row.AssignedSessionID)

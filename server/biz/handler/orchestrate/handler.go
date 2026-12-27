@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -30,17 +31,19 @@ type Config struct {
 	Mailbox      *mailbox.Service
 	Automation   *automation.Engine
 	EventWaits   *eventwait.Service
+	Peer         *peersvc.Service
 	DrainChecker middleware.DrainChecker
 	Redactor     orchports.SecretRedactor
 }
 
 // Handler wires the unified control-plane routes to
-// biz/service/orchestrate/{swarm,mailbox,automation,eventwait}.
+// biz/service/orchestrate/{swarm,mailbox,automation,eventwait} and peer federation.
 type Handler struct {
 	swarm        *swarm.Service
 	mailbox      *mailbox.Service
 	automation   *automation.Engine
 	eventWaits   *eventwait.Service
+	peer         *peersvc.Service
 	drainChecker middleware.DrainChecker
 	redactor     orchports.SecretRedactor
 }
@@ -52,6 +55,7 @@ func NewHandler(cfg Config) *Handler {
 		mailbox:      cfg.Mailbox,
 		automation:   cfg.Automation,
 		eventWaits:   cfg.EventWaits,
+		peer:         cfg.Peer,
 		drainChecker: cfg.DrainChecker,
 		redactor:     cfg.Redactor,
 	}

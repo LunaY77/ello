@@ -56,7 +56,7 @@ func run(args []string, stdout, _ io.Writer) error {
 
 	_, _ = fmt.Fprintf(
 		stdout,
-		"archcheck PASSED: %d/%d DI handlers verified, 0 violations, OpenAPI/CLI/node isolation and zero-stub checks green.\n",
+		"archcheck PASSED: %d/%d DI handlers verified, 0 violations, OpenAPI/CLI isolation and zero-stub checks green.\n",
 		len(diHandlerPkgs),
 		len(diHandlerPkgs),
 	)

@@ -3,19 +3,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
-
-const serverModulePrefix = "github.com/LunaY77/ello/server/"
 
 // Split tokens so archcheck itself does not trigger its own stub scanner.
 var forbiddenStubPatterns = []*regexp.Regexp{
@@ -38,14 +33,6 @@ var cliForbiddenDeps = []string{
 	"google.golang.org/genai",
 }
 
-var nodeForbiddenImportPrefixes = []string{
-	"github.com/LunaY77/ello/server/biz/dal",
-	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub",
-	"gorm.io/",
-	"github.com/ncruces/go-sqlite3",
-	"github.com/cloudwego/hertz",
-}
-
 type openAPIDocument struct {
 	OpenAPI    string                            `json:"openapi"`
 	Paths      map[string]map[string]interface{} `json:"paths"`
@@ -55,18 +42,11 @@ type openAPIDocument struct {
 // ScanIsolation enforces repository-level contract and isolation invariants:
 //   - Canonical docs/openapi.json is valid OpenAPI 3.x with non-empty operations and zero /internal/ routes
 //   - cli/go.mod has zero dependency on server/ or heavy backend packages
-//   - cmd/ello-node has zero direct or transitive dependency on hostbridge/hub, SQLite, GORM, Hertz, or biz/dal
 //   - server/ and cli/ production Go files contain zero stub/placeholder markers
 func ScanIsolation(repoRoot, serverRoot string) ([]Finding, error) {
 	var findings []Finding
 	findings = append(findings, checkOpenAPIContract(repoRoot)...)
 	findings = append(findings, checkCLIGoModIsolation(repoRoot)...)
-
-	nodeFindings, err := checkNodeStatelessIsolation(serverRoot)
-	if err != nil {
-		return nil, err
-	}
-	findings = append(findings, nodeFindings...)
 
 	stubFindings, err := checkZeroStubs(repoRoot, serverRoot)
 	if err != nil {
@@ -264,95 +244,6 @@ func checkCLIGoModIsolation(repoRoot string) []Finding {
 		}
 	}
 	return findings
-}
-
-// checkNodeStatelessIsolation walks cmd/ello-node and all transitive local
-// server packages it imports to guarantee zero hostbridge/hub, SQLite, GORM,
-// Hertz, or biz/dal dependencies in the stateless execution node binary.
-func checkNodeStatelessIsolation(serverRoot string) ([]Finding, error) {
-	nodeDir := filepath.Join(serverRoot, "cmd", "ello-node")
-	if _, err := os.Stat(nodeDir); os.IsNotExist(err) {
-		return nil, nil
-	}
-	fset := token.NewFileSet()
-	visited := make(map[string]bool)
-	queue := []string{"cmd/ello-node"}
-	var findings []Finding
-
-	for len(queue) > 0 {
-		pkgRel := queue[0]
-		queue = queue[1:]
-		if visited[pkgRel] {
-			continue
-		}
-		visited[pkgRel] = true
-
-		pkgFindings, nextPkgs, err := inspectNodePkgImports(fset, serverRoot, pkgRel)
-		if err != nil {
-			return nil, err
-		}
-		findings = append(findings, pkgFindings...)
-		for _, next := range nextPkgs {
-			if !visited[next] {
-				queue = append(queue, next)
-			}
-		}
-	}
-	return findings, nil
-}
-
-func inspectNodePkgImports(fset *token.FileSet, serverRoot, pkgRel string) ([]Finding, []string, error) {
-	dir := filepath.Join(serverRoot, filepath.FromSlash(pkgRel))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil, nil
-		}
-		return nil, nil, fmt.Errorf("read package dir %s: %w", pkgRel, err)
-	}
-	var (
-		findings []Finding
-		nextPkgs []string
-	)
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-			continue
-		}
-		filePath := filepath.Join(dir, e.Name())
-		astFile, pErr := parser.ParseFile(fset, filePath, nil, parser.ImportsOnly)
-		if pErr != nil {
-			return nil, nil, fmt.Errorf("parse imports %s/%s: %w", pkgRel, e.Name(), pErr)
-		}
-		fileRel := pkgRel + "/" + e.Name()
-		for _, spec := range astFile.Imports {
-			impPath, uErr := strconv.Unquote(spec.Path.Value)
-			if uErr != nil {
-				continue
-			}
-			if forbidden, ok := matchNodeForbiddenImport(impPath); ok {
-				findings = append(findings, Finding{
-					Rule:   ruleNodeIsolation,
-					File:   fileRel,
-					Count:  1,
-					Detail: fmt.Sprintf("ello-node dependency graph imports forbidden package %q (matched %q)", impPath, forbidden),
-				})
-				continue
-			}
-			if strings.HasPrefix(impPath, serverModulePrefix) {
-				nextPkgs = append(nextPkgs, strings.TrimPrefix(impPath, serverModulePrefix))
-			}
-		}
-	}
-	return findings, nextPkgs, nil
-}
-
-func matchNodeForbiddenImport(impPath string) (string, bool) {
-	for _, prefix := range nodeForbiddenImportPrefixes {
-		if impPath == prefix || strings.HasPrefix(impPath, prefix) {
-			return prefix, true
-		}
-	}
-	return "", false
 }
 
 func checkZeroStubs(repoRoot, serverRoot string) ([]Finding, error) {

@@ -17,7 +17,7 @@ go-check:
 openapi:
 	bash server/script/gen_idl.sh
 
-# 编译三二进制产物（ello-server、ello、ello-node；CGO_ENABLED=0，禁用 UPX）
+# 编译双二进制产物（ello-server、ello；CGO_ENABLED=0，禁用 UPX）
 build:
 	bash server/script/build.sh
 

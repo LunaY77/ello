@@ -1,5 +1,5 @@
 // Package configs loads and validates YAML and environment configuration for
-// ello-server and ello-node.
+// ello-server.
 package configs
 
 import (
@@ -25,7 +25,8 @@ type Config struct {
 	Log       LogConfig       `yaml:"log"`
 }
 
-// ServerConfig configures the Hertz HTTP/SSE/WS listener.
+// ServerConfig configures the Hertz HTTP/SSE/WS listener and optional local
+// Tailscale WhoIs verification parameters.
 type ServerConfig struct {
 	Addr                   string `yaml:"addr"`
 	Mode                   string `yaml:"mode"`
@@ -33,6 +34,8 @@ type ServerConfig struct {
 	ReadTimeoutMS          int    `yaml:"read_timeout_ms"`
 	WriteTimeoutMS         int    `yaml:"write_timeout_ms"`
 	MaxBodyBytes           int64  `yaml:"max_body_bytes"`
+	TailscaleWhoIs         bool   `yaml:"tailscale_whois"`
+	TailscaleSocket        string `yaml:"tailscale_socket"`
 }
 
 // DatabaseConfig configures explicit SQLite WAL WriterDB and ReaderDB pools.

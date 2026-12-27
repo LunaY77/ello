@@ -1,13 +1,13 @@
 //go:build live_l1
 
 // Package live_test implements Ello's L1 headless compiled-binary regression
-// suite. Every test drives the real compiled ello-server, ello, and ello-node
-// binaries purely as black-box OS processes over HTTP, SSE, WebSocket, and
-// CLI stdio with zero server/biz imports and zero mocks.
+// suite. Every test drives the real compiled ello-server and ello binaries
+// purely as black-box OS processes over HTTP, SSE, WebSocket, and CLI stdio
+// with zero server/biz imports and zero mocks.
 //
 // Isolation & cleanup invariants:
 //   - Binary discovery prefers prebuilt artifacts from ELLO_BIN_DIR (handling
-//     Windows .exe suffixes automatically) and falls back to building all three
+//     Windows .exe suffixes automatically) and falls back to building both
 //     decoupled CGO_ENABLED=0 binaries once into a temporary directory cleaned
 //     up in TestMain.
 //   - Every server instance runs inside an isolated temporary ELLO_HOME with a
@@ -50,7 +50,6 @@ const (
 type binarySet struct {
 	Server string
 	CLI    string
-	Node   string
 }
 
 var (
@@ -68,10 +67,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// resolveBinaries returns paths to the compiled ello-server, ello, and
-// ello-node binaries. When ELLO_BIN_DIR is set, all three binaries are loaded
-// directly from that directory; otherwise they are compiled on demand once per
-// test process with CGO_ENABLED=0.
+// resolveBinaries returns paths to the compiled ello-server and ello binaries.
+// When ELLO_BIN_DIR is set, both binaries are loaded directly from that
+// directory; otherwise they are compiled on demand once per test process with
+// CGO_ENABLED=0.
 func resolveBinaries(t *testing.T) binarySet {
 	t.Helper()
 	resolveBinsOnce.Do(func() {
@@ -85,12 +84,10 @@ func resolveBinaries(t *testing.T) binarySet {
 			candidate := binarySet{
 				Server: filepath.Join(absDir, "ello-server"+ext),
 				CLI:    filepath.Join(absDir, "ello"+ext),
-				Node:   filepath.Join(absDir, "ello-node"+ext),
 			}
 			for name, path := range map[string]string{
 				"ello-server": candidate.Server,
 				"ello":        candidate.CLI,
-				"ello-node":   candidate.Node,
 			} {
 				fi, statErr := os.Stat(path)
 				if statErr != nil {
@@ -123,7 +120,6 @@ func resolveBinaries(t *testing.T) binarySet {
 		out := binarySet{
 			Server: filepath.Join(tmpDir, "ello-server"+ext),
 			CLI:    filepath.Join(tmpDir, "ello"+ext),
-			Node:   filepath.Join(tmpDir, "ello-node"+ext),
 		}
 		buildTargets := []struct {
 			dir string
@@ -131,7 +127,6 @@ func resolveBinaries(t *testing.T) binarySet {
 			pkg string
 		}{
 			{dir: serverDir, out: out.Server, pkg: "./cmd/ello-server"},
-			{dir: serverDir, out: out.Node, pkg: "./cmd/ello-node"},
 			{dir: cliDir, out: out.CLI, pkg: "./cmd/ello"},
 		}
 		for _, target := range buildTargets {
@@ -395,7 +390,7 @@ func waitForReadyFile(readyPath string, waitDone <-chan struct{}, timeout time.D
 // minimalSystemEnv filters the host environment down to a strict minimal OS
 // allowlist (case-insensitive for Windows compatibility) so no host API keys,
 // LLM provider endpoints, proxies, connectors, or developer credentials can
-// ever leak into spawned ello-server, ello, ello-node, or git child processes.
+// ever leak into spawned ello-server, ello, or git child processes.
 func minimalSystemEnv(base []string) []string {
 	allowedExact := map[string]struct{}{
 		"PATH":                 {},

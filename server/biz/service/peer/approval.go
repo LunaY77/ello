@@ -1,0 +1,259 @@
+package peer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// PeerAskAllowanceScope constants accepted when resolving a kind="peer_ask" card.
+const (
+	PeerAskDecisionAllowOnce   = "allow_once"
+	PeerAskDecisionAlwaysAllow = "always_allow"
+	PeerAskDecisionDeny        = "deny"
+)
+
+func (s *Service) lookupInboundPolicy(ctx context.Context, peerFingerprint, localBotID string) string {
+	pa := s.db.ReaderQuery.PeerAllowance
+	if localBotID != "" {
+		row, err := pa.WithContext(ctx).
+			Where(pa.PeerFingerprint.Eq(peerFingerprint), pa.LocalBotID.Eq(localBotID)).
+			First()
+		if err == nil && row != nil {
+			return row.Policy
+		}
+	}
+	wildcard, err := pa.WithContext(ctx).
+		Where(pa.PeerFingerprint.Eq(peerFingerprint), pa.LocalBotID.Eq("*")).
+		First()
+	if err == nil && wildcard != nil {
+		return wildcard.Policy
+	}
+	return policyAsk
+}
+
+func (s *Service) createPeerAskCardInTx(
+	ctx context.Context,
+	tx *query.Query,
+	peerRow *model.PairedServer,
+	localBot *model.Bot,
+	link *model.PeerLink,
+	requestKind string,
+	remoteSender string,
+	rawTitle string,
+	rawSummary string,
+	nowISO string,
+) (*model.InboxItem, dal.OutboxEvent, error) {
+	safePeerName := SanitizePeerPlainText(peerRow.Name, 80, true)
+	safeSender := SanitizePeerPlainText(remoteSender, 80, true)
+	if safeSender == "" {
+		safeSender = "remote-bot"
+	}
+	safeSubject := SanitizePeerPlainText(rawTitle, 160, true)
+	if safeSubject == "" {
+		safeSubject = requestKind
+	}
+	cardTitle := fmt.Sprintf("Peer %s (%s) requests %s on %s: %s",
+		safePeerName, safeSender, requestKind, localBot.Name, safeSubject)
+	cardTitle = SanitizePeerPlainText(cardTitle, 240, true)
+	safeSummary := SanitizePeerPlainText(rawSummary, 600, false)
+
+	payloadStruct := inbox.PeerAskPayload{
+		PeerLinkID:      link.ID,
+		PeerID:          peerRow.ID,
+		PeerServerID:    peerRow.ServerID,
+		PeerName:        safePeerName,
+		PeerFingerprint: peerRow.Fingerprint,
+		RemoteBotName:   safeSender,
+		RequestKind:     requestKind,
+		TargetBotID:     localBot.ID,
+		TargetBotName:   localBot.Name,
+		Subject:         safeSubject,
+		Preview:         safeSummary,
+	}
+	normPayload, err := inbox.MarshalCanonicalJSON(payloadStruct)
+	if err != nil {
+		return nil, dal.OutboxEvent{}, err
+	}
+	digest, err := inbox.ComputeArgsHash(inbox.KindPeerAsk, json.RawMessage(normPayload))
+	if err != nil {
+		return nil, dal.OutboxEvent{}, err
+	}
+	inbID := ""
+	if link.InboxItemID != nil && *link.InboxItemID != "" {
+		inbID = *link.InboxItemID
+	} else {
+		return nil, dal.OutboxEvent{}, errors.New("peer_ask link missing preallocated inbox_item_id")
+	}
+
+	inbRow := &model.InboxItem{
+		ID:          inbID,
+		Kind:        string(inbox.KindPeerAsk),
+		State:       string(inbox.StatePending),
+		BotID:       localBot.ID,
+		Title:       cardTitle,
+		Summary:     safeSummary,
+		PayloadJSON: string(normPayload),
+		ArgsHash:    &digest,
+		Revision:    1,
+		CreatedAt:   nowISO,
+	}
+	if err := tx.InboxItem.WithContext(ctx).Create(inbRow); err != nil {
+		return nil, dal.OutboxEvent{}, err
+	}
+	rev := int64(1)
+	ev := dal.OutboxEvent{
+		Entity:   "inbox",
+		Action:   dal.ChangeActionCreated,
+		EntityID: inbID,
+		Scope:    map[string]string{"bot_id": localBot.ID},
+		Revision: &rev,
+		Patch: inbox.CreatedPatch{
+			Kind:  inbox.KindPeerAsk,
+			State: inbox.StatePending,
+			Title: cardTitle,
+		},
+	}
+	return inbRow, ev, nil
+}
+
+// ResolvePeerAskInbox atomically resolves a pending kind="peer_ask" inbox card
+// using host/UI credentials (RoleAgentRun is blocked at the route boundary):
+//   - "allow" / "allow_once": approves and immediately executes the deferred
+//     inbound mail or delegation request.
+//   - "always_allow": persists a permanent always_allow rule in peer_allowances
+//     for (peer_fingerprint, target_bot_id) and executes the deferred request.
+//   - "deny": rejects the deferred request, marks peer_links failed, and
+//     enqueues a deterministic rejection notification back to the calling peer.
+func (s *Service) ResolvePeerAskInbox(
+	ctx context.Context,
+	itemID string,
+	in inbox.ResolveInput,
+) (*inbox.ResolutionResult, error) {
+	if s.cfg.Inbox == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Inbox service is not configured.")
+	}
+	res, err := s.cfg.Inbox.Resolve(ctx, itemID, in)
+	if err != nil {
+		return nil, err
+	}
+
+	var parsedDec struct {
+		Decision      string `json:"decision"`
+		RememberScope string `json:"remember_scope"`
+	}
+	_ = json.Unmarshal(res.Resolution, &parsedDec)
+
+	pl := s.db.ReaderQuery.PeerLink
+	link, err := pl.WithContext(ctx).Where(pl.InboxItemID.Eq(itemID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return res, nil
+		}
+		return nil, err
+	}
+	peerRow, err := s.db.ReaderQuery.PairedServer.WithContext(ctx).
+		Where(s.db.ReaderQuery.PairedServer.ID.Eq(link.PeerID)).
+		First()
+	if err != nil || peerRow == nil {
+		return res, nil
+	}
+
+	now := s.nowFunc()
+	nowISO := dal.FormatISO(now)
+
+	isApproved := res.Outcome == inbox.OutcomeApproved
+	if isApproved && (parsedDec.Decision == PeerAskDecisionAlwaysAllow || parsedDec.RememberScope == "always") {
+		targetBotID := "*"
+		if link.LocalBotID != nil && strings.TrimSpace(*link.LocalBotID) != "" {
+			targetBotID = strings.TrimSpace(*link.LocalBotID)
+		}
+		_ = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			_, aErr := s.upsertAllowanceInTx(ctx, tx, peerRow.Fingerprint, targetBotID, policyAlwaysAllow, nowISO)
+			return nil, aErr
+		})
+	}
+
+	if !isApproved {
+		_ = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			errCode := errno.AuthForbidden.Code
+			errMsg := "Remote peer request was denied by host owner."
+			_, _ = tx.PeerLink.WithContext(ctx).
+				Where(tx.PeerLink.ID.Eq(link.ID)).
+				UpdateSimple(
+					tx.PeerLink.State.Value("failed"),
+					tx.PeerLink.ErrorCode.Value(errCode),
+					tx.PeerLink.ErrorMessage.Value(errMsg),
+					tx.PeerLink.UpdatedAt.Value(nowISO),
+				)
+			switch link.Kind {
+			case "delegate":
+				var wire peerDelegateStartWire
+				_ = json.Unmarshal([]byte(link.PayloadJSON), &wire)
+				evWire := peerDelegateEventWire{
+					InitiatorLinkID: wire.InitiatorLinkID,
+					InitiatorTaskID: wire.InitiatorTaskID,
+					RemoteLinkID:    link.ID,
+					Status:          "failed",
+					Summary:         errMsg,
+					ErrorCode:       errCode,
+					ErrorMessage:    errMsg,
+				}
+				_, oErr := s.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
+					PeerID:          peerRow.ID,
+					ConversationKey: link.ConversationKey,
+					RequestID:       "deny_deleg_" + link.ID,
+					Method:          rpcMethodDelegateEvent,
+					Payload:         evWire,
+				}, now)
+				return nil, oErr
+			case "mail":
+				var wire peerMailDeliverWire
+				_ = json.Unmarshal([]byte(link.PayloadJSON), &wire)
+				if wire.AwaitsReply {
+					repWire := peerMailReplyWire{
+						InitiatorLinkID: wire.InitiatorLinkID,
+						InitiatorMsgID:  wire.InitiatorMsgID,
+						RemoteLinkID:    link.ID,
+						FromBotName:     "system",
+						Body:            "[Peer Request Denied] Host owner denied this cross-peer question.",
+						Rejected:        true,
+					}
+					_, oErr := s.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
+						PeerID:          peerRow.ID,
+						ConversationKey: link.ConversationKey,
+						RequestID:       "deny_mail_" + link.ID,
+						Method:          rpcMethodMailReply,
+						Payload:         repWire,
+					}, now)
+					return nil, oErr
+				}
+			}
+			return nil, nil
+		})
+		s.TriggerOutboxDrain(ctx, peerRow.ID)
+		return res, nil
+	}
+
+	// Approved: execute the deferred inbound mail or delegation now.
+	if peerRow.RevokedAt != nil {
+		return nil, errno.AuthForbidden.WithMessage("Paired server has been revoked; cannot execute deferred request.")
+	}
+	if link.StopOwed != 0 || link.State == "cancelled" {
+		return res, nil
+	}
+	if execErr := s.executeApprovedInboundLink(ctx, peerRow, link); execErr != nil {
+		return nil, execErr
+	}
+	return res, nil
+}

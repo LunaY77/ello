@@ -88,6 +88,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *clictx.Runti
 	pf.StringVar(&flags.RunToken, "run-token", "", "Agent Run token [ELLO_RUN_TOKEN]")
 	_ = pf.MarkHidden("run-token")
 	pf.StringVar(&flags.DataDir, "data-dir", "", "Ello data directory [ELLO_DATA_DIR]")
+	pf.StringVar(&flags.Target, "target", "", "Forward host operator requests to a paired peer server (use --on <peer> inside Agent runs)")
 	pf.StringVar(&flags.Fields, "fields", "", "Project comma-separated JSON fields (e.g. id,title)")
 	pf.BoolVar(&flags.DryRun, "dry-run", false, "Validate locally and print planned request JSON")
 	pf.BoolVar(&flags.JSONMode, "json", true, "Emit compact JSON (default)")

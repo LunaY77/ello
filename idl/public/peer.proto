@@ -1,0 +1,274 @@
+syntax = "proto3";
+
+package ello.public.peer;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "public/auth_options.proto";
+
+option go_package = "public/peer";
+
+// PeerCachedBotSummary summarizes a remote Bot cached from a paired Ello server.
+message PeerCachedBotSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  bool enabled = 4 [(api.go_tag) = 'json:"enabled"'];
+  bool paused = 5 [(api.go_tag) = 'json:"paused"'];
+  string default_harness_id = 6 [(api.go_tag) = 'json:"default_harness_id"'];
+}
+
+// PairedServerView exposes a paired peer server without secret tokens or hashes.
+message PairedServerView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string server_id = 2 [(api.go_tag) = 'json:"server_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  string fingerprint = 4 [(api.go_tag) = 'json:"fingerprint"'];
+  string public_key = 5 [(api.go_tag) = 'json:"public_key"'];
+  optional string endpoint = 6;
+  string transport_hint = 7 [(api.go_tag) = 'json:"transport_hint"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  string freshness = 9 [(api.go_tag) = 'json:"freshness"'];
+  int64 trust_revision = 10 [(api.go_tag) = 'json:"trust_revision"'];
+  optional string last_seen_at = 11;
+  optional string disconnected_at = 12;
+  optional string revoked_at = 13;
+  string created_at = 14 [(api.go_tag) = 'json:"created_at"'];
+  repeated PeerCachedBotSummary cached_bots = 15 [(api.go_tag) = 'json:"cached_bots"'];
+  optional string cached_bots_at = 16;
+  optional string tailscale_node = 17;
+}
+
+// CreatePeerInviteRequest binds POST /v1/peers/codes.
+message CreatePeerInviteRequest {
+  optional int32 ttl_seconds = 1 [(api.body) = "ttl_seconds"];
+  optional string endpoint = 2 [(api.body) = "endpoint"];
+  optional string label = 3 [(api.body) = "label"];
+  optional string transport_hint = 4 [(api.body) = "transport_hint"];
+}
+
+// PeerInviteResponse is returned with HTTP 201 Created by POST /v1/peers/codes.
+message PeerInviteResponse {
+  string pair_id = 1 [(api.go_tag) = 'json:"pair_id"'];
+  string uri = 2 [(api.go_tag) = 'json:"uri"'];
+  string code_preview = 3 [(api.go_tag) = 'json:"code_preview"'];
+  string role = 4 [(api.go_tag) = 'json:"role"'];
+  optional string label = 5;
+  string endpoint = 6 [(api.go_tag) = 'json:"endpoint"'];
+  string transport_hint = 7 [(api.go_tag) = 'json:"transport_hint"'];
+  string expires_at = 8 [(api.go_tag) = 'json:"expires_at"'];
+}
+
+// JoinPeerRequest binds POST /v1/peers/join.
+message JoinPeerRequest {
+  string uri = 1 [(api.body) = "uri"];
+  optional string name = 2 [(api.body) = "name"];
+  bool trust = 3 [(api.body) = "trust"];
+  optional string advertise_endpoint = 4 [(api.body) = "advertise_endpoint"];
+}
+
+// JoinPeerResponse reports the mutually paired server after POST /v1/peers/join.
+message JoinPeerResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  PairedServerView peer = 2 [(api.go_tag) = 'json:"peer"'];
+  bool trusted = 3 [(api.go_tag) = 'json:"trusted"'];
+}
+
+// PeerExchangeRequest carries the initiator's Ed25519 challenge-signed identity on POST /v1/peers/exchange.
+message PeerExchangeRequest {
+  string code = 1 [(api.body) = "code"];
+  string server_id = 2 [(api.body) = "server_id"];
+  string server_name = 3 [(api.body) = "server_name"];
+  string public_key = 4 [(api.body) = "public_key"];
+  string challenge = 5 [(api.body) = "challenge"];
+  optional string endpoint = 6 [(api.body) = "endpoint"];
+  string inbound_token = 7 [(api.body) = "inbound_token"];
+  string signature = 8 [(api.body) = "signature"];
+  repeated PeerCachedBotSummary bots = 9 [(api.body) = "bots"];
+}
+
+// PeerExchangeResponse returns the responder's mutual Ed25519 proof and tunnel credentials.
+message PeerExchangeResponse {
+  string peer_id = 1 [(api.go_tag) = 'json:"peer_id"'];
+  string server_id = 2 [(api.go_tag) = 'json:"server_id"'];
+  string server_name = 3 [(api.go_tag) = 'json:"server_name"'];
+  string public_key = 4 [(api.go_tag) = 'json:"public_key"'];
+  string fingerprint = 5 [(api.go_tag) = 'json:"fingerprint"'];
+  optional string endpoint = 6;
+  string inbound_token = 7 [(api.go_tag) = 'json:"inbound_token"'];
+  int64 trust_revision = 8 [(api.go_tag) = 'json:"trust_revision"'];
+  string signature = 9 [(api.go_tag) = 'json:"signature"'];
+  repeated PeerCachedBotSummary bots = 10 [(api.go_tag) = 'json:"bots"'];
+}
+
+// ListPeersRequest binds GET /v1/peers.
+message ListPeersRequest {
+  bool include_revoked = 1 [(api.query) = "include_revoked"];
+}
+
+// PeerListResponse returns paired servers from GET /v1/peers.
+message PeerListResponse {
+  repeated PairedServerView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// RevokePeerRequest binds DELETE /v1/peers/:peer_id.
+message RevokePeerRequest {
+  string peer_id = 1 [(api.path) = "peer_id"];
+}
+
+// RevokePeerResponse reports revocation, WS 4401 kick count, and fail-closed peer_links count.
+message RevokePeerResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string peer_id = 2 [(api.go_tag) = 'json:"peer_id"'];
+  string server_id = 3 [(api.go_tag) = 'json:"server_id"'];
+  int64 trust_revision = 4 [(api.go_tag) = 'json:"trust_revision"'];
+  int32 kicked_connections = 5 [(api.go_tag) = 'json:"kicked_connections"'];
+  int32 failed_links = 6 [(api.go_tag) = 'json:"failed_links"'];
+}
+
+// SetPeerAllowanceRequest binds POST /v1/peers/:peer_id/allowances.
+message SetPeerAllowanceRequest {
+  string peer_id = 1 [(api.path) = "peer_id"];
+  optional string bot = 2 [(api.body) = "bot"];
+  string policy = 3 [(api.body) = "policy"];
+}
+
+// PeerAllowanceView describes a stored inbound peer allowance rule.
+message PeerAllowanceView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string peer_id = 2 [(api.go_tag) = 'json:"peer_id"'];
+  string peer_fingerprint = 3 [(api.go_tag) = 'json:"peer_fingerprint"'];
+  string local_bot_id = 4 [(api.go_tag) = 'json:"local_bot_id"'];
+  string policy = 5 [(api.go_tag) = 'json:"policy"'];
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// PeerAllowanceResponse wraps an updated peer allowance rule.
+message PeerAllowanceResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  PeerAllowanceView allowance = 2 [(api.go_tag) = 'json:"allowance"'];
+}
+
+// ListPeerBotsRequest binds GET /v1/peers/bots.
+message ListPeerBotsRequest {
+  bool include_offline = 1 [(api.query) = "include_offline"];
+}
+
+// AggregatedPeerBotView represents a local or remote Bot entry with peer freshness metadata.
+message AggregatedPeerBotView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  bool enabled = 4 [(api.go_tag) = 'json:"enabled"'];
+  bool paused = 5 [(api.go_tag) = 'json:"paused"'];
+  string default_harness_id = 6 [(api.go_tag) = 'json:"default_harness_id"'];
+  string peer_id = 7 [(api.go_tag) = 'json:"peer_id"'];
+  string server_id = 8 [(api.go_tag) = 'json:"server_id"'];
+  string peer_name = 9 [(api.go_tag) = 'json:"peer_name"'];
+  bool is_local = 10 [(api.go_tag) = 'json:"is_local"'];
+  string peer_status = 11 [(api.go_tag) = 'json:"peer_status"'];
+  string freshness = 12 [(api.go_tag) = 'json:"freshness"'];
+  optional string last_seen_at = 13;
+}
+
+// PeerBotDirectoryResponse returns aggregated local and paired-peer Bots for --all-peers.
+message PeerBotDirectoryResponse {
+  repeated AggregatedPeerBotView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// PeerService exposes mutual Ed25519 server pairing, trust revocation,
+// inbound Bot allowance configuration, and cross-peer Bot discovery under /v1/peers.
+service PeerService {
+  // Create a one-time peer server pairing invite. Issues an expiring ello://pair?v=1&...&r=p URI with automatic Tailscale or LAN address detection.
+  rpc CreatePeerInvite(CreatePeerInviteRequest) returns (PeerInviteResponse) {
+    option (api.post) = "/v1/peers/codes";
+    option (google.api.http) = {
+      post: "/v1/peers/codes"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+
+  // Join a remote peer server via pairing URI. Executes mutual Ed25519 challenge-signature verification and establishes bidirectional peer credentials.
+  rpc JoinPeer(JoinPeerRequest) returns (JoinPeerResponse) {
+    option (api.post) = "/v1/peers/join";
+    option (google.api.http) = {
+      post: "/v1/peers/join"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+
+  // Exchange mutual Ed25519 peer pairing proof. Atomically consumes a paired_server pairing code after verifying the initiator's Ed25519 signature.
+  rpc ExchangePeer(PeerExchangeRequest) returns (PeerExchangeResponse) {
+    option (api.post) = "/v1/peers/exchange";
+    option (google.api.http) = {
+      post: "/v1/peers/exchange"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      public: true
+      drain_guard: true
+    };
+  }
+
+  // List paired peer servers. Returns paired servers with connection status, freshness, trust revision, and cached remote Bots.
+  rpc ListPeers(ListPeersRequest) returns (PeerListResponse) {
+    option (api.get) = "/v1/peers";
+    option (google.api.http) = {
+      get: "/v1/peers"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:read"
+    };
+  }
+
+  // List aggregated Bots across local and paired peer servers. Combines local Bots with cached or live peer Bots and freshness annotations.
+  rpc ListPeerBots(ListPeerBotsRequest) returns (PeerBotDirectoryResponse) {
+    option (api.get) = "/v1/peers/bots";
+    option (google.api.http) = {
+      get: "/v1/peers/bots"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:read"
+    };
+  }
+
+  // Revoke a paired peer server. Increments trust_revision, disconnects active WebSocket tunnels with 4401, and fails pending peer_links fail-closed.
+  rpc RevokePeer(RevokePeerRequest) returns (RevokePeerResponse) {
+    option (api.delete) = "/v1/peers/:peer_id";
+    option (google.api.http) = {
+      delete: "/v1/peers/{peer_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+
+  // Configure inbound allowance policy for a paired peer. Sets always_allow, ask, or deny for a specific local Bot or all local Bots.
+  rpc SetPeerAllowance(SetPeerAllowanceRequest) returns (PeerAllowanceResponse) {
+    option (api.post) = "/v1/peers/:peer_id/allowances";
+    option (google.api.http) = {
+      post: "/v1/peers/{peer_id}/allowances"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+}

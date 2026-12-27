@@ -32,6 +32,8 @@ var (
 
 type delegateStartOpts struct {
 	to              string
+	onPeer          string
+	queueIfOffline  bool
 	title           string
 	instruction     string
 	instructionFile string
@@ -55,14 +57,16 @@ type delegateStartOpts struct {
 }
 
 type delegateStartDefaults struct {
-	to           string
-	workItemID   string
-	worktreeID   string
-	worktreeMode string
-	harnessID    string
-	model        string
-	thinking     string
-	maxAttempts  int64
+	to             string
+	onPeer         string
+	queueIfOffline bool
+	workItemID     string
+	worktreeID     string
+	worktreeMode   string
+	harnessID      string
+	model          string
+	thinking       string
+	maxAttempts    int64
 }
 
 type delegateStartResultEnvelope struct {
@@ -102,6 +106,8 @@ func newDelegateStartCmd(rt *clictx.Runtime) *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&opts.to, "to", "", "Target Bot name, bot:<name>, bot_id, or session_id")
+	cmd.Flags().StringVar(&opts.onPeer, "on", "", "Target paired peer server name, ID, or server_id")
+	cmd.Flags().BoolVar(&opts.queueIfOffline, "queue-if-offline", false, "Queue delegation in durable peer_outbox when target peer is offline")
 	cmd.Flags().StringVar(&opts.title, "title", "", "Task title (required for single delegation)")
 	cmd.Flags().StringVar(&opts.instruction, "instruction", "", "Task instructions embedded into delegation spec")
 	cmd.Flags().StringVar(&opts.instructionFile, "instruction-file", "", "Path to a local file containing task instructions")
@@ -139,6 +145,7 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 	if err := clictx.Check(
 		clictx.Reject(opts.stdinJSONL && opts.stdinLines, "Specify at most one of --stdin-jsonl or --stdin-lines."),
 		clictx.NoControl("--to", opts.to),
+		clictx.NoControl("--on", opts.onPeer),
 		clictx.NoControl("--title", opts.title),
 		clictx.OptionalResourceID("--item", opts.workItemID),
 		clictx.OptionalResourceID("--worktree", opts.worktreeID),
@@ -198,20 +205,24 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 
 func buildDelegateStartRequest(cmd *cobra.Command, opts *delegateStartOpts, wtMode string, baseSpec json.RawMessage) (*api.StartDelegationRequest, error) {
 	defaults := delegateStartDefaults{
-		to:           strings.TrimSpace(opts.to),
-		workItemID:   strings.TrimSpace(opts.workItemID),
-		worktreeID:   strings.TrimSpace(opts.worktreeID),
-		worktreeMode: wtMode,
-		harnessID:    strings.TrimSpace(opts.harnessID),
-		model:        strings.TrimSpace(opts.model),
-		thinking:     strings.TrimSpace(opts.thinking),
-		maxAttempts:  opts.maxAttempts,
+		to:             strings.TrimSpace(opts.to),
+		onPeer:         strings.TrimSpace(opts.onPeer),
+		queueIfOffline: opts.queueIfOffline,
+		workItemID:     strings.TrimSpace(opts.workItemID),
+		worktreeID:     strings.TrimSpace(opts.worktreeID),
+		worktreeMode:   wtMode,
+		harnessID:      strings.TrimSpace(opts.harnessID),
+		model:          strings.TrimSpace(opts.model),
+		thinking:       strings.TrimSpace(opts.thinking),
+		maxAttempts:    opts.maxAttempts,
 	}
 	req := &api.StartDelegationRequest{
-		WaitNote:      api.NonEmptyPtr(opts.waitNote),
-		DispatchRun:   api.Ptr(opts.dispatchRun),
-		FromBotId:     api.NonEmptyPtr(opts.fromBotID),
-		FromSessionId: api.NonEmptyPtr(opts.fromSessionID),
+		WaitNote:       api.NonEmptyPtr(opts.waitNote),
+		DispatchRun:    api.Ptr(opts.dispatchRun),
+		FromBotId:      api.NonEmptyPtr(opts.fromBotID),
+		FromSessionId:  api.NonEmptyPtr(opts.fromSessionID),
+		OnPeer:         api.NonEmptyPtr(defaults.onPeer),
+		QueueIfOffline: defaults.queueIfOffline,
 	}
 	if cmd.Flags().Changed("wait-timeout") {
 		req.WaitTimeoutSeconds = api.Ptr(opts.waitTimeout)
@@ -358,6 +369,8 @@ func readNonEmptyLines(in io.Reader) ([]string, error) {
 func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		to              string
+		onPeer          string
+		queueIfOffline  bool
 		instruction     string
 		instructionFile string
 		fresh           bool
@@ -371,7 +384,7 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 		fromBotID       string
 		fromSessionID   string
 	)
-	const hint = "ello delegate followup <delegation_id> [--instruction '<text>' | --instruction-file <path>] [--to '<bot>'] [--fresh] [--harness <id>] [--model '<id>'] [--thinking <lvl>] [--wait-timeout 600] [--dry-run]"
+	const hint = "ello delegate followup <delegation_id> [--on <peer>] [--queue-if-offline] [--instruction '<text>' | --instruction-file <path>] [--to '<bot>'] [--fresh] [--harness <id>] [--model '<id>'] [--thinking <lvl>] [--wait-timeout 600] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "followup <delegation_id>",
 		Short: "Continue a delegation on the original session (or --fresh for a blank session)",
@@ -385,6 +398,7 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--on", onPeer),
 				clictx.OptionalResourceID("--worktree", worktreeID),
 				clictx.When(cmd.Flags().Changed("wait-timeout"), clictx.FloatPositiveRange("--wait-timeout", waitTimeout, 86400, "seconds")),
 				clictx.When(hasInstr, clictx.TextInput("--instruction", resolvedInstr)),
@@ -394,6 +408,8 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 			req := &api.FollowupDelegationRequest{
 				TaskId:         delegationID,
 				To:             api.NonEmptyPtr(to),
+				OnPeer:         api.NonEmptyPtr(onPeer),
+				QueueIfOffline: queueIfOffline,
 				FromBotId:      api.NonEmptyPtr(fromBotID),
 				FromSessionId:  api.NonEmptyPtr(fromSessionID),
 				WorktreeId:     api.NonEmptyPtr(worktreeID),
@@ -418,6 +434,8 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Optional new target Bot (defaults to current assignee)")
+	cmd.Flags().StringVar(&onPeer, "on", "", "Target paired peer server name, ID, or server_id")
+	cmd.Flags().BoolVar(&queueIfOffline, "queue-if-offline", false, "Queue follow-up in durable peer_outbox when target peer is offline")
 	cmd.Flags().StringVar(&instruction, "instruction", "", "Follow-up instruction for the worker")
 	cmd.Flags().StringVar(&instructionFile, "instruction-file", "", "Path to a local file containing follow-up instructions")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Open a blank new session instead of reusing the prior session")
@@ -436,10 +454,11 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 func newDelegateStatusCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		status          string
+		onPeer          string
 		limit           int32
 		callerSessionID string
 	)
-	const hint = "ello delegate status [delegation_id] [--status pending|running|blocked|completed|failed|cancelled] [--limit 100] [--fields <cols>]"
+	const hint = "ello delegate status [delegation_id] [--on <peer>] [--status pending|running|blocked|completed|failed|cancelled] [--limit 100] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "status [delegation_id]",
 		Short: "Inspect one or all delegated tasks and active dispatches",
@@ -451,6 +470,7 @@ func newDelegateStatusCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			if err := clictx.Check(
 				clictx.When(len(args) == 1, clictx.ResourceID("delegation_id", delegationID)),
+				clictx.NoControl("--on", onPeer),
 				clictx.OneOf("--status", status, validDelegationStatuses),
 				clictx.IntRange("--limit", int(limit), 1, 200),
 				clictx.OptionalResourceID("--caller-session", callerSessionID),
@@ -463,6 +483,7 @@ func newDelegateStatusCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			resp, err := client.GetDelegationStatus(cmd.Context(), &api.DelegationStatusRequest{
 				TaskId:          api.NonEmptyPtr(delegationID),
+				OnPeer:          api.NonEmptyPtr(onPeer),
 				CallerSessionId: api.NonEmptyPtr(callerSessionID),
 				Status:          api.NonEmptyPtr(status),
 				Limit:           api.PositiveInt32Ptr(limit),
@@ -473,6 +494,7 @@ func newDelegateStatusCmd(rt *clictx.Runtime) *cobra.Command {
 			return rt.WriteResult(cmd, resp)
 		}),
 	}
+	cmd.Flags().StringVar(&onPeer, "on", "", "Filter delegations targeting a paired peer server")
 	cmd.Flags().StringVar(&status, "status", "", "Filter delegations by status")
 	cmd.Flags().Int32Var(&limit, "limit", 100, "Maximum delegations to return (1-200)")
 	cmd.Flags().StringVar(&callerSessionID, "caller-session", "", "Filter by coordinator session ID (standalone host mode)")
@@ -608,11 +630,13 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 
 func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		reason        string
-		fromBotID     string
-		fromSessionID string
+		onPeer         string
+		queueIfOffline bool
+		reason         string
+		fromBotID      string
+		fromSessionID  string
 	)
-	const hint = "ello delegate cancel <delegation_id> [--reason '<why>'] [--dry-run]"
+	const hint = "ello delegate cancel <delegation_id> [--on <peer>] [--queue-if-offline] [--reason '<why>'] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "cancel <delegation_id>",
 		Short: "Cancel a delegation and stop its worker run",
@@ -621,15 +645,18 @@ func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 			delegationID := strings.TrimSpace(args[0])
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
+				clictx.NoControl("--on", onPeer),
 				clictx.TextInput("--reason", reason),
 			); err != nil {
 				return err
 			}
 			req := &api.CancelDelegationRequest{
-				TaskId:        delegationID,
-				FromBotId:     api.NonEmptyPtr(fromBotID),
-				FromSessionId: api.NonEmptyPtr(fromSessionID),
-				Reason:        api.NonEmptyPtr(reason),
+				TaskId:         delegationID,
+				OnPeer:         api.NonEmptyPtr(onPeer),
+				QueueIfOffline: queueIfOffline,
+				FromBotId:      api.NonEmptyPtr(fromBotID),
+				FromSessionId:  api.NonEmptyPtr(fromSessionID),
+				Reason:         api.NonEmptyPtr(reason),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
@@ -640,6 +667,8 @@ func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 			})
 		}),
 	}
+	cmd.Flags().StringVar(&onPeer, "on", "", "Target paired peer server name, ID, or server_id")
+	cmd.Flags().BoolVar(&queueIfOffline, "queue-if-offline", false, "Record stop_owed and return 200 when target peer is offline")
 	cmd.Flags().StringVar(&reason, "reason", "", "Optional cancellation reason")
 	cmd.Flags().StringVar(&fromBotID, "from-bot", "", "Caller Bot ID (standalone host mode)")
 	cmd.Flags().StringVar(&fromSessionID, "from-session", "", "Caller session ID (standalone host mode)")

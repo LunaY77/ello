@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,18 +104,11 @@ func (f *fakePeerConn) readSentFrame(t *testing.T) protocol.RPCFrame {
 type recordingPublisher struct {
 	mu         sync.Mutex
 	hostDeltas []struct{ op, hostID string }
-	toolDeltas []ToolDeltaEvent
 }
 
 func (p *recordingPublisher) PublishHostDelta(op string, info protocol.HostInfo, _ HostEventPayload) {
 	p.mu.Lock()
 	p.hostDeltas = append(p.hostDeltas, struct{ op, hostID string }{op: op, hostID: info.HostID})
-	p.mu.Unlock()
-}
-
-func (p *recordingPublisher) PublishToolDelta(ev ToolDeltaEvent) {
-	p.mu.Lock()
-	p.toolDeltas = append(p.toolDeltas, ev)
 	p.mu.Unlock()
 }
 
@@ -204,7 +196,7 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 			HeartbeatTimeout: 45 * time.Second,
 			RPCTimeout:       5 * time.Second,
 		})
-		peer := newFakePeerConn("conn-healthy", "dev_1", "execution_node", "host-1")
+		peer := newFakePeerConn("conn-healthy", "dev_1", "ui_client", "")
 
 		serveDone := make(chan error, 1)
 		go func() {
@@ -214,7 +206,7 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 		// Register host-1.
 		regParams, _ := json.Marshal(protocol.RegisterParams{
 			HostID:       "host-1",
-			Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell},
+			Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser},
 		})
 		peer.pushFrame(t, protocol.RPCFrame{
 			JSONRPC: "2.0",
@@ -234,7 +226,7 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 			_, err := bridge.CallHost(cancelCtx, "host-1", "slow.method", nil, 10*time.Second)
 			rpc1ErrCh <- err
 		}()
-		_ = peer.readSentFrame(t) // server sent slow.method
+		_ = peer.readSentFrame(t)
 		cancel()
 		if err := <-rpc1ErrCh; !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
@@ -250,7 +242,7 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 		<-time.After(250 * time.Millisecond)
 		synctest.Wait()
 		if err := <-rpc2ErrCh; !errors.Is(err, errno.HostUnavailable) {
-			t.Fatalf("expected timeout DesktopHostUnavailable, got %v", err)
+			t.Fatalf("expected timeout HostUnavailable, got %v", err)
 		}
 
 		// Host MUST still be healthy, registered, and serve RPC #3 cleanly.
@@ -283,17 +275,17 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 	})
 }
 
-func TestBridge_LeaseEpochMonotonic_StaleEpochDroppedAndChunkRedacted(t *testing.T) {
+func TestBridge_LeaseEpochMonotonic_StaleEpochDropped(t *testing.T) {
 	t.Parallel()
 
 	pub := &recordingPublisher{}
 	bridge := NewBridge(protocol.DefaultConfig(), WithEventPublisher(pub))
 
-	peer1 := newFakePeerConn("conn-1", "dev_same", "execution_node", "host-e")
+	peer1 := newFakePeerConn("conn-1", "dev_same", "ui_client", "")
 	done1 := make(chan error, 1)
 	go func() { done1 <- bridge.ServeConnection(context.Background(), peer1, peer1) }()
 
-	regRaw, _ := json.Marshal(protocol.RegisterParams{HostID: "host-e", Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell}})
+	regRaw, _ := json.Marshal(protocol.RegisterParams{HostID: "host-e", Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser}})
 	peer1.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: json.RawMessage(`"r1"`), Method: "host.register", Params: regRaw})
 	resp1 := peer1.readSentFrame(t)
 	var regRes1 protocol.RegisterResult
@@ -303,7 +295,7 @@ func TestBridge_LeaseEpochMonotonic_StaleEpochDroppedAndChunkRedacted(t *testing
 	}
 
 	// Reconnect on peer2 with same device_id -> lease_epoch increments to 2.
-	peer2 := newFakePeerConn("conn-2", "dev_same", "execution_node", "host-e")
+	peer2 := newFakePeerConn("conn-2", "dev_same", "ui_client", "")
 	done2 := make(chan error, 1)
 	go func() { done2 <- bridge.ServeConnection(context.Background(), peer2, peer2) }()
 
@@ -338,88 +330,6 @@ func TestBridge_LeaseEpochMonotonic_StaleEpochDroppedAndChunkRedacted(t *testing
 		t.Fatalf("expected host-e to remain alive at epoch 2, got ok=%v epoch=%d", ok, epoch)
 	}
 
-	// Start ExecOnHost on epoch 2; send stale epoch 1 chunk (dropped) and epoch 2 chunk containing secret (redacted).
-	var gotChunks []protocol.ExecChunkParams
-	execDone := make(chan *protocol.ExecOutcome, 1)
-	execErrCh := make(chan error, 1)
-	go func() {
-		out, err := bridge.ExecOnHost(context.Background(), ExecRequest{
-			HostID:     "host-e",
-			Capability: protocol.CapabilityLinuxShell,
-			Action:     "run",
-			Args:       protocol.ExecArgs{Command: "echo hi"},
-			CallID:     "call-redact",
-			SessionID:  "sess_1",
-			OnChunk: func(_ context.Context, chunk protocol.ExecChunkParams) {
-				gotChunks = append(gotChunks, chunk)
-			},
-		})
-		if err != nil {
-			execErrCh <- err
-			return
-		}
-		execDone <- out
-	}()
-
-	startFrame := peer2.readSentFrame(t)
-	peer2.pushFrame(t, protocol.RPCFrame{
-		JSONRPC: "2.0",
-		ID:      startFrame.ID,
-		Result:  json.RawMessage(`{"accepted":true,"deduplicated":false}`),
-	})
-
-	// Stale epoch 1 chunk on peer1 must be dropped.
-	staleChunk, _ := json.Marshal(protocol.ExecChunkParams{
-		CallID:     "call-redact",
-		LeaseEpoch: 1,
-		Seq:        1,
-		Stream:     protocol.ExecStreamStdout,
-		Data:       "stale-data",
-	})
-	peer1.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: json.RawMessage(`"sc1"`), Method: "host.exec.chunk", Params: staleChunk})
-	_ = peer1.readSentFrame(t)
-
-	// Valid epoch 2 chunk with API key must be redacted.
-	validChunk, _ := json.Marshal(protocol.ExecChunkParams{
-		CallID:     "call-redact",
-		LeaseEpoch: 2,
-		Seq:        1,
-		Stream:     protocol.ExecStreamStdout,
-		Data:       "token=sk-proj-1234567890abcdefghijklmnop done",
-	})
-	peer2.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: json.RawMessage(`"vc1"`), Method: "host.exec.chunk", Params: validChunk})
-	_ = peer2.readSentFrame(t)
-
-	zero := 0
-	finishRaw, _ := json.Marshal(protocol.ExecFinishParams{
-		CallID:     "call-redact",
-		LeaseEpoch: 2,
-		Status:     protocol.ExecStatusOK,
-		ExitCode:   &zero,
-		Result:     json.RawMessage(`{"authorization":"Bearer secret-token-value-123456"}`),
-		DurationMs: 10,
-	})
-	peer2.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: json.RawMessage(`"vf1"`), Method: "host.exec.finish", Params: finishRaw})
-	_ = peer2.readSentFrame(t)
-
-	select {
-	case err := <-execErrCh:
-		t.Fatalf("ExecOnHost failed: %v", err)
-	case outcome := <-execDone:
-		if strings.Contains(outcome.Stdout, "sk-proj-") {
-			t.Fatalf("secret leaked in protocol.ExecOutcome.Stdout: %q", outcome.Stdout)
-		}
-		if !strings.Contains(outcome.Stdout, "[REDACTED]") {
-			t.Fatalf("expected [REDACTED] in protocol.ExecOutcome.Stdout, got %q", outcome.Stdout)
-		}
-		if strings.Contains(string(outcome.Result), "secret-token-value-123456") {
-			t.Fatalf("secret leaked in protocol.ExecOutcome.Result: %s", string(outcome.Result))
-		}
-		if len(gotChunks) != 1 {
-			t.Fatalf("expected 1 valid chunk, got %d", len(gotChunks))
-		}
-	}
-
 	_ = peer1.Close(1000, "done")
 	_ = peer2.Close(1000, "done")
 	if err := <-done1; err != nil {
@@ -430,7 +340,7 @@ func TestBridge_LeaseEpochMonotonic_StaleEpochDroppedAndChunkRedacted(t *testing
 	}
 }
 
-func TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically(t *testing.T) {
+func TestBridge_CallHostEvictsStaleAtomically(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
@@ -442,38 +352,23 @@ func TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically(t *testing.T)
 	}
 
 	bridge := NewBridge(protocol.Config{HeartbeatTimeout: 10 * time.Second}, WithClock(clockFn))
-	peer := newFakePeerConn("conn-stale", "dev_s", "execution_node", "host-stale")
+	peer := newFakePeerConn("conn-stale", "dev_s", "ui_client", "")
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- bridge.ServeConnection(context.Background(), peer, peer) }()
 
-	regRaw, _ := json.Marshal(protocol.RegisterParams{HostID: "host-stale", Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell}})
+	regRaw, _ := json.Marshal(protocol.RegisterParams{HostID: "host-stale", Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser}})
 	peer.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: json.RawMessage(`"r1"`), Method: "host.register", Params: regRaw})
 	_ = peer.readSentFrame(t)
-
-	// Start an in-flight exec on host-stale.
-	execErrCh := make(chan error, 1)
-	go func() {
-		_, err := bridge.ExecOnHost(context.Background(), ExecRequest{
-			HostID:     "host-stale",
-			Capability: protocol.CapabilityLinuxShell,
-			Action:     "run",
-			Args:       protocol.ExecArgs{Command: "sleep 60"},
-			CallID:     "call-inflight",
-		})
-		execErrCh <- err
-	}()
-	startReq := peer.readSentFrame(t)
-	peer.pushFrame(t, protocol.RPCFrame{JSONRPC: "2.0", ID: startReq.ID, Result: json.RawMessage(`{"accepted":true}`)})
 
 	// Advance clock past heartbeat timeout.
 	mu.Lock()
 	now = now.Add(20 * time.Second)
 	mu.Unlock()
 
-	// CallHost detects stale host -> atomically unregisters, fails in-flight exec, closes peer.
+	// CallHost detects stale host -> atomically unregisters and closes peer.
 	_, callErr := bridge.CallHost(context.Background(), "host-stale", "browser.ping", nil, time.Second)
 	if !errors.Is(callErr, errno.HostUnavailable) {
-		t.Fatalf("expected DesktopHostUnavailable on stale host, got %v", callErr)
+		t.Fatalf("expected HostUnavailable on stale host, got %v", callErr)
 	}
 	if _, exists := bridge.Registry().Get("host-stale", true); exists {
 		t.Fatal("expected stale host to be unregistered atomically")
@@ -481,57 +376,8 @@ func TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically(t *testing.T)
 	if !peer.IsClosed() {
 		t.Fatal("expected stale peer connection to be closed atomically")
 	}
-
-	execErr := <-execErrCh
-	var discErr *protocol.HostDisconnectedError
-	if !errors.As(execErr, &discErr) {
-		t.Fatalf("expected in-flight exec to fail with protocol.HostDisconnectedError, got %v", execErr)
-	}
 	if err := <-serveDone; err != nil {
 		t.Fatalf("ServeConnection returned error: %v", err)
-	}
-}
-
-func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
-	t.Parallel()
-
-	bridge := NewBridge(protocol.DefaultConfig())
-	router := NewRouter(bridge)
-
-	// Computer use offline -> honest 503 DESKTOP_HOST_UNAVAILABLE.
-	if _, err := router.ResolveComputerRoute(""); !errors.Is(err, errno.HostUnavailable) {
-		t.Fatalf("expected DesktopHostUnavailable for offline computer_use, got %v", err)
-	}
-
-	// Register node-a with linux_shell only.
-	peerA := newFakePeerConn("conn-a", "dev_a", "execution_node", "node-a")
-	if _, _, err := bridge.Registry().Register(protocol.RegisterParams{
-		HostID:       "node-a",
-		Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell},
-	}, peerA); err != nil {
-		t.Fatalf("register node-a: %v", err)
-	}
-
-	// Explicit --on node-b MUST NOT fall back to node-a!
-	if _, err := router.ResolveExecRoute(protocol.CapabilityLinuxShell, "node-b"); !errors.Is(err, errno.HostUnavailable) {
-		t.Fatalf("expected strict --on node-b miss to return 503, got %v", err)
-	}
-
-	// Browser route degrades to headless when no webview_browser host is online.
-	decision, res, err := router.DispatchBrowser(
-		context.Background(),
-		"browser.open",
-		nil,
-		func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
-			return json.RawMessage(`{"mode":"headless"}`), nil
-		},
-		"local",
-		false,
-		"",
-		time.Second,
-	)
-	if err != nil || decision.Target != protocol.BrowserTargetHeadless || string(res) != `{"mode":"headless"}` {
-		t.Fatalf("expected headless degrade, got decision=%+v res=%s err=%v", decision, string(res), err)
 	}
 }
 
@@ -539,13 +385,13 @@ func TestBridge_RejectsCaseVariantTopLevelRPCFrame(t *testing.T) {
 	t.Parallel()
 
 	bridge := NewBridge(protocol.DefaultConfig())
-	peer := newFakePeerConn("conn-case", "dev_case", "execution_node", "host-case")
+	peer := newFakePeerConn("conn-case", "dev_case", "ui_client", "")
 	bc := newBridgeConn(peer)
 
 	bridge.handleInboundFrame(
 		context.Background(),
 		bc,
-		[]byte(`{"JSONRPC":"2.0","ID":"1","METHOD":"host.register","PARAMS":{"host_id":"host-case","capabilities":["local_fs"]}}`),
+		[]byte(`{"JSONRPC":"2.0","ID":"1","METHOD":"host.register","PARAMS":{"host_id":"host-case","capabilities":["webview_browser"]}}`),
 	)
 	if _, exists := bridge.Registry().Get("host-case", true); exists {
 		t.Fatal("expected case-variant top-level RPCFrame to be dropped without registering host")
@@ -563,15 +409,13 @@ func TestBridge_RejectsCaseVariantTopLevelRPCFrame(t *testing.T) {
 	}
 }
 
-func TestRouter_ResolveComputerRouteSupportsWindowsAndExplicitCapabilities(t *testing.T) {
+func TestRegistry_FindCapableHostAnySupportsWindowsAndExplicitCapabilities(t *testing.T) {
 	t.Parallel()
 
-	bridge := NewBridge(protocol.DefaultConfig())
-	router := NewRouter(bridge)
+	reg := NewRegistry(protocol.DefaultConfig(), nil)
 
-	// Windows desktop host registers windows_computer_use only.
 	winPeer := newFakePeerConn("conn-win", "dev_win", "ui_client", "")
-	if _, _, err := bridge.Registry().Register(protocol.RegisterParams{
+	if _, _, err := reg.Register(protocol.RegisterParams{
 		HostID:       "desktop-win",
 		Capabilities: []protocol.Capability{protocol.CapabilityWindowsComputerUse},
 		OS:           "windows",
@@ -579,20 +423,17 @@ func TestRouter_ResolveComputerRouteSupportsWindowsAndExplicitCapabilities(t *te
 		t.Fatalf("register windows desktop: %v", err)
 	}
 
-	// Default ResolveComputerRoute("") must route to the online Windows desktop.
-	gotWin, err := router.ResolveComputerRoute("")
-	if err != nil || gotWin.HostID != "desktop-win" {
-		t.Fatalf("expected ResolveComputerRoute to select desktop-win, got %+v err=%v", gotWin, err)
+	gotWin, _, ok := reg.FindCapableHostAny(protocol.ComputerUseCapabilities(), "", false)
+	if !ok || gotWin.HostID != "desktop-win" {
+		t.Fatalf("expected FindCapableHostAny to select desktop-win, got %+v ok=%v", gotWin, ok)
 	}
 
-	// Explicit macOS capability request must not match a Windows-only host.
-	if _, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse); !errors.Is(err, errno.HostUnavailable) {
-		t.Fatalf("expected DesktopHostUnavailable when requesting macOS on Windows-only hub, got %v", err)
+	if _, _, ok := reg.FindCapableHost(protocol.CapabilityMacOSComputerUse, "", false); ok {
+		t.Fatal("expected macOS capability lookup to miss on Windows-only registry")
 	}
 
-	// Register a macOS desktop host and verify explicit targeting for both platforms.
 	macPeer := newFakePeerConn("conn-mac", "dev_mac", "ui_client", "")
-	if _, _, err := bridge.Registry().Register(protocol.RegisterParams{
+	if _, _, err := reg.Register(protocol.RegisterParams{
 		HostID:       "desktop-mac",
 		Capabilities: []protocol.Capability{protocol.CapabilityMacOSComputerUse},
 		OS:           "darwin",
@@ -600,13 +441,12 @@ func TestRouter_ResolveComputerRouteSupportsWindowsAndExplicitCapabilities(t *te
 		t.Fatalf("register macOS desktop: %v", err)
 	}
 
-	gotMac, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse)
-	if err != nil || gotMac.HostID != "desktop-mac" {
-		t.Fatalf("expected macOS explicit route -> desktop-mac, got %+v err=%v", gotMac, err)
+	gotMac, _, ok := reg.FindCapableHost(protocol.CapabilityMacOSComputerUse, "", false)
+	if !ok || gotMac.HostID != "desktop-mac" {
+		t.Fatalf("expected macOS explicit route -> desktop-mac, got %+v ok=%v", gotMac, ok)
 	}
-	gotExplicitWin, err := router.ResolveComputerRoute("desktop-win", protocol.CapabilityWindowsComputerUse)
-	if err != nil || gotExplicitWin.HostID != "desktop-win" {
-		t.Fatalf("expected preferred Windows route -> desktop-win, got %+v err=%v", gotExplicitWin, err)
+	if _, _, ok := reg.FindCapableHost(protocol.CapabilityMacOSComputerUse, "desktop-win", true); ok {
+		t.Fatal("expected strict preferred desktop-win for macOS capability to return false")
 	}
 }
 
@@ -630,7 +470,7 @@ func TestBridge_HeartbeatWatchdogRecoversPanicAndJoinsCleanly(t *testing.T) {
 			RPCTimeout:       time.Second,
 		})
 		peer := &panicClosePeerConn{
-			fakePeerConn:  newFakePeerConn("conn-panic", "dev_panic", "execution_node", "host-panic"),
+			fakePeerConn:  newFakePeerConn("conn-panic", "dev_panic", "ui_client", ""),
 			panicOnReason: "context_cancelled",
 		}
 
@@ -652,139 +492,4 @@ func TestBridge_HeartbeatWatchdogRecoversPanicAndJoinsCleanly(t *testing.T) {
 			t.Fatalf("expected ServeConnection to exit cleanly after watchdog panic recovery, got %v", err)
 		}
 	})
-}
-
-func TestBridge_ExecOutputBuffersAreBoundedAndMarkedTruncated(t *testing.T) {
-	t.Parallel()
-
-	const capBytes = 64
-	bridge := NewBridge(protocol.Config{
-		HeartbeatTimeout: 10 * time.Second,
-		RPCTimeout:       5 * time.Second,
-	}, WithMaxExecOutputBytes(capBytes))
-	peer := newFakePeerConn("conn-bounded", "dev_bounded", "execution_node", "host-bounded")
-
-	serveDone := make(chan error, 1)
-	go func() {
-		serveDone <- bridge.ServeConnection(context.Background(), peer, peer)
-	}()
-	defer func() {
-		_ = peer.Close(1000, "test_done")
-		if err := <-serveDone; err != nil {
-			t.Errorf("ServeConnection returned error: %v", err)
-		}
-	}()
-
-	regParams, _ := json.Marshal(protocol.RegisterParams{
-		HostID:       "host-bounded",
-		Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell},
-	})
-	peer.pushFrame(t, protocol.RPCFrame{
-		JSONRPC: "2.0",
-		ID:      json.RawMessage(`"reg-bounded"`),
-		Method:  "host.register",
-		Params:  regParams,
-	})
-	if resp := peer.readSentFrame(t); resp.Error != nil {
-		t.Fatalf("register failed: %v", resp.Error)
-	}
-
-	type execRes struct {
-		outcome *protocol.ExecOutcome
-		err     error
-	}
-	resCh := make(chan execRes, 1)
-	go func() {
-		out, err := bridge.ExecOnHost(context.Background(), ExecRequest{
-			HostID:     "host-bounded",
-			CallID:     "call-bounded-1",
-			Capability: protocol.CapabilityLinuxShell,
-			Action:     "run",
-			Args:       protocol.ExecArgs{Command: "yes"},
-			Timeout:    5 * time.Second,
-		})
-		resCh <- execRes{outcome: out, err: err}
-	}()
-
-	startFrame := peer.readSentFrame(t)
-	startOK, _ := json.Marshal(protocol.ExecStartResult{Accepted: true})
-	peer.pushFrame(t, protocol.RPCFrame{
-		JSONRPC: "2.0",
-		ID:      startFrame.ID,
-		Result:  startOK,
-	})
-
-	// Stream 20 chunks of 40 bytes each on stdout (800B total >> 64B cap) and
-	// 10 chunks of 30 bytes each on stderr (300B total >> 64B cap).
-	seq := 1
-	for range 20 {
-		chunkParams, _ := json.Marshal(protocol.ExecChunkParams{
-			CallID:     "call-bounded-1",
-			LeaseEpoch: 1,
-			Seq:        seq,
-			Stream:     protocol.ExecStreamStdout,
-			Data:       strings.Repeat("o", 40),
-		})
-		peer.pushFrame(t, protocol.RPCFrame{
-			JSONRPC: "2.0",
-			Method:  "host.exec.chunk",
-			Params:  chunkParams,
-		})
-		seq++
-	}
-	for range 10 {
-		chunkParams, _ := json.Marshal(protocol.ExecChunkParams{
-			CallID:     "call-bounded-1",
-			LeaseEpoch: 1,
-			Seq:        seq,
-			Stream:     protocol.ExecStreamStderr,
-			Data:       strings.Repeat("e", 30),
-		})
-		peer.pushFrame(t, protocol.RPCFrame{
-			JSONRPC: "2.0",
-			Method:  "host.exec.chunk",
-			Params:  chunkParams,
-		})
-		seq++
-	}
-
-	exitZero := 0
-	finishParams, _ := json.Marshal(protocol.ExecFinishParams{
-		CallID:     "call-bounded-1",
-		LeaseEpoch: 1,
-		Status:     protocol.ExecStatusOK,
-		ExitCode:   &exitZero,
-		DurationMs: 12,
-	})
-	peer.pushFrame(t, protocol.RPCFrame{
-		JSONRPC: "2.0",
-		Method:  "host.exec.finish",
-		Params:  finishParams,
-	})
-
-	res := <-resCh
-	if res.err != nil {
-		t.Fatalf("ExecOnHost failed: %v", res.err)
-	}
-	out := res.outcome
-	if !out.OutputTruncated {
-		t.Fatalf("expected OutputTruncated=true, got %+v", out)
-	}
-	wantDropped := int64((800 - capBytes) + (300 - capBytes))
-	if out.TruncatedBytes != wantDropped {
-		t.Fatalf("TruncatedBytes = %d, want %d", out.TruncatedBytes, wantDropped)
-	}
-	if wantStdout := strings.Repeat("o", capBytes) + execOutputTruncatedMarker; out.Stdout != wantStdout {
-		t.Fatalf("Stdout = %q (len=%d), want len=%d", out.Stdout, len(out.Stdout), len(wantStdout))
-	}
-	if wantStderr := strings.Repeat("e", capBytes) + execOutputTruncatedMarker; out.Stderr != wantStderr {
-		t.Fatalf("Stderr = %q (len=%d), want len=%d", out.Stderr, len(out.Stderr), len(wantStderr))
-	}
-	totalChunkBytes := 0
-	for _, ch := range out.Chunks {
-		totalChunkBytes += len(ch.Data)
-	}
-	if totalChunkBytes > capBytes*2 {
-		t.Fatalf("total retained chunk bytes = %d, exceeds bound %d", totalChunkBytes, capBytes*2)
-	}
 }

@@ -146,6 +146,11 @@ type TaskView struct {
 	ActiveRunStatus      *string                  `json:"active_run_status,omitempty"`
 	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
 	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
+	PeerID               *string                  `json:"peer_id,omitempty"`
+	PeerName             *string                  `json:"peer_name,omitempty"`
+	Freshness            *string                  `json:"freshness,omitempty"`
+	StopOwed             bool                     `json:"stop_owed,omitempty"`
+	ReconnectDeadlineAt  *string                  `json:"reconnect_deadline_at,omitempty"`
 }
 
 // DispatchView is the read-only projection of a delegation_dispatches record.
@@ -424,6 +429,8 @@ type taskHydrationMaps struct {
 	pendingApprovals      map[string][]PendingApprovalSummary
 	sessionLastActivity   map[string]string
 	coordinatorWakes      map[string]*CoordinatorWakeView
+	peerLinks             map[string]*model.PeerLink
+	peerNames             map[string]string
 }
 
 func (m taskHydrationMaps) resolve(row *model.DelegationTask) (originBotID, originName, assignedName, wtBranch *string) {

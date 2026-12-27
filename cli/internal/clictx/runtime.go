@@ -29,6 +29,7 @@ import (
 // Shared runtime constants for local control-plane discovery and file limits.
 const (
 	DefaultControlPlaneURL = "http://127.0.0.1:18421"
+	TargetPeerHeader       = "X-Ello-Target-Peer"
 	MaxLocalFileBytes      = 256 * 1024
 	WaitTimeoutBuffer      = 15 * time.Second
 )
@@ -40,6 +41,7 @@ type GlobalFlags struct {
 	Token    string
 	RunToken string
 	DataDir  string
+	Target   string
 	Fields   string
 	DryRun   bool
 	JSONMode bool
@@ -330,6 +332,40 @@ func IsAgentRunToken(tok string) bool {
 	return strings.HasPrefix(strings.TrimSpace(tok), "ert_")
 }
 
+// TargetPeer returns the trimmed global --target peer selector, if set.
+func (r *Runtime) TargetPeer() string {
+	if r == nil || r.flags == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.flags.Target)
+}
+
+// FailAgentTargetPeer blocks Agent Runs from passing global --target <peer>
+// and guides them to use --on <peer> on mail/delegate commands so local
+// tracking and automatic wakeup correlation remain intact.
+func (r *Runtime) FailAgentTargetPeer(targetPeer, hint string) error {
+	problem, exitCode := output.NewProblem(
+		output.CodeAuthHostTokenRequired,
+		fmt.Sprintf("Global --target %q is restricted to host operators; Agent runs must use --on %q on 'ello mail' or 'ello delegate' so local tracking and automatic wakeups remain linked.", targetPeer, targetPeer),
+	)
+	problem.Hint = hint
+	problem.Guidance = fmt.Sprintf(
+		"Do not use global '--target %s' inside an Agent Run. Use '--on %s' on 'ello mail send|ask' or 'ello delegate start|followup|cancel|status', or run 'ello bot list --all-peers' to discover remote Bots.",
+		targetPeer, targetPeer,
+	)
+	problem.Details = map[string]any{
+		"reason":      "agent_target_peer_forbidden",
+		"target_peer": targetPeer,
+		"use_flag":    "--on " + targetPeer,
+	}
+	problem.NextActions = []output.NextAction{
+		{Command: fmt.Sprintf("ello delegate start --on %s --to <bot> --title '<title>'", targetPeer), Description: "Start a tracked cross-peer delegation on the target server"},
+		{Command: fmt.Sprintf("ello mail send --on %s --to <bot> --kind handoff --body '<message>'", targetPeer), Description: "Send a tracked cross-peer mail message"},
+		{Command: "ello bot list --all-peers", Description: "List local and paired-server Bots with freshness"},
+	}
+	return r.FailDetail(problem, exitCode)
+}
+
 // IsHostRestricted reports whether the caller is inside an Agent Run
 // environment or supplied a scoped ert_* token via host credential flags.
 // Host-only commands MUST reject with HOST_TOKEN_REQUIRED (exit 3) whenever
@@ -519,6 +555,19 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 	if err := ValidateNoControlChars(baseURL, "--base-url"); err != nil {
 		return nil, CallerContext{}, r.FailValidation(err.Error(), hint)
 	}
+	targetPeer := r.TargetPeer()
+	if targetPeer != "" {
+		if err := ValidateNoControlChars(targetPeer, "--target"); err != nil {
+			return nil, CallerContext{}, r.FailValidation(err.Error(), hint)
+		}
+		if r.IsHostRestricted(cmd) {
+			return nil, CallerContext{}, r.FailAgentTargetPeer(targetPeer, hint)
+		}
+	}
+	var targetHeaders map[string]string
+	if targetPeer != "" {
+		targetHeaders = map[string]string{TargetPeerHeader: targetPeer}
+	}
 
 	if r.IsAgentRunEnv(cmd) {
 		creds, err := r.ResolveAgentCredentials(cmd)
@@ -581,6 +630,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		tr, err := transport.NewClient(transport.Config{
 			BaseURL: baseURL,
 			Token:   explicitToken,
+			Headers: targetHeaders,
 			Timeout: timeout,
 		})
 		if err != nil {
@@ -613,6 +663,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 	tr, err := transport.NewClient(transport.Config{
 		BaseURL: baseURL,
 		Token:   token,
+		Headers: targetHeaders,
 		Timeout: timeout,
 	})
 	if err != nil {

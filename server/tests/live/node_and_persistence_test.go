@@ -19,12 +19,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// TestL1HostBridgeWSAndElloNodeBinary verifies real WebSocket Host Bridge
-// JSON-RPC protocol framing (malformed JSON -> -32600, host.register +
-// host.heartbeat -> visible online in GET /v1/hosts, host.unregister ->
-// offline) and runs the compiled ello-node binary (`version`, `join`, and
-// `doctor`) against the running ello-server.
-func TestL1HostBridgeWSAndElloNodeBinary(t *testing.T) {
+// TestL1HostBridgeWSProtocol verifies real WebSocket Host Bridge JSON-RPC
+// protocol framing (malformed JSON -> -32600, host.register + host.heartbeat ->
+// visible online in GET /v1/hosts, host.unregister -> offline) against the
+// running ello-server.
+func TestL1HostBridgeWSProtocol(t *testing.T) {
 	ctx := t.Context()
 	srv := startLiveServer(t, liveServerOpts{})
 
@@ -147,76 +146,6 @@ func TestL1HostBridgeWSAndElloNodeBinary(t *testing.T) {
 	if hostVisibleOnline(ctx, t, srv, wsHostID) {
 		t.Fatalf("expected %q to be offline after host.unregister", wsHostID)
 	}
-
-	// 2. Compiled `ello-node` binary: `version`, `join`, and `doctor --json`.
-	nodeEnv := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
-	verOut, verErr, err := runBinaryCmd(ctx, t, srv.Bins.Node, srv.ElloHome, nodeEnv, "version")
-	if err != nil || !strings.Contains(verOut, "ello-node") {
-		t.Fatalf("ello-node version failed: err=%v stdout=%q stderr=%q", err, verOut, verErr)
-	}
-
-	// Issue a real execution_node pairing URI from ello-server and pair via ello-node join.
-	pairResp, pairBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/pairing/codes", srv.APIToken, map[string]any{
-		"role":           "execution_node",
-		"ttl_seconds":    300,
-		"transport_hint": "direct",
-	})
-	if pairResp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /v1/pairing/codes (execution_node) = %d (%s)", pairResp.StatusCode, string(pairBody))
-	}
-	var pairCode struct {
-		URI string `json:"uri"`
-	}
-	if err := json.Unmarshal(pairBody, &pairCode); err != nil || pairCode.URI == "" {
-		t.Fatalf("decode pairing code response: %v (%s)", err, string(pairBody))
-	}
-
-	nodeCfgPath := filepath.Join(srv.ElloHome, "node.json")
-	joinOut, joinErr, err := runBinaryCmd(ctx, t, srv.Bins.Node, srv.ElloHome, nodeEnv,
-		"join", pairCode.URI,
-		"--config", nodeCfgPath,
-		"--host-id", "l1-paired-node",
-		"--name", "L1 Paired Node",
-		"--json",
-	)
-	if err != nil {
-		t.Fatalf("ello-node join failed: %v (stdout=%s stderr=%s)", err, joinOut, joinErr)
-	}
-
-	docOut, docErr, err := runBinaryCmd(ctx, t, srv.Bins.Node, srv.ElloHome, nodeEnv,
-		"doctor", "--config", nodeCfgPath, "--json",
-	)
-	if err != nil {
-		t.Fatalf("ello-node doctor --json failed: %v (stdout=%s stderr=%s)", err, docOut, docErr)
-	}
-	var docReport struct {
-		OK            bool   `json:"ok"`
-		Configured    bool   `json:"configured"`
-		TreeGuardOK   bool   `json:"tree_guard_ok"`
-		LoopbackOK    bool   `json:"loopback_ok"`
-		EndpointReach string `json:"endpoint_reach"`
-	}
-	if err := json.Unmarshal([]byte(docOut), &docReport); err != nil {
-		t.Fatalf("decode ello-node doctor JSON: %v (%s)", err, docOut)
-	}
-	if !docReport.OK || !docReport.Configured || !docReport.TreeGuardOK || !docReport.LoopbackOK || docReport.EndpointReach != "http_200" {
-		t.Fatalf("unexpected ello-node doctor report: %s", docOut)
-	}
-
-	// Ensure paired device_token is never leaked in join/doctor outputs or server logs.
-	rawNodeCfg, err := os.ReadFile(nodeCfgPath)
-	if err != nil {
-		t.Fatalf("read node.json: %v", err)
-	}
-	var nodeCfg struct {
-		DeviceToken string `json:"device_token"`
-	}
-	if err := json.Unmarshal(rawNodeCfg, &nodeCfg); err != nil || nodeCfg.DeviceToken == "" {
-		t.Fatalf("decode node.json: %v", err)
-	}
-	assertNoSecretLeak(t, "ello-node join output", joinOut+joinErr, nodeCfg.DeviceToken)
-	assertNoSecretLeak(t, "ello-node doctor output", docOut+docErr, nodeCfg.DeviceToken)
-	assertNoSecretLeak(t, "ello-server logs after ello-node doctor", srv.CombinedLogs(), nodeCfg.DeviceToken)
 }
 
 func writeWSJSON(t *testing.T, conn *websocket.Conn, payload any) {

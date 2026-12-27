@@ -22,6 +22,7 @@ import (
 	publicharness "github.com/LunaY77/ello/server/biz/model/public/harness"
 	publichostbridge "github.com/LunaY77/ello/server/biz/model/public/hostbridge"
 	publicorchestrate "github.com/LunaY77/ello/server/biz/model/public/orchestrate"
+	publicpeer "github.com/LunaY77/ello/server/biz/model/public/peer"
 	publicsession "github.com/LunaY77/ello/server/biz/model/public/session"
 	publicworkspace "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	publicworkspacert "github.com/LunaY77/ello/server/biz/model/public/workspacert"
@@ -254,6 +255,7 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 		"public/harness.proto":           publicharness.File_harness_proto,
 		"public/hostbridge.proto":        publichostbridge.File_hostbridge_proto,
 		"public/orchestrate.proto":       publicorchestrate.File_orchestrate_proto,
+		"public/peer.proto":              publicpeer.File_peer_proto,
 		"public/session.proto":           publicsession.File_session_proto,
 		"public/workspace_git.proto":     publicworkspace.File_workspace_git_proto,
 		"public/workspace_runtime.proto": publicworkspacert.File_workspace_runtime_proto,

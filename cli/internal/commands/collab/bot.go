@@ -38,8 +38,9 @@ type botCreateOptions struct {
 
 func newBotCmd(rt *clictx.Runtime) *cobra.Command {
 	botCmd := &cobra.Command{
-		Use:   "bot",
-		Short: "List, create, delete Bots and inspect or propose SOUL.md edits",
+		Use:     "bot",
+		Aliases: []string{"bots"},
+		Short:   "List, create, delete Bots and inspect or propose SOUL.md edits",
 	}
 	botCmd.AddCommand(
 		newBotListCmd(rt),
@@ -52,13 +53,15 @@ func newBotCmd(rt *clictx.Runtime) *cobra.Command {
 
 func newBotListCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		folderID string
-		page     clictx.PaginationFlags
+		folderID       string
+		allPeers       bool
+		includeOffline bool
+		page           clictx.PaginationFlags
 	)
-	const hint = "ello bot list [--folder-id <id>] [--limit 50] [--cursor <c>] [--fields <cols>]"
+	const hint = "ello bot list [--all-peers] [--include-offline=true|false] [--folder-id <id>] [--limit 50] [--cursor <c>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List Bots visible in caller scope",
+		Short: "List Bots visible in caller scope (or across all paired servers with --all-peers)",
 		Args:  cobra.NoArgs,
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
 			rules := append(clictx.ValidatePagination(&page, 200),
@@ -70,6 +73,18 @@ func newBotListCmd(rt *clictx.Runtime) *cobra.Command {
 			client, _, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
+			}
+			if allPeers {
+				resp, err := client.ListPeerBots(cmd.Context(), &api.ListPeerBotsRequest{
+					IncludeOffline: includeOffline,
+				})
+				if err != nil {
+					return err
+				}
+				if resp.Items == nil {
+					resp.Items = []api.AggregatedPeerBotView{}
+				}
+				return rt.WriteResult(cmd, resp)
 			}
 			resp, err := client.ListBots(cmd.Context(), &api.ListBotsRequest{
 				FolderId: strings.TrimSpace(folderID),
@@ -85,6 +100,8 @@ func newBotListCmd(rt *clictx.Runtime) *cobra.Command {
 			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello bot list", api.DerefStr(resp.NextCursor), page.Limit))
 		}),
 	}
+	cmd.Flags().BoolVar(&allPeers, "all-peers", false, "Aggregate local Bots with Bots on all paired servers (with freshness)")
+	cmd.Flags().BoolVar(&includeOffline, "include-offline", true, "Include cached Bots from currently offline paired servers when --all-peers is set")
 	cmd.Flags().StringVar(&folderID, "folder-id", "", "Filter by folder ID")
 	clictx.BindPaginationFlags(cmd, &page, 50, "Maximum number of Bots to return (1-200)")
 	return cmd

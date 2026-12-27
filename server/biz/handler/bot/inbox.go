@@ -53,6 +53,9 @@ func (h *Handler) GetInboxItem(ctx context.Context, c *app.RequestContext) {
 // ResolveInboxItem handles POST /v1/inbox/:item_id/resolve.
 func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
+		if _, isAgent, _ := callerAgentScope(ctx, c); isAgent {
+			return nil, errno.AuthHostTokenRequired
+		}
 		itemID := req.GetItemId()
 		expectedWorkItemID := h.lookupChoiceBoundWorkItemID(ctx, inbox.Kind(trimmed(req.GetKind())), itemID, req.GetAttachments())
 		in, kind, err := buildInboxResolveInput(req, fields, expectedWorkItemID)
@@ -75,6 +78,11 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 			res, err = h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
 		case inbox.KindBotOffer:
 			res, err = h.resolveBotOfferInbox(ctx, itemID, in)
+		case inbox.KindPeerAsk:
+			if h.peerAsks == nil {
+				return nil, errno.ServiceUnavailable.WithMessage("Peer approval resolution service is not configured.")
+			}
+			res, err = h.peerAsks.ResolvePeerAskInbox(ctx, itemID, in)
 		default:
 			res, err = h.inbox.Resolve(ctx, itemID, in)
 		}
@@ -281,6 +289,15 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			Decision: req.GetDecision(),
 			Action:   req.GetAction(),
 			Note:     req.Note,
+		}, nil
+	case inbox.KindPeerAsk:
+		if err := rejectDisallowedFields(fields, "decision", "remember_scope"); err != nil {
+			return nil, err
+		}
+		return inbox.PeerAskResolutionDecision{
+			Kind:          string(kind),
+			Decision:      req.GetDecision(),
+			RememberScope: req.RememberScope,
 		}, nil
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported or missing inbox kind %q.", kind))

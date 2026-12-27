@@ -206,6 +206,18 @@ func (s *RunTokenStore) RevokeByRun(runID string) {
 	s.mu.Unlock()
 }
 
+// HasRun reports whether runID currently has at least one active token.
+func (s *RunTokenStore) HasRun(runID string) bool {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	s.mu.RLock()
+	set := s.byRunID[runID]
+	has := len(set) > 0
+	s.mu.RUnlock()
+	return has
+}
+
 // Clear revokes every active run token (called during server shutdown).
 func (s *RunTokenStore) Clear() {
 	s.mu.Lock()

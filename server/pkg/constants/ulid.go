@@ -57,6 +57,10 @@ var knownIDPrefixes = []string{
 	PrefixGitHubSnapshot,
 	PrefixDevice,
 	PrefixPairingSession,
+	PrefixPairedServer,
+	PrefixPeerOutbox,
+	PrefixPeerLink,
+	PrefixPeerAllowance,
 }
 
 var knownIDPrefixSet = func() map[string]struct{} {

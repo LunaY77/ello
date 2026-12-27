@@ -1,9 +1,6 @@
 // Package hub implements the control-plane HostBridge coordinator: WebSocket
 // connection management, bidirectional JSON-RPC 2.0 multiplexing, monotonic
-// lease-epoch host registry, platform-aware routing, streaming remote execution
-// state machines, and streaming remote artifact persistence.
-//
-// Package hub is strictly control-plane only and never imports hostbridge/node.
+// lease-epoch host registry, and streaming remote artifact persistence.
 package hub
 
 import (
@@ -33,9 +30,6 @@ type FrameReader interface {
 
 // HostEventHook receives validated browser.event notifications from connected hosts.
 type HostEventHook func(ctx context.Context, eventName string, payload json.RawMessage) error
-
-// ExecChunkHook receives each redacted streaming chunk for an in-flight execution.
-type ExecChunkHook func(ctx context.Context, chunk protocol.ExecChunkParams)
 
 // BridgeOption customizes Bridge construction.
 type BridgeOption func(*Bridge)
@@ -75,16 +69,6 @@ func WithClock(nowFn func() time.Time) BridgeOption {
 	return func(b *Bridge) {
 		if nowFn != nil {
 			b.clock = nowFn
-		}
-	}
-}
-
-// WithMaxExecOutputBytes overrides the per-stream (stdout/stderr) byte ceiling
-// applied to in-memory exec output buffering (default DefaultMaxExecStreamBytes).
-func WithMaxExecOutputBytes(limit int) BridgeOption {
-	return func(b *Bridge) {
-		if limit > 0 {
-			b.maxExecStreamBytes = limit
 		}
 	}
 }
@@ -180,21 +164,20 @@ func (bc *bridgeConn) resolvePending(id string, outcome protocol.RPCCallOutcome)
 }
 
 // Bridge manages bidirectional JSON-RPC 2.0 WebSocket connections, host leases,
-// heartbeat eviction, per-device revocation kicks, and streaming remote execution.
+// heartbeat eviction, and per-device revocation kicks.
 //
 // Concurrency invariants:
-//   - mu protects closed, conns, connsByDevice, and activeExecs.
+//   - mu protects closed, conns, and connsByDevice.
 //   - mu is never held while performing WebSocket I/O, invoking EventPublisher,
-//     or acquiring activeExecCall.mu or Registry.mu, preventing lock inversion.
+//     or acquiring Registry.mu, preventing lock inversion.
 type Bridge struct {
-	cfg                protocol.Config
-	registry           *Registry
-	publisher          EventPublisher
-	redactor           *eventbus.SecretRedactor
-	onHostEvent        HostEventHook
-	artifactsRoot      string
-	clock              func() time.Time
-	maxExecStreamBytes int
+	cfg           protocol.Config
+	registry      *Registry
+	publisher     EventPublisher
+	redactor      *eventbus.SecretRedactor
+	onHostEvent   HostEventHook
+	artifactsRoot string
+	clock         func() time.Time
 
 	rpcSeq atomic.Uint64
 
@@ -202,7 +185,6 @@ type Bridge struct {
 	closed        bool
 	conns         map[string]*bridgeConn
 	connsByDevice map[string]map[string]*bridgeConn
-	activeExecs   map[string]*activeExecCall
 	wg            sync.WaitGroup
 }
 
@@ -210,12 +192,10 @@ type Bridge struct {
 func NewBridge(cfg protocol.Config, opts ...BridgeOption) *Bridge {
 	norm := cfg.Normalized()
 	b := &Bridge{
-		cfg:                norm,
-		redactor:           eventbus.NewSecretRedactor(),
-		maxExecStreamBytes: DefaultMaxExecStreamBytes,
-		conns:              make(map[string]*bridgeConn),
-		connsByDevice:      make(map[string]map[string]*bridgeConn),
-		activeExecs:        make(map[string]*activeExecCall),
+		cfg:           norm,
+		redactor:      eventbus.NewSecretRedactor(),
+		conns:         make(map[string]*bridgeConn),
+		connsByDevice: make(map[string]map[string]*bridgeConn),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -299,7 +279,7 @@ func (b *Bridge) HasDeviceConnections(deviceID string) bool {
 }
 
 // KickDevice immediately disconnects all active HostBridge connections belonging
-// to deviceID with closeCode (typically 4401), failing their in-flight execs.
+// to deviceID with closeCode (typically 4401).
 func (b *Bridge) KickDevice(deviceID string, closeCode int, reason string) int {
 	if deviceID == "" {
 		return 0
@@ -317,7 +297,6 @@ func (b *Bridge) KickDevice(deviceID string, closeCode int, reason string) int {
 	b.mu.Unlock()
 
 	for _, bc := range targets {
-		b.failActiveExecs("", bc.peer.ID(), "Execution host device revoked.")
 		b.registry.UnregisterByConnection(bc.peer.ID())
 		bc.markClosed("Execution host device revoked.")
 		_ = bc.peer.Close(closeCode, reason)
@@ -325,13 +304,12 @@ func (b *Bridge) KickDevice(deviceID string, closeCode int, reason string) int {
 	return len(targets)
 }
 
-// PruneStaleHosts evicts heartbeat-expired hosts, fails their in-flight execs,
-// and closes their connections with 1001 Going Away.
+// PruneStaleHosts evicts heartbeat-expired hosts and closes their connections
+// with 1001 Going Away.
 func (b *Bridge) PruneStaleHosts() []protocol.HostInfo {
 	removed := b.registry.PruneStale()
 	for _, info := range removed {
 		reason := fmt.Sprintf("Execution host '%s' heartbeat timed out.", info.HostID)
-		b.failActiveExecs(info.HostID, info.ConnectionID, reason)
 		if bc := b.detachBridgeConn(info.ConnectionID); bc != nil {
 			bc.markClosed(reason)
 			_ = bc.peer.Close(constants.WSCloseGoingAway, "host_heartbeat_timeout")
@@ -340,8 +318,8 @@ func (b *Bridge) PruneStaleHosts() []protocol.HostInfo {
 	return removed
 }
 
-// Close idempotently drains the bridge, fails all active executions, closes all
-// active host connections with 1001 Going Away, and waits for handlers to exit.
+// Close idempotently drains the bridge, closes all active host connections with
+// 1001 Going Away, and waits for handlers to exit.
 func (b *Bridge) Close(ctx context.Context) error {
 	b.mu.Lock()
 	if b.closed {
@@ -357,7 +335,6 @@ func (b *Bridge) Close(ctx context.Context) error {
 	clear(b.connsByDevice)
 	b.mu.Unlock()
 
-	b.failActiveExecs("", "", "HostBridge is closing.")
 	for _, bc := range targets {
 		bc.markClosed("HostBridge is closing.")
 		_ = bc.peer.Close(constants.WSCloseGoingAway, "HostBridge closing")
@@ -464,10 +441,6 @@ func (b *Bridge) dispatchInboundRequest(ctx context.Context, bc *bridgeConn, fra
 		res, err = b.handleHeartbeat(bc, frame.Params)
 	case "host.unregister":
 		res, err = b.handleUnregister(bc, frame.Params)
-	case "host.exec.chunk":
-		res, err = b.handleExecChunk(ctx, bc, frame.Params)
-	case "host.exec.finish":
-		res, err = b.handleExecFinish(bc, frame.Params)
 	case "browser.event":
 		res, err = b.handleBrowserEvent(ctx, frame.Params)
 	default:
@@ -527,13 +500,9 @@ func (b *Bridge) handleRegister(bc *bridgeConn, raw json.RawMessage) (protocol.R
 	if err := protocol.DecodeStrictObject(raw, &params); err != nil {
 		return protocol.RegisterResult{}, &protocol.RPCError{Code: protocol.JSONRPCInvalidParams, Message: err.Error()}
 	}
-	info, prevInfo, err := b.registry.Register(params, bc.peer)
+	info, _, err := b.registry.Register(params, bc.peer)
 	if err != nil {
 		return protocol.RegisterResult{}, &protocol.RPCError{Code: protocol.JSONRPCInvalidParams, Message: err.Error()}
-	}
-	if prevInfo != nil && prevInfo.ConnectionID != bc.peer.ID() {
-		reason := fmt.Sprintf("Execution host '%s' re-registered on lease epoch %d.", info.HostID, info.LeaseEpoch)
-		b.failActiveExecs(info.HostID, prevInfo.ConnectionID, reason)
 	}
 	return protocol.RegisterResult{
 		HostID:       info.HostID,
@@ -586,11 +555,6 @@ func (b *Bridge) handleUnregister(bc *bridgeConn, raw json.RawMessage) (protocol
 			HostID:  params.HostID,
 		}, nil
 	}
-	reasonText := params.Reason
-	if reasonText == "" {
-		reasonText = "normal"
-	}
-	b.failActiveExecs(params.HostID, bc.peer.ID(), fmt.Sprintf("Execution host '%s' unregistered (%s).", params.HostID, reasonText))
 	return protocol.UnregisterResult{
 		OK:         true,
 		HostID:     params.HostID,
@@ -665,7 +629,6 @@ func (b *Bridge) lookupBridgeConn(connID string) (*bridgeConn, bool) {
 
 func (b *Bridge) cleanupBridgeConn(bc *bridgeConn, reason string) {
 	b.detachBridgeConn(bc.peer.ID())
-	b.failActiveExecs("", bc.peer.ID(), reason)
 	b.registry.UnregisterByConnection(bc.peer.ID())
 	bc.markClosed(reason)
 	_ = bc.peer.Close(constants.WSCloseNormal, "bridge_closed")

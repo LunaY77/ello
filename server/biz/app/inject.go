@@ -48,6 +48,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
@@ -84,6 +85,7 @@ type App struct {
 	Swarm          *swarm.Service
 	Mailbox        *mailbox.Service
 	Automations    *automation.Engine
+	Peers          *peersvc.Service
 	Browser        *browser.Service
 	Connectors     *core.Manager
 	GitHub         *github.Service
@@ -290,7 +292,11 @@ func wireSubsystems(
 		}
 	})
 
-	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor)
+	listenPort := 0
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr != nil {
+		listenPort = tcpAddr.Port
+	}
+	domains, err := assembleDomains(ctx, opts, dataDir, apiToken, pairingEndpoint, listenPort, idStore, pair, hub, drain, redactor)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
@@ -377,6 +383,7 @@ func buildAppInstance(
 		Swarm:          domains.swarmSvc,
 		Mailbox:        domains.mailboxSvc,
 		Automations:    domains.automationEngine,
+		Peers:          domains.peerSvc,
 		Browser:        domains.browserSvc,
 		Connectors:     domains.connectorMgr,
 		GitHub:         domains.githubSvc,
@@ -453,7 +460,7 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 
 	switch row.Entity {
 	case "run":
-		if patchRaw == "" || !hasActiveLeases() {
+		if patchRaw == "" {
 			return
 		}
 		var patch struct {
@@ -467,11 +474,33 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 			string(scheduler.RunStatusFailed),
 			string(scheduler.RunStatusCancelled),
 			string(scheduler.RunStatusInterrupted):
-			wb := b.workbenchSvc
-			spawnTracked(func() {
-				wb.ReclaimRun(ctx, entityID)
-				wb.ReconcileExitedLeases(ctx, "")
-			})
+			// Revoke single-run credentials immediately when a Run enters a
+			// terminal state (preserving AGY's ACPSessionAuthManager bridge
+			// token only on normal completed idle turns).
+			if b.runTokens != nil && b.runTokens.HasRun(entityID) {
+				if patch.Status != string(scheduler.RunStatusCompleted) {
+					b.runTokens.RevokeByRun(entityID)
+				} else if pair != nil {
+					tokens := b.runTokens
+					spawnTracked(func() {
+						rRow, rErr := pair.ReaderQuery.Run.WithContext(ctx).
+							Select(pair.ReaderQuery.Run.HarnessID).
+							Where(pair.ReaderQuery.Run.ID.Eq(entityID)).First()
+						if rErr != nil || rRow == nil || !strings.EqualFold(strings.TrimSpace(rRow.HarnessID), "agy") {
+							tokens.RevokeByRun(entityID)
+						}
+					})
+				} else {
+					b.runTokens.RevokeByRun(entityID)
+				}
+			}
+			if hasActiveLeases() {
+				wb := b.workbenchSvc
+				spawnTracked(func() {
+					wb.ReclaimRun(ctx, entityID)
+					wb.ReconcileExitedLeases(ctx, "")
+				})
+			}
 		}
 	case "session":
 		reclaim := row.Action == dal.ChangeActionDeleted

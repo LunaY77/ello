@@ -13,7 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 )
 
@@ -111,7 +110,7 @@ func createNTFSJunction(t *testing.T, linkPath, targetDir string) {
 	})
 }
 
-func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts(t *testing.T) {
+func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossFSAndArtifacts(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
@@ -125,19 +124,6 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 		t.Fatalf("write secret: %v", err)
 	}
 
-	// 1. Active junction at ELLO_HOME blocks ResolveDefaultNodeConfigPath, SaveNodeConfig, LoadNodeConfig.
-	activeHomeJunction := filepath.Join(tmp, "ello-home-junction")
-	createNTFSJunction(t, activeHomeJunction, outside)
-	t.Setenv("ELLO_HOME", activeHomeJunction)
-	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
-		t.Fatal("expected ResolveDefaultNodeConfigPath to reject active NTFS junction ELLO_HOME")
-	}
-	cfgPath := filepath.Join(activeHomeJunction, "node.json")
-	if err := node.SaveNodeConfig(cfgPath, sampleTestNodeConfig()); err == nil {
-		t.Fatal("expected SaveNodeConfig to reject active NTFS junction parent")
-	}
-
-	// 2. Dangling junction (target removed after creation) must also be rejected before any EvalSymlinks.
 	danglingTarget := filepath.Join(tmp, "will-delete")
 	if err := os.MkdirAll(danglingTarget, 0o755); err != nil {
 		t.Fatalf("mkdir danglingTarget: %v", err)
@@ -147,15 +133,7 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 	if err := os.RemoveAll(danglingTarget); err != nil {
 		t.Fatalf("remove dangling target: %v", err)
 	}
-	t.Setenv("ELLO_HOME", danglingJunction)
-	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
-		t.Fatal("expected ResolveDefaultNodeConfigPath to reject dangling NTFS junction ELLO_HOME")
-	}
-	if err := node.SaveNodeConfig(filepath.Join(danglingJunction, "node.json"), sampleTestNodeConfig()); err == nil {
-		t.Fatal("expected SaveNodeConfig to reject dangling NTFS junction parent")
-	}
 
-	// 3. NodeExecutor local_fs blocks active and dangling junctions BOTH with and without workspaceRoot.
 	wsRoot := filepath.Join(tmp, "workspace")
 	if err := os.MkdirAll(wsRoot, 0o755); err != nil {
 		t.Fatalf("mkdir workspace: %v", err)
@@ -173,7 +151,6 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 		t.Fatal("expected ValidateFSPath without workspaceRoot to reject dangling NTFS junction")
 	}
 
-	// 4. ArtifactStore blocks active and dangling junction at remoteRoot and host subdir.
 	artRoot := filepath.Join(tmp, "artifacts-root")
 	if err := os.MkdirAll(artRoot, 0o755); err != nil {
 		t.Fatalf("mkdir artRoot: %v", err)
@@ -189,27 +166,9 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 		t.Fatal("expected ArtifactStore.SaveStream to reject NTFS junction host directory")
 	}
 
-	// Ensure outside secret was untouched.
 	got, err := os.ReadFile(secretFile)
 	if err != nil || string(got) != "top-secret" {
 		t.Fatalf("expected outside secret intact, got %q err=%v", string(got), err)
 	}
-	// Reference unsafe import check not needed beyond DeviceIoControl; verify pointer usage stays clean.
 	_ = unsafe.Sizeof(uint32(0))
-}
-
-func sampleTestNodeConfig() node.Config {
-	return node.Config{
-		Version:           1,
-		Endpoint:          "http://127.0.0.1:18765",
-		DeviceID:          "dev_test01",
-		DeviceToken:       "ello_dev_test.secretpart",
-		HostID:            "node-win-01",
-		DisplayName:       "win-node",
-		ServerID:          "srv_01",
-		ServerPublicKey:   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-		ServerFingerprint: "AAAAAAAAAAA",
-		Capabilities:      node.DefaultNodeCapabilities(),
-		Transport:         protocol.TransportDirect,
-	}
 }

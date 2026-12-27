@@ -12,6 +12,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
+	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
@@ -31,6 +32,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -78,6 +80,8 @@ type domainBundle struct {
 	mailboxSvc       *mailbox.Service
 	eventWaitSvc     *eventwait.Service
 	automationEngine *automation.Engine
+	peerSvc          *peersvc.Service
+	masterKey        []byte
 	headlessPool     *browser.HeadlessBrowserPool
 	browserSvc       *browser.Service
 	connectorMgr     *core.Manager
@@ -132,6 +136,10 @@ func assembleDomains(
 	ctx context.Context,
 	opts Options,
 	dataDir string,
+	apiToken string,
+	pairingEndpoint string,
+	listenPort int,
+	idStore *authsvc.ServerIdentityStore,
 	pair *dal.DBPair,
 	hub *realtime.Hub,
 	drain *DrainState,
@@ -148,7 +156,7 @@ func assembleDomains(
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
-	if err := initExtendedDomains(ctx, opts, dataDir, pair, hub, drain, redactor, b); err != nil {
+	if err := initExtendedDomains(ctx, opts, dataDir, apiToken, pairingEndpoint, listenPort, idStore, pair, hub, drain, redactor, b); err != nil {
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
@@ -312,7 +320,7 @@ func initBotAndSessionAndHarness(
 		DB:             pair,
 		JournalStore:   journalStore,
 		Journal:        journalCoord,
-		Runner:         runnerBridge,
+		Runner:         scheduler.NewLocalExecutionRuntime(runnerBridge),
 		Bus:            sessBus,
 		Gate:           scheduler.NewConcurrencyGate(nil, nil),
 		GitCheckpoint:  &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},

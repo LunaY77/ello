@@ -13,6 +13,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -112,6 +113,41 @@ func (h *Handler) SendBotMail(ctx context.Context, c *app.RequestContext) {
 			return MailSendResponse{}, err
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
+		if onPeer := derefTrimmed(req.OnPeer); onPeer != "" {
+			if h.peer == nil {
+				return MailSendResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+			}
+			pr, pErr := h.peer.SendMailOnPeer(ctx, peersvc.MailSendInput{
+				OnPeer:         onPeer,
+				QueueIfOffline: req.GetQueueIfOffline(),
+				FromBotID:      scope.BotID,
+				FromSessionID:  scope.SessionID,
+				DispatchID:     scope.DispatchID,
+				To:             req.GetTo(),
+				Kind:           strings.TrimSpace(req.GetKind()),
+				Body:           req.GetBody(),
+				Payload:        payloadRaw,
+				NewSession:     req.GetNewSession(),
+				WorkItemID:     req.ItemId,
+				Traceparent:    tp,
+				Tracestate:     ts,
+			})
+			if pErr != nil {
+				return MailSendResponse{}, pErr
+			}
+			mCopy := pr.Message
+			return MailSendResponse{
+				OK:                  true,
+				Message:             &mCopy,
+				Recorded:            pr.Recorded,
+				Delivered:           pr.Delivered,
+				DeliveryDisposition: optionalStringPtr(pr.DeliveryDisposition),
+				PeerLinkID:          optionalStringPtr(pr.PeerLinkID),
+				PeerID:              optionalStringPtr(pr.PeerID),
+				PeerStatus:          optionalStringPtr(pr.PeerStatus),
+				Freshness:           optionalStringPtr(pr.Freshness),
+			}, nil
+		}
 		res, err := h.mailbox.Send(ctx, mailbox.MailSendInput{
 			FromBotID:     scope.BotID,
 			FromSessionID: scope.SessionID,
@@ -180,6 +216,42 @@ func (h *Handler) AskBotMail(ctx context.Context, c *app.RequestContext) {
 			return MailAskResponse{}, err
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
+		if onPeer := derefTrimmed(req.OnPeer); onPeer != "" {
+			if h.peer == nil {
+				return MailAskResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+			}
+			pr, pErr := h.peer.AskMailOnPeer(ctx, peersvc.MailAskInput{
+				OnPeer:         onPeer,
+				QueueIfOffline: req.GetQueueIfOffline(),
+				FromBotID:      scope.BotID,
+				FromSessionID:  scope.SessionID,
+				DispatchID:     scope.DispatchID,
+				To:             req.GetTo(),
+				Question:       req.GetQuestion(),
+				Payload:        payloadRaw,
+				NewSession:     req.GetNewSession(),
+				WorkItemID:     req.ItemId,
+				Wait:           req.GetWait(),
+				Timeout:        timeoutFromSeconds(req.TimeoutSeconds),
+				Traceparent:    tp,
+				Tracestate:     ts,
+			})
+			if pErr != nil {
+				return MailAskResponse{}, pErr
+			}
+			return MailAskResponse{
+				OK:         true,
+				Status:     pr.Status,
+				WakeMode:   pr.WakeMode,
+				UsageHint:  pr.UsageHint,
+				Message:    pr.Message,
+				Reply:      pr.Reply,
+				PeerLinkID: optionalStringPtr(pr.PeerLinkID),
+				PeerID:     optionalStringPtr(pr.PeerID),
+				PeerStatus: optionalStringPtr(pr.PeerStatus),
+				Freshness:  optionalStringPtr(pr.Freshness),
+			}, nil
+		}
 		res, err := h.mailbox.Ask(ctx, mailbox.MailAskInput{
 			FromBotID:     scope.BotID,
 			FromSessionID: scope.SessionID,

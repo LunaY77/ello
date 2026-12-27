@@ -130,7 +130,6 @@ on:
 	}, "", "  ")
 	writeFixture(t, repoRoot, "resources/skills/released-digests.json", string(manifestBytes)+"\n")
 	writeFixture(t, serverRoot, "cmd/ello-server/main.go", "package main\n\nfunc main() {}\n")
-	writeFixture(t, serverRoot, "cmd/ello-node/main.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/pkg/netguard\"\n\nfunc main() {}\n")
 	writeFixture(t, serverRoot, "pkg/netguard/guard.go", "package netguard\n")
 	writeFixture(t, serverRoot, "biz/pack/pack.go", "package pack\n\nfunc decodeStrictJSON() {}\n")
 	writeFixture(t, serverRoot, "biz/handler/auth/handler.go", `package auth
@@ -326,35 +325,6 @@ func TestArchcheckAllRulesInterceptViolations(t *testing.T) {
 				writeFixture(t, repoRoot, "cli/go.mod", "module github.com/LunaY77/ello/cli\n\nrequire github.com/LunaY77/ello/server v0.0.0\n")
 			},
 			wantRule: ruleCLIIsolation,
-		},
-		{
-			name: "node_imports_hertz_directly",
-			setup: func(t *testing.T, _, serverRoot string) {
-				writeFixture(t, serverRoot, "cmd/ello-node/bad.go", "package main\n\nimport _ \"github.com/cloudwego/hertz/pkg/app\"\n")
-			},
-			wantRule: ruleNodeIsolation,
-		},
-		{
-			name: "node_imports_dal_transitively",
-			setup: func(t *testing.T, _, serverRoot string) {
-				writeFixture(t, serverRoot, "pkg/netguard/guard.go", "package netguard\n\nimport _ \"github.com/LunaY77/ello/server/biz/dal\"\n")
-			},
-			wantRule: ruleNodeIsolation,
-		},
-		{
-			name: "node_imports_hostbridge_hub_directly",
-			setup: func(t *testing.T, _, serverRoot string) {
-				writeFixture(t, serverRoot, "cmd/ello-node/bad_hub.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/hub\"\n")
-			},
-			wantRule: ruleNodeIsolation,
-		},
-		{
-			name: "node_imports_hostbridge_hub_transitively",
-			setup: func(t *testing.T, _, serverRoot string) {
-				writeFixture(t, serverRoot, "cmd/ello-node/node_ref.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/node\"\n")
-				writeFixture(t, serverRoot, "biz/service/hostbridge/node/agent.go", "package node\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/hub\"\n")
-			},
-			wantRule: ruleNodeIsolation,
 		},
 		{
 			name: "stub_marker_in_server",
@@ -627,9 +597,6 @@ func (h *Handler) Ping(ctx, c any) {
 	pack.RunVoid(ctx, c, nil)
 }
 `)
-	// cmd/ello-node may import hostbridge/node and hostbridge/protocol without violating isolation.
-	writeFixture(t, serverRoot, "cmd/ello-node/allowed_bridge.go", "package main\n\nimport (\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/node\"\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n)\n")
-	writeFixture(t, serverRoot, "biz/service/hostbridge/node/agent.go", "package node\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n")
 	writeFixture(t, serverRoot, "biz/service/hostbridge/protocol/models.go", "package protocol\n")
 	var out bytes.Buffer
 	if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {

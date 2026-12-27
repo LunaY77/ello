@@ -43,25 +43,9 @@ type HostEventPayload struct {
 	Healthy      bool                   `json:"healthy"`
 }
 
-// ToolDeltaEvent carries a redacted streaming execution chunk for session SSE.
-type ToolDeltaEvent struct {
-	SessionID  string                  `json:"session_id"`
-	RunID      string                  `json:"run_id,omitempty"`
-	Harness    string                  `json:"harness,omitempty"`
-	CallID     string                  `json:"call_id"`
-	HostID     string                  `json:"host_id"`
-	LeaseEpoch int64                   `json:"lease_epoch"`
-	Capability protocol.Capability     `json:"capability"`
-	Action     string                  `json:"action"`
-	Seq        int                     `json:"seq"`
-	Stream     protocol.ExecStreamKind `json:"stream"`
-	Data       string                  `json:"data"`
-}
-
-// EventPublisher receives lifecycle and streaming events emitted by HostBridge.
+// EventPublisher receives lifecycle events emitted by HostBridge.
 type EventPublisher interface {
 	PublishHostDelta(op string, info protocol.HostInfo, payload HostEventPayload)
-	PublishToolDelta(ev ToolDeltaEvent)
 }
 
 type hostEntry struct {
@@ -251,25 +235,6 @@ func (r *Registry) Heartbeat(params protocol.HeartbeatParams, connID string) (pr
 	entry.info.Healthy = !entry.conn.IsClosed()
 	entry.lastHeartbeatAt = now
 	return protocol.CloneHostInfo(entry.info), true, nil
-}
-
-// AdjustActiveJobs adds delta to active_jobs for hostID when leaseEpoch matches.
-func (r *Registry) AdjustActiveJobs(hostID string, delta int, leaseEpoch int64) (int, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	entry, ok := r.entries[hostID]
-	if !ok {
-		return 0, false
-	}
-	if leaseEpoch > 0 && entry.info.LeaseEpoch != leaseEpoch {
-		return 0, false
-	}
-	next := entry.info.ActiveJobs + delta
-	if next < 0 {
-		next = 0
-	}
-	entry.info.ActiveJobs = next
-	return next, true
 }
 
 // Unregister removes hostID if connID and leaseEpoch (when specified) match the

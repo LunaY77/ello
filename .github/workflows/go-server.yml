@@ -133,7 +133,7 @@ jobs:
             cli/go.sum
             server/go.sum
 
-      - name: Build 3 decoupled binaries (CGO_ENABLED=0)
+      - name: Build 2 decoupled binaries (CGO_ENABLED=0)
         shell: bash
         env:
           CGO_ENABLED: "0"
@@ -150,7 +150,6 @@ jobs:
           BIN_DIR="${OUT_ROOT}/${HOST_OS}-${HOST_ARCH}"
           "${BIN_DIR}/ello${EXT}" version
           "${BIN_DIR}/ello-server${EXT}" version
-          "${BIN_DIR}/ello-node${EXT}" version
 
       - name: Run L1 live compiled-binary regression suite
         shell: bash

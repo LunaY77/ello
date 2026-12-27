@@ -1,11 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,12 +24,15 @@ import (
 	connhandler "github.com/LunaY77/ello/server/biz/handler/connector"
 	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
 	orchhandler "github.com/LunaY77/ello/server/biz/handler/orchestrate"
+	peerhandler "github.com/LunaY77/ello/server/biz/handler/peer"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
+	peerrouter "github.com/LunaY77/ello/server/biz/router/peer"
+	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
@@ -39,14 +45,21 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 func initExtendedDomains(
 	ctx context.Context,
 	opts Options,
 	dataDir string,
+	apiToken string,
+	pairingEndpoint string,
+	listenPort int,
+	idStore *authsvc.ServerIdentityStore,
 	pair *dal.DBPair,
 	hub *realtime.Hub,
 	drain *DrainState,
@@ -55,8 +68,7 @@ func initExtendedDomains(
 ) error {
 	artifactsRoot := filepath.Join(dataDir, "artifacts", "remote")
 	hbPub := &hostBridgeEventPublisher{
-		hub:     hub,
-		sessBus: b.sessionSvc.Bus(),
+		hub: hub,
 	}
 	b.hostBridge = hbhub.NewBridge(protocol.Config{}, hbhub.WithEventPublisher(hbPub), hbhub.WithSecretRedactor(redactor.Redactor()), hbhub.WithArtifactsRoot(artifactsRoot), hbhub.WithHostEventHook(func(evCtx context.Context, eventName string, payload json.RawMessage) error {
 		if b.browserSvc == nil {
@@ -72,7 +84,10 @@ func initExtendedDomains(
 	if err := initConnectorDomain(opts, dataDir, pair, drain, redactor, b); err != nil {
 		return err
 	}
-	return initOrchestrateDomain(dataDir, pair, hub, drain, redactor, b)
+	if err := initOrchestrateDomain(dataDir, pair, hub, drain, redactor, b); err != nil {
+		return err
+	}
+	return initPeerDomain(opts, apiToken, pairingEndpoint, listenPort, idStore, pair, redactor, b)
 }
 
 func initAutomationDomain(
@@ -141,6 +156,7 @@ func initConnectorDomain(
 	if err != nil {
 		return fmt.Errorf("init connector master key: %w", err)
 	}
+	b.masterKey = masterKey
 
 	ghSvc := github.NewGitHubService(pair, nil, nil, redactor.Redactor())
 	ghSvc.SetActivityPublisher(b.activityPub)
@@ -290,6 +306,108 @@ func initOrchestrateDomain(
 	return nil
 }
 
+func initPeerDomain(
+	opts Options,
+	apiToken string,
+	pairingEndpoint string,
+	listenPort int,
+	idStore *authsvc.ServerIdentityStore,
+	pair *dal.DBPair,
+	redactor *SecretRedactorAdapter,
+	b *domainBundle,
+) error {
+	var tsClient *netguard.TailscaleClient
+	tsEnabled := opts.TailscaleWhoIs || (opts.Config != nil && opts.Config.Server.TailscaleWhoIs)
+	if tsEnabled {
+		tsSock := strings.TrimSpace(opts.TailscaleSocket)
+		if tsSock == "" && opts.Config != nil {
+			tsSock = strings.TrimSpace(opts.Config.Server.TailscaleSocket)
+		}
+		tsClient = netguard.NewTailscaleClient(netguard.TailscaleConfig{SocketPath: tsSock})
+	}
+
+	peerSvc, err := peersvc.NewService(peersvc.Config{
+		DB:                        pair,
+		IdentityStore:             idStore,
+		MasterKey:                 b.masterKey,
+		Mailbox:                   b.mailboxSvc,
+		Swarm:                     b.swarmSvc,
+		EventWaits:                b.eventWaitSvc,
+		Inbox:                     b.inboxSvc,
+		WorkItems:                 b.workItemSvc,
+		Tailscale:                 tsClient,
+		Redactor:                  redactor.Redactor(),
+		SecretRegistrar:           redactor,
+		AdvertiseEndpointProvider: func() string { return pairingEndpoint },
+		ListenPortProvider:        func() int { return listenPort },
+		LocalProxy:                makeLocalPeerProxyDispatcher(b, apiToken),
+		HeartbeatInterval:         opts.PeerHeartbeatInterval,
+		ReadTimeout:               opts.PeerReadTimeout,
+		ReconnectGracePeriod:      opts.PeerReconnectGracePeriod,
+		StaleThreshold:            opts.PeerStaleThreshold,
+	})
+	if err != nil {
+		return fmt.Errorf("init peer federation service: %w", err)
+	}
+	if b.swarmSvc != nil {
+		b.swarmSvc.SetPeerSyncHook(peerSvc)
+	}
+	if b.mailboxSvc != nil {
+		b.mailboxSvc.SetPeerSyncHook(peerSvc)
+	}
+	b.peerSvc = peerSvc
+	return nil
+}
+
+func makeLocalPeerProxyDispatcher(b *domainBundle, apiToken string) peersvc.LocalProxyDispatcher {
+	tr := netguard.NewSafeHTTPTransport(5*time.Second, netguard.DialPolicy{AllowLoopback: true})
+	cli := &http.Client{
+		Transport: tr,
+		Timeout:   25 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return func(ctx context.Context, method, pathAndQuery string, headers map[string]string, body []byte) (int, map[string]string, []byte, error) {
+		baseURL := b.getPublicURL()
+		if baseURL == "" {
+			return 0, nil, nil, errno.ServiceUnavailable.WithMessage("Local control-plane URL is unavailable.")
+		}
+		targetURL := strings.TrimRight(baseURL, "/") + pathAndQuery
+		var bodyReader io.Reader
+		if len(body) > 0 {
+			bodyReader = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+		if err != nil {
+			return 0, nil, nil, errno.InvalidRequest.WithCause(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+apiToken)
+		for k, v := range headers {
+			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, peersvc.TargetPeerHeader) {
+				continue
+			}
+			req.Header.Set(k, v)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			return 0, nil, nil, errno.UpstreamError.WithCause(err).WithMessage("Local peer proxy dispatch failed.")
+		}
+		defer func() { _ = resp.Body.Close() }()
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, peersvc.TunnelMaxFrameBytes))
+		if err != nil {
+			return 0, nil, nil, errno.UpstreamError.WithCause(err)
+		}
+		outHeaders := make(map[string]string, 4)
+		for _, hk := range []string{"Content-Type", "X-Request-ID", "X-Trace-ID", "Retry-After"} {
+			if hv := strings.TrimSpace(resp.Header.Get(hk)); hv != "" {
+				outHeaders[hk] = hv
+			}
+		}
+		return resp.StatusCode, outHeaders, respBody, nil
+	}
+}
+
 func mountExtendedPublicRouters(
 	h *server.Hertz,
 	pair *dal.DBPair,
@@ -311,10 +429,19 @@ func mountExtendedPublicRouters(
 		Mailbox:      domains.mailboxSvc,
 		Automation:   domains.automationEngine,
 		EventWaits:   domains.eventWaitSvc,
+		Peer:         domains.peerSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})
 	orchrouter.RegisterProtected(h, orchHandler, mwCfg)
+
+	if domains.peerSvc != nil {
+		pHandler := peerhandler.NewHandler(peerhandler.Config{
+			Service:      domains.peerSvc,
+			DrainChecker: drain,
+		})
+		peerrouter.RegisterPeerProtected(h, pHandler, mwCfg)
+	}
 
 	autoHandler := autohandler.NewHandler(autohandler.Config{
 		Browser:                    domains.browserSvc,

@@ -45,6 +45,23 @@ type AddWorkItemLinkRequest struct {
 	Label       string  `json:"label,omitempty"`
 }
 
+// AggregatedPeerBotView is an IDL-generated DTO for the Ello CLI.
+type AggregatedPeerBotView struct {
+	Id               string  `json:"id"`
+	Name             string  `json:"name"`
+	Role             string  `json:"role"`
+	Enabled          bool    `json:"enabled"`
+	Paused           bool    `json:"paused"`
+	DefaultHarnessId string  `json:"default_harness_id"`
+	PeerId           string  `json:"peer_id"`
+	ServerId         string  `json:"server_id"`
+	PeerName         string  `json:"peer_name"`
+	IsLocal          bool    `json:"is_local"`
+	PeerStatus       string  `json:"peer_status"`
+	Freshness        string  `json:"freshness"`
+	LastSeenAt       *string `json:"last_seen_at,omitempty"`
+}
+
 // AgyAuthCancelRequest is an IDL-generated DTO for the Ello CLI.
 type AgyAuthCancelRequest struct {
 	FlowId string `json:"flow_id,omitempty"`
@@ -178,6 +195,8 @@ type AskBotMailRequest struct {
 	NewSession     bool            `json:"new_session,omitempty"`
 	FromBotId      *string         `json:"from_bot_id,omitempty"`
 	FromSessionId  *string         `json:"from_session_id,omitempty"`
+	OnPeer         *string         `json:"on_peer,omitempty"`
+	QueueIfOffline bool            `json:"queue_if_offline,omitempty"`
 }
 
 // AskBotMailResponse is an IDL-generated DTO for the Ello CLI.
@@ -195,6 +214,10 @@ type AskBotMailResponse struct {
 	UsageHint                  *string                  `json:"usage_hint,omitempty"`
 	TargetRunStatus            *string                  `json:"target_run_status,omitempty"`
 	TargetLastSummary          *string                  `json:"target_last_summary,omitempty"`
+	PeerLinkId                 *string                  `json:"peer_link_id,omitempty"`
+	PeerId                     *string                  `json:"peer_id,omitempty"`
+	PeerStatus                 *string                  `json:"peer_status,omitempty"`
+	Freshness                  *string                  `json:"freshness,omitempty"`
 }
 
 // AskItemView is an IDL-generated DTO for the Ello CLI.
@@ -1084,11 +1107,13 @@ type CancelBotSoulEditResponse struct {
 
 // CancelDelegationRequest is an IDL-generated DTO for the Ello CLI.
 type CancelDelegationRequest struct {
-	TaskId        string  `json:"task_id,omitempty"`
-	Reason        *string `json:"reason,omitempty"`
-	SwarmId       *string `json:"swarm_id,omitempty"`
-	FromBotId     *string `json:"from_bot_id,omitempty"`
-	FromSessionId *string `json:"from_session_id,omitempty"`
+	TaskId         string  `json:"task_id,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	SwarmId        *string `json:"swarm_id,omitempty"`
+	FromBotId      *string `json:"from_bot_id,omitempty"`
+	FromSessionId  *string `json:"from_session_id,omitempty"`
+	OnPeer         *string `json:"on_peer,omitempty"`
+	QueueIfOffline bool    `json:"queue_if_offline,omitempty"`
 }
 
 // CancelDelegationResponse is an IDL-generated DTO for the Ello CLI.
@@ -1101,6 +1126,9 @@ type CancelDelegationResponse struct {
 	Reason       *string            `json:"reason,omitempty"`
 	Task         *SwarmTaskView     `json:"task,omitempty"`
 	Dispatch     *SwarmDispatchView `json:"dispatch,omitempty"`
+	StopOwed     bool               `json:"stop_owed,omitempty"`
+	PeerLinkId   *string            `json:"peer_link_id,omitempty"`
+	Freshness    *string            `json:"freshness,omitempty"`
 }
 
 // CancelEventWaitRequest is an IDL-generated DTO for the Ello CLI.
@@ -1610,6 +1638,14 @@ type CreatePairingCodeRequest struct {
 	TransportHint *string `json:"transport_hint,omitempty"`
 }
 
+// CreatePeerInviteRequest is an IDL-generated DTO for the Ello CLI.
+type CreatePeerInviteRequest struct {
+	TtlSeconds    *int32  `json:"ttl_seconds,omitempty"`
+	Endpoint      *string `json:"endpoint,omitempty"`
+	Label         *string `json:"label,omitempty"`
+	TransportHint *string `json:"transport_hint,omitempty"`
+}
+
 // CreateRunScoreRequest is an IDL-generated DTO for the Ello CLI.
 type CreateRunScoreRequest struct {
 	RunId         string          `json:"-"`
@@ -1710,6 +1746,10 @@ type DelegationSpawnResult struct {
 	SessionReuseMode    *string                 `json:"session_reuse_mode,omitempty"`
 	EventWaitId         *string                 `json:"event_wait_id,omitempty"`
 	TaskId              *string                 `json:"task_id,omitempty"`
+	PeerLinkId          *string                 `json:"peer_link_id,omitempty"`
+	PeerId              *string                 `json:"peer_id,omitempty"`
+	PeerStatus          *string                 `json:"peer_status,omitempty"`
+	Freshness           *string                 `json:"freshness,omitempty"`
 }
 
 // DelegationStartItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -1724,6 +1764,8 @@ type DelegationStartItemRequest struct {
 	HarnessId      *string         `json:"harness_id,omitempty"`
 	Model          *string         `json:"model,omitempty"`
 	ThinkingEffort *string         `json:"thinking_effort,omitempty"`
+	OnPeer         *string         `json:"on_peer,omitempty"`
+	QueueIfOffline bool            `json:"queue_if_offline,omitempty"`
 }
 
 // DelegationStatusRequest is an IDL-generated DTO for the Ello CLI.
@@ -1733,6 +1775,7 @@ type DelegationStatusRequest struct {
 	Limit           *int32  `json:"limit,omitempty"`
 	TaskId          *string `json:"task_id,omitempty"`
 	CallerSessionId *string `json:"caller_session_id,omitempty"`
+	OnPeer          *string `json:"on_peer,omitempty"`
 }
 
 // DelegationStatusResponse is an IDL-generated DTO for the Ello CLI.
@@ -2125,6 +2168,8 @@ type FollowupDelegationRequest struct {
 	WaitNote           *string  `json:"wait_note,omitempty"`
 	FromBotId          *string  `json:"from_bot_id,omitempty"`
 	FromSessionId      *string  `json:"from_session_id,omitempty"`
+	OnPeer             *string  `json:"on_peer,omitempty"`
+	QueueIfOffline     bool     `json:"queue_if_offline,omitempty"`
 }
 
 // FollowupDelegationResponse is an IDL-generated DTO for the Ello CLI.
@@ -2137,6 +2182,10 @@ type FollowupDelegationResponse struct {
 	SessionReuseMode    *string            `json:"session_reuse_mode,omitempty"`
 	EventWaitId         *string            `json:"event_wait_id,omitempty"`
 	TaskId              *string            `json:"task_id,omitempty"`
+	PeerLinkId          *string            `json:"peer_link_id,omitempty"`
+	PeerId              *string            `json:"peer_id,omitempty"`
+	PeerStatus          *string            `json:"peer_status,omitempty"`
+	Freshness           *string            `json:"freshness,omitempty"`
 }
 
 // ForegroundProcessView is an IDL-generated DTO for the Ello CLI.
@@ -2951,6 +3000,21 @@ type IssueStreamTicketRequest struct {
 	Channel string `json:"-"`
 }
 
+// JoinPeerRequest is an IDL-generated DTO for the Ello CLI.
+type JoinPeerRequest struct {
+	Uri               string  `json:"uri,omitempty"`
+	Name              *string `json:"name,omitempty"`
+	Trust             bool    `json:"trust,omitempty"`
+	AdvertiseEndpoint *string `json:"advertise_endpoint,omitempty"`
+}
+
+// JoinPeerResponse is an IDL-generated DTO for the Ello CLI.
+type JoinPeerResponse struct {
+	Ok      bool              `json:"ok"`
+	Peer    *PairedServerView `json:"peer"`
+	Trusted bool              `json:"trusted"`
+}
+
 // LinkedRef is an IDL-generated DTO for the Ello CLI.
 type LinkedRef struct {
 	Kind   string  `json:"kind"`
@@ -3177,6 +3241,16 @@ type ListInboxItemsRequest struct {
 	SessionId string `json:"-"`
 	Cursor    string `json:"-"`
 	Limit     *int32 `json:"-"`
+}
+
+// ListPeerBotsRequest is an IDL-generated DTO for the Ello CLI.
+type ListPeerBotsRequest struct {
+	IncludeOffline bool `json:"-"`
+}
+
+// ListPeersRequest is an IDL-generated DTO for the Ello CLI.
+type ListPeersRequest struct {
+	IncludeRevoked bool `json:"-"`
 }
 
 // ListProjectMemoryRequest is an IDL-generated DTO for the Ello CLI.
@@ -3576,6 +3650,27 @@ type PageMeta struct {
 	Total      int32  `json:"total,omitempty"`
 }
 
+// PairedServerView is an IDL-generated DTO for the Ello CLI.
+type PairedServerView struct {
+	Id             string                 `json:"id"`
+	ServerId       string                 `json:"server_id"`
+	Name           string                 `json:"name"`
+	Fingerprint    string                 `json:"fingerprint"`
+	PublicKey      string                 `json:"public_key"`
+	Endpoint       *string                `json:"endpoint,omitempty"`
+	TransportHint  string                 `json:"transport_hint"`
+	Status         string                 `json:"status"`
+	Freshness      string                 `json:"freshness"`
+	TrustRevision  int64                  `json:"trust_revision"`
+	LastSeenAt     *string                `json:"last_seen_at,omitempty"`
+	DisconnectedAt *string                `json:"disconnected_at,omitempty"`
+	RevokedAt      *string                `json:"revoked_at,omitempty"`
+	CreatedAt      string                 `json:"created_at"`
+	CachedBots     []PeerCachedBotSummary `json:"cached_bots"`
+	CachedBotsAt   *string                `json:"cached_bots_at,omitempty"`
+	TailscaleNode  *string                `json:"tailscale_node,omitempty"`
+}
+
 // PairingCodeResponse is an IDL-generated DTO for the Ello CLI.
 type PairingCodeResponse struct {
 	PairId        string  `json:"pair_id"`
@@ -3652,6 +3747,100 @@ type PatchSessionRequest struct {
 	FastOverride           *bool   `json:"fast_override,omitempty"`
 	PermissionModeOverride *string `json:"permission_mode_override,omitempty"`
 	ComputerTargetOverride *string `json:"computer_target_override,omitempty"`
+}
+
+// PeerAllowanceResponse is an IDL-generated DTO for the Ello CLI.
+type PeerAllowanceResponse struct {
+	Ok        bool               `json:"ok"`
+	Allowance *PeerAllowanceView `json:"allowance"`
+}
+
+// PeerAllowanceView is an IDL-generated DTO for the Ello CLI.
+type PeerAllowanceView struct {
+	Id              string `json:"id"`
+	PeerId          string `json:"peer_id"`
+	PeerFingerprint string `json:"peer_fingerprint"`
+	LocalBotId      string `json:"local_bot_id"`
+	Policy          string `json:"policy"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+// PeerBotDirectoryResponse is an IDL-generated DTO for the Ello CLI.
+type PeerBotDirectoryResponse struct {
+	Items []AggregatedPeerBotView `json:"items"`
+}
+
+func (m *PeerBotDirectoryResponse) ensureNonNilSlices() {
+	if m.Items == nil {
+		m.Items = []AggregatedPeerBotView{}
+	}
+}
+
+// PeerCachedBotSummary is an IDL-generated DTO for the Ello CLI.
+type PeerCachedBotSummary struct {
+	Id               string `json:"id"`
+	Name             string `json:"name"`
+	Role             string `json:"role"`
+	Enabled          bool   `json:"enabled"`
+	Paused           bool   `json:"paused"`
+	DefaultHarnessId string `json:"default_harness_id"`
+}
+
+// PeerExchangeRequest is an IDL-generated DTO for the Ello CLI.
+type PeerExchangeRequest struct {
+	Code         string                 `json:"code,omitempty"`
+	ServerId     string                 `json:"server_id,omitempty"`
+	ServerName   string                 `json:"server_name,omitempty"`
+	PublicKey    string                 `json:"public_key,omitempty"`
+	Challenge    string                 `json:"challenge,omitempty"`
+	Endpoint     *string                `json:"endpoint,omitempty"`
+	InboundToken string                 `json:"inbound_token,omitempty"`
+	Signature    string                 `json:"signature,omitempty"`
+	Bots         []PeerCachedBotSummary `json:"bots,omitempty"`
+}
+
+// PeerExchangeResponse is an IDL-generated DTO for the Ello CLI.
+type PeerExchangeResponse struct {
+	PeerId        string                 `json:"peer_id"`
+	ServerId      string                 `json:"server_id"`
+	ServerName    string                 `json:"server_name"`
+	PublicKey     string                 `json:"public_key"`
+	Fingerprint   string                 `json:"fingerprint"`
+	Endpoint      *string                `json:"endpoint,omitempty"`
+	InboundToken  string                 `json:"inbound_token"`
+	TrustRevision int64                  `json:"trust_revision"`
+	Signature     string                 `json:"signature"`
+	Bots          []PeerCachedBotSummary `json:"bots"`
+}
+
+func (m *PeerExchangeResponse) ensureNonNilSlices() {
+	if m.Bots == nil {
+		m.Bots = []PeerCachedBotSummary{}
+	}
+}
+
+// PeerInviteResponse is an IDL-generated DTO for the Ello CLI.
+type PeerInviteResponse struct {
+	PairId        string  `json:"pair_id"`
+	Uri           string  `json:"uri"`
+	CodePreview   string  `json:"code_preview"`
+	Role          string  `json:"role"`
+	Label         *string `json:"label,omitempty"`
+	Endpoint      string  `json:"endpoint"`
+	TransportHint string  `json:"transport_hint"`
+	ExpiresAt     string  `json:"expires_at"`
+}
+
+// PeerListResponse is an IDL-generated DTO for the Ello CLI.
+type PeerListResponse struct {
+	Items []PairedServerView `json:"items"`
+}
+
+func (m *PeerListResponse) ensureNonNilSlices() {
+	if m.Items == nil {
+		m.Items = []PairedServerView{}
+	}
 }
 
 // PendingApprovalSummary is an IDL-generated DTO for the Ello CLI.
@@ -4451,6 +4640,21 @@ type RevokePairingCodeRequest struct {
 	PairId string `json:"-"`
 }
 
+// RevokePeerRequest is an IDL-generated DTO for the Ello CLI.
+type RevokePeerRequest struct {
+	PeerId string `json:"-"`
+}
+
+// RevokePeerResponse is an IDL-generated DTO for the Ello CLI.
+type RevokePeerResponse struct {
+	Ok                bool   `json:"ok"`
+	PeerId            string `json:"peer_id"`
+	ServerId          string `json:"server_id"`
+	TrustRevision     int64  `json:"trust_revision"`
+	KickedConnections int32  `json:"kicked_connections"`
+	FailedLinks       int32  `json:"failed_links"`
+}
+
 // RewindSessionRequest is an IDL-generated DTO for the Ello CLI.
 type RewindSessionRequest struct {
 	Sid          string `json:"-"`
@@ -4579,21 +4783,23 @@ type SearchWorktreeRequest struct {
 
 // SendBotMailRequest is an IDL-generated DTO for the Ello CLI.
 type SendBotMailRequest struct {
-	To            string          `json:"to,omitempty"`
-	Body          string          `json:"body,omitempty"`
-	Kind          string          `json:"kind,omitempty"`
-	Payload       json.RawMessage `json:"payload,omitempty"`
-	SwarmId       *string         `json:"swarm_id,omitempty"`
-	ThreadId      *string         `json:"thread_id,omitempty"`
-	WorktreeId    *string         `json:"worktree_id,omitempty"`
-	WakeTarget    *bool           `json:"wake_target,omitempty"`
-	Traceparent   *string         `json:"traceparent,omitempty"`
-	Tracestate    *string         `json:"tracestate,omitempty"`
-	ItemId        *string         `json:"item_id,omitempty"`
-	SessionId     *string         `json:"session_id,omitempty"`
-	NewSession    bool            `json:"new_session,omitempty"`
-	FromBotId     *string         `json:"from_bot_id,omitempty"`
-	FromSessionId *string         `json:"from_session_id,omitempty"`
+	To             string          `json:"to,omitempty"`
+	Body           string          `json:"body,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	SwarmId        *string         `json:"swarm_id,omitempty"`
+	ThreadId       *string         `json:"thread_id,omitempty"`
+	WorktreeId     *string         `json:"worktree_id,omitempty"`
+	WakeTarget     *bool           `json:"wake_target,omitempty"`
+	Traceparent    *string         `json:"traceparent,omitempty"`
+	Tracestate     *string         `json:"tracestate,omitempty"`
+	ItemId         *string         `json:"item_id,omitempty"`
+	SessionId      *string         `json:"session_id,omitempty"`
+	NewSession     bool            `json:"new_session,omitempty"`
+	FromBotId      *string         `json:"from_bot_id,omitempty"`
+	FromSessionId  *string         `json:"from_session_id,omitempty"`
+	OnPeer         *string         `json:"on_peer,omitempty"`
+	QueueIfOffline bool            `json:"queue_if_offline,omitempty"`
 }
 
 // SendBotMailResponse is an IDL-generated DTO for the Ello CLI.
@@ -4612,6 +4818,10 @@ type SendBotMailResponse struct {
 	WorkItemId          *string         `json:"work_item_id,omitempty"`
 	CommentId           *string         `json:"comment_id,omitempty"`
 	UsageHint           *string         `json:"usage_hint,omitempty"`
+	PeerLinkId          *string         `json:"peer_link_id,omitempty"`
+	PeerId              *string         `json:"peer_id,omitempty"`
+	PeerStatus          *string         `json:"peer_status,omitempty"`
+	Freshness           *string         `json:"freshness,omitempty"`
 }
 
 // SendSessionMessageRequest is an IDL-generated DTO for the Ello CLI.
@@ -4781,6 +4991,13 @@ type SessionVisualResponse struct {
 	LocalImages    map[string]string `json:"local_images"`
 }
 
+// SetPeerAllowanceRequest is an IDL-generated DTO for the Ello CLI.
+type SetPeerAllowanceRequest struct {
+	PeerId string  `json:"-"`
+	Bot    *string `json:"bot,omitempty"`
+	Policy string  `json:"policy,omitempty"`
+}
+
 // ShareWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type ShareWorkItemRequest struct {
 	ItemId string `json:"-"`
@@ -4902,6 +5119,8 @@ type StartDelegationRequest struct {
 	WaitNote           *string                      `json:"wait_note,omitempty"`
 	FromBotId          *string                      `json:"from_bot_id,omitempty"`
 	FromSessionId      *string                      `json:"from_session_id,omitempty"`
+	OnPeer             *string                      `json:"on_peer,omitempty"`
+	QueueIfOffline     bool                         `json:"queue_if_offline,omitempty"`
 }
 
 // StartDelegationResponse is an IDL-generated DTO for the Ello CLI.
@@ -4914,6 +5133,10 @@ type StartDelegationResponse struct {
 	SessionReuseMode *string                 `json:"session_reuse_mode,omitempty"`
 	EventWaitId      *string                 `json:"event_wait_id,omitempty"`
 	TaskId           *string                 `json:"task_id,omitempty"`
+	PeerLinkId       *string                 `json:"peer_link_id,omitempty"`
+	PeerId           *string                 `json:"peer_id,omitempty"`
+	PeerStatus       *string                 `json:"peer_status,omitempty"`
+	Freshness        *string                 `json:"freshness,omitempty"`
 }
 
 func (m *StartDelegationResponse) ensureNonNilSlices() {
@@ -5036,6 +5259,11 @@ type SwarmTaskView struct {
 	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
 	WorkItemId           *string                  `json:"work_item_id,omitempty"`
 	ProgressSummary      *string                  `json:"progress_summary,omitempty"`
+	PeerId               *string                  `json:"peer_id,omitempty"`
+	PeerName             *string                  `json:"peer_name,omitempty"`
+	Freshness            *string                  `json:"freshness,omitempty"`
+	StopOwed             bool                     `json:"stop_owed,omitempty"`
+	ReconnectDeadlineAt  *string                  `json:"reconnect_deadline_at,omitempty"`
 }
 
 // TakeoverBrowserTabHandoffRequest is an IDL-generated DTO for the Ello CLI.
@@ -6896,6 +7124,21 @@ func (c *Client) CreatePairingCode(ctx context.Context, req *CreatePairingCodeRe
 	return &resp, nil
 }
 
+// CreatePeerInvite calls POST /v1/peers/codes.
+func (c *Client) CreatePeerInvite(ctx context.Context, req *CreatePeerInviteRequest) (*PeerInviteResponse, error) {
+	routePath := "/v1/peers/codes"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PeerInviteResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreatePeerInvite: %w", err)
+	}
+	return &resp, nil
+}
+
 // CreateProject calls POST /v1/projects.
 func (c *Client) CreateProject(ctx context.Context, req *ProjectCreateRequest) (*ProjectInfo, error) {
 	routePath := "/v1/projects"
@@ -7568,6 +7811,22 @@ func (c *Client) ExchangePairingCode(ctx context.Context, req *PairingExchangeRe
 	var resp PairingExchangeResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ExchangePairingCode: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// ExchangePeer calls POST /v1/peers/exchange.
+func (c *Client) ExchangePeer(ctx context.Context, req *PeerExchangeRequest) (*PeerExchangeResponse, error) {
+	routePath := "/v1/peers/exchange"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PeerExchangeResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ExchangePeer: %w", err)
 	}
 	resp.ensureNonNilSlices()
 	return &resp, nil
@@ -9129,6 +9388,21 @@ func (c *Client) IssueStreamTicket(ctx context.Context, req *IssueStreamTicketRe
 	return &resp, nil
 }
 
+// JoinPeer calls POST /v1/peers/join.
+func (c *Client) JoinPeer(ctx context.Context, req *JoinPeerRequest) (*JoinPeerResponse, error) {
+	routePath := "/v1/peers/join"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp JoinPeerResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("JoinPeer: %w", err)
+	}
+	return &resp, nil
+}
+
 // ListAsks calls GET /v1/ask.
 func (c *Client) ListAsks(ctx context.Context, req *ListAsksRequest) (*ListAsksResponse, error) {
 	routePath := "/v1/ask"
@@ -9761,6 +10035,44 @@ func (c *Client) ListInboxItems(ctx context.Context, req *ListInboxItemsRequest)
 	var resp InboxListResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ListInboxItems: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// ListPeerBots calls GET /v1/peers/bots.
+func (c *Client) ListPeerBots(ctx context.Context, req *ListPeerBotsRequest) (*PeerBotDirectoryResponse, error) {
+	routePath := "/v1/peers/bots"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.IncludeOffline {
+			query.Set("include_offline", "true")
+		}
+	}
+	var body any
+	var resp PeerBotDirectoryResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListPeerBots: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// ListPeers calls GET /v1/peers.
+func (c *Client) ListPeers(ctx context.Context, req *ListPeersRequest) (*PeerListResponse, error) {
+	routePath := "/v1/peers"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.IncludeRevoked {
+			query.Set("include_revoked", "true")
+		}
+	}
+	var body any
+	var resp PeerListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListPeers: %w", err)
 	}
 	resp.ensureNonNilSlices()
 	return &resp, nil
@@ -11507,6 +11819,27 @@ func (c *Client) RevokePairingCode(ctx context.Context, req *RevokePairingCodeRe
 	return &resp, nil
 }
 
+// RevokePeer calls DELETE /v1/peers/:peer_id.
+func (c *Client) RevokePeer(ctx context.Context, req *RevokePeerRequest) (*RevokePeerResponse, error) {
+	routePath := "/v1/peers/:peer_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RevokePeer: request with required path parameters is nil")
+	}
+	encodedPeerId, err := encodePathParam("peer_id", req.PeerId)
+	if err != nil {
+		return nil, fmt.Errorf("RevokePeer: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":peer_id", encodedPeerId)
+	routePath = strings.ReplaceAll(routePath, "{peer_id}", encodedPeerId)
+	var body any
+	var resp RevokePeerResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RevokePeer: %w", err)
+	}
+	return &resp, nil
+}
+
 // RewindSession calls POST /v1/sessions/:sid/rewind.
 func (c *Client) RewindSession(ctx context.Context, req *RewindSessionRequest) (*RewindSessionView, error) {
 	routePath := "/v1/sessions/:sid/rewind"
@@ -11680,6 +12013,30 @@ func (c *Client) SendSessionMessage(ctx context.Context, req *SendSessionMessage
 		return nil, fmt.Errorf("SendSessionMessage: %w", err)
 	}
 	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// SetPeerAllowance calls POST /v1/peers/:peer_id/allowances.
+func (c *Client) SetPeerAllowance(ctx context.Context, req *SetPeerAllowanceRequest) (*PeerAllowanceResponse, error) {
+	routePath := "/v1/peers/:peer_id/allowances"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("SetPeerAllowance: request with required path parameters is nil")
+	}
+	encodedPeerId, err := encodePathParam("peer_id", req.PeerId)
+	if err != nil {
+		return nil, fmt.Errorf("SetPeerAllowance: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":peer_id", encodedPeerId)
+	routePath = strings.ReplaceAll(routePath, "{peer_id}", encodedPeerId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PeerAllowanceResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("SetPeerAllowance: %w", err)
+	}
 	return &resp, nil
 }
 

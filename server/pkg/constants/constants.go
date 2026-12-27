@@ -43,6 +43,10 @@ const (
 	PrefixGitHubSnapshot  = "ghs_"
 	PrefixDevice          = "dev_"
 	PrefixPairingSession  = "pair_"
+	PrefixPairedServer    = "psrv_"
+	PrefixPeerOutbox      = "pobx_"
+	PrefixPeerLink        = "plnk_"
+	PrefixPeerAllowance   = "palw_"
 )
 
 // DefaultSSEHeartbeatInterval is the production SSE comment ping interval

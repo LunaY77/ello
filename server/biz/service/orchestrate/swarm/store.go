@@ -71,6 +71,7 @@ type fencedUpdateOutcome struct {
 	dispatch         *model.DelegationDispatch
 	activeDispatchID *string
 	resolvedWaits    []ports.ResolvedEventWait
+	fromPeer         bool
 }
 
 func (s *Service) persistSpawnedTask(
@@ -487,7 +488,11 @@ func (s *Service) persistFollowup(
 
 func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (fencedUpdateOutcome, error) {
 	now := s.db.NowISO()
-	var out fencedUpdateOutcome
+	var (
+		out         fencedUpdateOutcome
+		drainPeerID string
+	)
+	hook := s.peerSyncHook()
 	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		task, err := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(p.taskID)).First()
 		if err != nil {
@@ -539,6 +544,13 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 
 		if err := applyFencedTaskAndDispatchInTx(ctx, tx, task, disp, p, now); err != nil {
 			return nil, err
+		}
+		if hook != nil {
+			pID, hErr := hook.NotifyTaskUpdatedInTx(ctx, tx, task, disp, now)
+			if hErr != nil {
+				return nil, hErr
+			}
+			drainPeerID = pID
 		}
 
 		events := make([]dal.OutboxEvent, 0, 5)
@@ -593,9 +605,13 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 			dispatch:         disp,
 			activeDispatchID: task.ActiveDispatchID,
 			resolvedWaits:    resolvedWaits,
+			fromPeer:         drainPeerID != "",
 		}
 		return events, nil
 	})
+	if err == nil && drainPeerID != "" && hook != nil {
+		hook.TriggerOutboxDrain(ctx, drainPeerID)
+	}
 	return out, err
 }
 
