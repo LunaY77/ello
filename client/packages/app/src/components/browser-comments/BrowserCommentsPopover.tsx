@@ -113,7 +113,11 @@ export function BrowserCommentsPopover({
 
   return (
     <>
-      <Popover open={open} onOpenChange={handleOpenChange}>
+      <Popover
+        open={open}
+        onOpenChange={handleOpenChange}
+        occludeNativeBrowser={false}
+      >
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
         <PopoverContent
           side="top"

@@ -976,6 +976,8 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     expect(toggle).toHaveTextContent('3 条网页批注');
     await user.click(toggle);
     const popover = await screen.findByTestId('browser-comments-popover');
+    // BrowserCommentsPopover opts out of native browser occlusion so right-pane WebContentsView stays visible
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     const groups = within(popover).getAllByTestId('browser-comment-site-group');
     expect(groups).toHaveLength(2);
     const [googleGroup, baiduGroup] = groups;
@@ -1014,6 +1016,7 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     if (!firstEdit) throw new Error('Expected edit button');
     await user.click(firstEdit);
     expect(onEditComment).toHaveBeenCalledWith(comments[0]);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     await user.click(toggle);
     const secondRefreshed = screen.getAllByTestId(

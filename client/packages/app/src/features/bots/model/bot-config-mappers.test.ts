@@ -551,6 +551,13 @@ describe('bot-config-mappers (Node pure logic)', () => {
     ).toBeNull();
     expect(sanitizeBotAvatarRef('/assets/../secret.png')).toBeNull();
     expect(sanitizeBotAvatarRef('/assets/xss.svg')).toBeNull();
+    expect(sanitizeBotAvatarRef('https:///@evil.com/a.png')).toBeNull();
+    expect(sanitizeBotAvatarRef('http:///localhost/a.png')).toBeNull();
+    expect(sanitizeBotAvatarRef('https://@cdn.example.com/a.png')).toBeNull();
+    expect(
+      sanitizeBotAvatarRef('https://example.com/a.png);background:red'),
+    ).toBeNull();
+    expect(sanitizeBotAvatarRef('PRESET:LEAD')).toBe('preset:lead');
 
     // Render & PATCH mappers scrub untrusted avatar_ref
     const maliciousBot = makeBot({

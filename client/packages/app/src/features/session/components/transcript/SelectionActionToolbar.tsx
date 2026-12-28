@@ -9,6 +9,7 @@ import {
 } from './selection-toolbar-position';
 
 import { useI18n } from '@/hooks/use-i18n';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { cn } from '@/utils/cn';
 
 const EXCLUDED_SELECTOR =
@@ -260,7 +261,23 @@ export function SelectionActionToolbar({
       }
     };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    container.addEventListener('mouseup', handleMouseUp);
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+    window.addEventListener('resize', handleScroll);
+
+    return () => {
+      container.removeEventListener('mouseup', handleMouseUp);
+      container.removeEventListener('scroll', handleScroll);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [containerRef, syncSelection]);
+
+  useGlobalKeydown(
+    (event) => {
       if (event.key === 'Escape' && activeRef.current !== null) {
         setActive(null);
         return;
@@ -281,31 +298,12 @@ export function SelectionActionToolbar({
         onSideQuestion(current.payload);
       }
       clearSelectionAndClose();
-    };
-
-    container.addEventListener('mouseup', handleMouseUp);
-    container.addEventListener('scroll', handleScroll, { passive: true });
-    document.addEventListener('selectionchange', handleSelectionChange);
-    document.addEventListener('mousedown', handleDocumentMouseDown);
-    window.addEventListener('keydown', handleKeyDown, true);
-    window.addEventListener('resize', handleScroll);
-
-    return () => {
-      container.removeEventListener('mouseup', handleMouseUp);
-      container.removeEventListener('scroll', handleScroll);
-      document.removeEventListener('selectionchange', handleSelectionChange);
-      document.removeEventListener('mousedown', handleDocumentMouseDown);
-      window.removeEventListener('keydown', handleKeyDown, true);
-      window.removeEventListener('resize', handleScroll);
-    };
-  }, [
-    clearSelectionAndClose,
-    containerRef,
-    onQuote,
-    onSideQuestion,
-    readActiveSelection,
-    syncSelection,
-  ]);
+    },
+    {
+      capture: true,
+      scopeRef: containerRef,
+    },
+  );
 
   if (!active || typeof document === 'undefined') return null;
 

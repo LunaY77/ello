@@ -22,6 +22,15 @@ export {
   type BotAvatarPreset,
 } from './avatar-presets';
 export {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
+  isAllowedAvatarMime,
+  MAX_AVATAR_BYTES,
+  sanitizeAvatarRef,
+  sanitizeAvatarStorageRef,
+  type SafeAvatarUrl,
+} from './avatar-ref';
+export {
   AntigravityBrandIcon,
   BotAvatar,
   BotIconGlyph,

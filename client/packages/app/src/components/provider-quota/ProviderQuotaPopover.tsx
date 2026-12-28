@@ -40,7 +40,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { shortcutText } from '@/lib/keymap';
 import { cn } from '@/utils/cn';
 
@@ -930,8 +929,6 @@ export function ProviderQuotaPopover({
     () => readStoredMode(persistModeKey, initialDisplayMode),
   );
   const displayMode = controlledMode ?? uncontrolledMode;
-
-  useNativeBrowserOcclusion(open);
 
   const handleOpenChange = useCallback(
     (next: boolean) => {

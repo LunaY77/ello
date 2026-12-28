@@ -13,6 +13,7 @@ import {
   type ZoomLevel,
 } from './chrome-types';
 
+import { sanitizeAvatarStorageRef } from '@/components/bot-avatar';
 import type { Route } from '@/config/paths';
 import type {
   Bot,
@@ -28,75 +29,15 @@ import { elapsed, relativeTime } from '@/utils/format';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
 
-/** 头像 DataURL 最大原始字节预算（2 MiB）。 */
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
-const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
-const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
-const SAFE_RASTER_DATA_URL_RE =
-  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
-const SAFE_RELATIVE_RASTER_PATH_RE =
-  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /**
- * 清洗并校验 Bot `avatar_ref` 载荷，防御 SVG XSS / `javascript:` / `blob:` / 公网明文 HTTP 与凭据 URL 注入：
- * 仅放行受控预设键（`preset:*`）、2 MiB 内位图 Base64 DataURL（png/jpeg/webp/gif）、
- * 无凭据 `https://`、本机回环 `http://` 以及无 `..`/`\`/`:` 的站内位图相对路径。
+ * 清洗并校验 Bot `avatar_ref` 载荷，统一委托 `avatar-ref.ts` 白名单校验，
+ * 防御 SVG XSS、`javascript:`、`vbscript:`、`blob:`、三斜杠畸形 URL、含凭据 URL、
+ * 非回环明文 HTTP 与特殊字符上下文逃逸载荷。
  */
 export function sanitizeChromeAvatarRef(
   avatarRef: string | null | undefined,
 ): string | null {
-  if (!avatarRef) return null;
-  const trimmed = avatarRef.trim();
-  if (!trimmed || hasControlChar(trimmed)) return null;
-
-  if (PRESET_AVATAR_RE.test(trimmed)) {
-    return trimmed;
-  }
-
-  if (
-    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
-    SAFE_RASTER_DATA_URL_RE.test(trimmed)
-  ) {
-    return trimmed;
-  }
-
-  if (
-    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
-    !trimmed.includes('..') &&
-    !trimmed.includes('\\') &&
-    !trimmed.includes(':')
-  ) {
-    return trimmed;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) return null;
-    if (parsed.protocol === 'https:') {
-      return trimmed;
-    }
-    if (
-      parsed.protocol === 'http:' &&
-      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-    ) {
-      return trimmed;
-    }
-  } catch {
-    // 非法 URL 统一降级为 null，交由头像组件回退至确定性内置预设头像
-  }
-
-  return null;
+  return sanitizeAvatarStorageRef(avatarRef);
 }
 
 function nonEmptyTrimmed(value: string | null | undefined): string | null {

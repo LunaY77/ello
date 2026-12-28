@@ -25,7 +25,6 @@ import {
 import {
   canDecisionRootHandleShortcuts,
   canSubmitDecisionForm,
-  isEditableKeyboardTarget,
   type DecisionAttachment,
   type DecisionConflictResolution,
   type DecisionNoteEntry,
@@ -36,6 +35,7 @@ import {
 } from './decision-types';
 
 import { useI18n } from '@/hooks/use-i18n';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   extractClipboardFiles,
   hasTransferFiles,
@@ -537,23 +537,12 @@ export function DecisionInputBlock({
     snapshotKey,
   ]);
 
-  // 单选 `1–9` 键盘直发：受 `shortcutsEnabled`、输入焦点、repeat、inert 保活容器、前景浮层、视口裁剪、`.security-surface` 与多卡仲裁保护。
-  useEffect(() => {
-    if (!showShortcutKeycaps || mode !== 'decide' || isBusy) {
-      return;
-    }
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey
-      ) {
+  // 单选 `1–9` 键盘直发：受 useGlobalKeydown 五重守卫、`shortcutsEnabled`、视口裁剪、`.security-surface` 与多卡仲裁保护。
+  useGlobalKeydown(
+    (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
-      if (isEditableKeyboardTarget(event.target)) return;
       if (!canDecisionRootHandleShortcuts(rootRef.current)) return;
       if (!/^[1-9]$/.test(event.key)) return;
       const optionIndex = Number.parseInt(event.key, 10) - 1;
@@ -561,12 +550,12 @@ export function DecisionInputBlock({
       if (!option || option.disabled) return;
       event.preventDefault();
       handleOptionClick(option);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [handleOptionClick, isBusy, mode, options, showShortcutKeycaps]);
+    },
+    {
+      enabled: showShortcutKeycaps && mode === 'decide' && !isBusy,
+      scopeRef: rootRef,
+    },
+  );
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.repeat) return;

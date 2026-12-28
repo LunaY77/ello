@@ -35,7 +35,6 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatPureBotName } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 /**
@@ -54,8 +53,6 @@ function FolderActionsMenu({
 }) {
   const { pick } = useI18n();
   const [open, setOpen] = useState(false);
-
-  useNativeBrowserOcclusion(open);
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>

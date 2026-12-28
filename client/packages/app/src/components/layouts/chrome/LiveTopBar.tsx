@@ -246,11 +246,8 @@ function LiveTopBarInner({
     ? Boolean(controlledSessionMenuOpen)
     : internalSessionMenuOpen;
 
-  // 内置会话菜单弹层或外部请求的原生浏览器避让严格成对推入/归零。
-  useNativeBrowserOcclusion(
-    (!hasExternalSessionMenu && internalSessionMenuOpen) ||
-      occludeNativeBrowser,
-  );
+  // 外部请求的原生浏览器避让严格成对推入/归零（内置会话菜单由共享 Popover 原语内置遮挡托管）。
+  useNativeBrowserOcclusion(occludeNativeBrowser);
 
   // 路由切换时自动关闭内置会话菜单弹层，避免跨页残留。
   const routeKey = route

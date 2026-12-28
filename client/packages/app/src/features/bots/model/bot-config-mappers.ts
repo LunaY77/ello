@@ -25,6 +25,13 @@ import type {
 } from '../components/bot-config-types';
 
 import {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
+  isAllowedAvatarMime,
+  MAX_AVATAR_BYTES,
+  sanitizeAvatarStorageRef,
+} from '@/components/bot-avatar';
+import {
   ApiError,
   isReasoningEffort,
   type Bot,
@@ -108,93 +115,21 @@ export function validateMemoryTopicSlug(
   return { ok: true, slug };
 }
 
-/** 本地头像上传最大字节数（2 MiB）。 */
-export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
-
-/** 头像上传允许的安全位图 MIME 白名单（显式拒绝 `image/svg+xml` 与空 MIME）。 */
-export const ALLOWED_AVATAR_MIME_TYPES: ReadonlySet<string> = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-]);
-
-/** `<input type="file" accept=...>` 严格收窄的安全位图白名单属性。 */
-export const AVATAR_ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/gif';
-
-const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
-const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
-const SAFE_RASTER_DATA_URL_RE =
-  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
-const SAFE_RELATIVE_RASTER_PATH_RE =
-  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** 判断上传文件 MIME 类型是否属于安全位图白名单（显式拒绝空类型与 SVG）。 */
-export function isAllowedAvatarMime(mime: string | null | undefined): boolean {
-  if (!mime) return false;
-  return ALLOWED_AVATAR_MIME_TYPES.has(mime.trim().toLowerCase());
-}
+export {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
+  isAllowedAvatarMime,
+  MAX_AVATAR_BYTES,
+};
 
 /**
- * 清洗并验证 Bot `avatar_ref` 载荷，防御 SVG XSS / `javascript:` / 公网明文 HTTP 注入：
- * 仅放行受控预设键（`preset:*`）、安全位图 Base64 DataURL（png/jpeg/webp/gif）、
- * 无凭据的 `https://` 或本机回环 `http://` URL、以及安全站内位图相对路径。
+ * 清洗并验证 Bot `avatar_ref` 配置引用，统一委托 `avatar-ref.ts` 白名单校验，
+ * 防御 SVG XSS、`javascript:`、`vbscript:`、含凭据 URL 与公网明文 HTTP 注入。
  */
 export function sanitizeBotAvatarRef(
   avatarRef: string | null | undefined,
 ): string | null {
-  if (!avatarRef) return null;
-  const trimmed = avatarRef.trim();
-  if (!trimmed || hasControlChar(trimmed)) return null;
-
-  if (PRESET_AVATAR_RE.test(trimmed)) {
-    return trimmed;
-  }
-
-  if (
-    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
-    SAFE_RASTER_DATA_URL_RE.test(trimmed)
-  ) {
-    return trimmed;
-  }
-
-  if (
-    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
-    !trimmed.includes('..') &&
-    !trimmed.includes('\\') &&
-    !trimmed.includes(':')
-  ) {
-    return trimmed;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) return null;
-    if (parsed.protocol === 'https:') {
-      return trimmed;
-    }
-    if (
-      parsed.protocol === 'http:' &&
-      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-    ) {
-      return trimmed;
-    }
-  } catch {
-    // 非法 URL 统一降级为 null，由渲染层回退至确定性内置预设头像
-  }
-
-  return null;
+  return sanitizeAvatarStorageRef(avatarRef);
 }
 
 const RETRYABLE_BOT_REVISION_CONFLICT_CODES = new Set([

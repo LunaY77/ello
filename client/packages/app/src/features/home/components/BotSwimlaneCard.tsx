@@ -28,7 +28,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { formatPureBotName, SessionThumbnailCard } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 /** 32px 头像右下角同心 2px 径向镂空遮罩（与 `AvatarStatusOverlay` md 规格像素级一致，同时保持中/英双语无障碍标签）。 */
@@ -118,9 +117,6 @@ function BotFolderAssignMenu({
 }) {
   const { pick } = useI18n();
   const [open, setOpen] = useState(false);
-
-  // 所有弹层/下拉菜单受控接入原生浏览器遮罩避让
-  useNativeBrowserOcclusion(open);
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>

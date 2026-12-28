@@ -207,6 +207,27 @@ export default tseslint.config(
     rules: { '@typescript-eslint/unbound-method': 'off' },
   },
   {
+    // 业务模块禁止直接挂载裸 window/document keydown 监听，强制收口至五重守卫原语 useGlobalKeydown。
+    files: ['src/features/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'CallExpression[callee.type="MemberExpression"][callee.property.name="addEventListener"][arguments.0.value="keydown"][callee.object.name=/^(window|document|globalThis)$/]',
+          message:
+            '禁止在 src/features/** 中直接调用裸 window/document.addEventListener("keydown", ...)；请改用 `@/lib/shortcuts/use-global-keydown` 的 `useGlobalKeydown` 以统一获得 defaultPrevented、repeat、IME、[inert] 保活容器与前景模态/可编辑元素五重守卫。',
+        },
+        {
+          selector:
+            'CallExpression[callee.type="MemberExpression"][callee.property.name="addEventListener"][arguments.0.value="keydown"][callee.object.type="MemberExpression"][callee.object.object.name="globalThis"][callee.object.property.name=/^(window|document)$/]',
+          message:
+            '禁止在 src/features/** 中直接调用裸 globalThis.window/document.addEventListener("keydown", ...)；请改用 `@/lib/shortcuts/use-global-keydown` 的 `useGlobalKeydown`。',
+        },
+      ],
+    },
+  },
+  {
     // 开发用的 Node 脚本（模拟服务）。
     files: ['scripts/**/*.ts', 'playwright.config.ts'],
     languageOptions: { globals: { ...globals.node } },

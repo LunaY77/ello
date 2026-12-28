@@ -8,7 +8,6 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { encodeQrMatrix, queryKeys, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { DeviceRole, PairingCodeResponse } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
@@ -86,8 +85,6 @@ export function AddDeviceModal({
   const copyTimerRef = useRef<number | null>(null);
   const issuedLabelRef = useRef('');
   const issueSeqRef = useRef(0);
-
-  useNativeBrowserOcclusion(open);
 
   const revokeQuietly = useCallback(
     (pairId: string | null) => {

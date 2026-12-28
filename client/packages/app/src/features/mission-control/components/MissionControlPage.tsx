@@ -61,6 +61,7 @@ import {
 } from '@/features/approvals';
 import { pureBotName } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { cn } from '@/utils/cn';
 
 const SEARCH_DEBOUNCE_MS = 150;
@@ -661,8 +662,8 @@ export function MissionControlPage({
   }, []);
 
   // ---- 严格守卫的全局键盘 Triage（j/k/Enter/B///⌘⇧U，严禁 C/e） ----
-  useEffect(() => {
-    const handleWindowKeyDown = (event: KeyboardEvent) => {
+  useGlobalKeydown(
+    (event) => {
       const guard = evaluateMissionControlKeyboardGuard(event, {
         paneActive,
         deckOpen: effectiveDeckOpen,
@@ -736,20 +737,13 @@ export function MissionControlPage({
         event.preventDefault();
         openDeckForRow(target);
       }
-    };
-
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
-    };
-  }, [
-    effectiveDeckOpen,
-    handleTriggerUrgentJump,
-    openDeckForRow,
-    paneActive,
-    selectedIndex,
-    visibleRows,
-  ]);
+    },
+    {
+      enabled: paneActive && !effectiveDeckOpen,
+      scopeRef: listSurfaceRef,
+      allowInEditable: true,
+    },
+  );
 
   // ---- 视图状态派生 ----
   const hasError = Boolean(error);
