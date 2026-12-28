@@ -387,3 +387,182 @@ func TestCodexClassifyError(t *testing.T) {
 		})
 	}
 }
+
+func parseFakeCodexResumeRebuildArgs() (logFile string, ok bool) {
+	for i, arg := range os.Args {
+		if arg == "--" && i+2 < len(os.Args) && os.Args[i+1] == "ello-fake-codex-resume-rebuild" {
+			return os.Args[i+2], true
+		}
+	}
+	return "", false
+}
+
+func TestHelperProcessFakeCodexResumeRebuild(t *testing.T) {
+	logFile, ok := parseFakeCodexResumeRebuildArgs()
+	if !ok {
+		return
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+
+	appendLog := func(method string, params json.RawMessage) {
+		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		line, _ := json.Marshal(map[string]any{"method": method, "params": params})
+		_, _ = f.Write(append(line, '\n'))
+	}
+
+	for scanner.Scan() {
+		var req struct {
+			ID     any             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			continue
+		}
+		appendLog(req.Method, req.Params)
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+		case "thread/resume":
+			var p struct {
+				ThreadID string `json:"threadId"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if p.ThreadID == "thr_expired" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   map[string]any{"code": -32004, "message": "thread not found"},
+				})
+			} else {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"thread": map[string]any{"id": p.ThreadID}},
+				})
+			}
+		case "thread/start":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"thread": map[string]any{"id": "thr_recreated_2"}},
+			})
+		case "turn/start":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"turn": map[string]any{"id": "turn_1"}},
+			})
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "item/agentMessage/delta",
+				"params":  map[string]any{"delta": "ok"},
+			})
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "turn/completed",
+				"params":  map[string]any{"turn": map[string]any{"id": "turn_1", "status": "completed"}},
+			})
+		}
+	}
+	os.Exit(0)
+}
+
+func TestCodexContextDeltaOnResumeAndPromptRefreshOnThreadRecreation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "codex_rebuild.jsonl")
+	enableLive := false
+	adapter := NewAdapter(Options{
+		Binary: "fake-codex",
+		CmdFactory: func(cmdCtx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(
+				cmdCtx,
+				os.Args[0],
+				"-test.run=^TestHelperProcessFakeCodexResumeRebuild$",
+				"--",
+				"ello-fake-codex-resume-rebuild",
+				logFile,
+			)
+		},
+		EnableLiveDiscovery: &enableLive,
+		RPCTimeout:          5 * time.Second,
+		StopGrace:           2 * time.Second,
+	})
+
+	// 1. Normal resumed thread: prepends ContextDeltaMarkdown to turn/start input.
+	validRef := "thr_live_1"
+	h1, err := adapter.Start(ctx, core.RunRequest{
+		RunID:                "run_cdx_1",
+		SessionID:            "sess_cdx_1",
+		HarnessRef:           &validRef,
+		SystemPrompt:         "FROZEN_CODEX_PROMPT_1",
+		ContextDeltaMarkdown: "[Ello memory update]\n<<<\nAdded:\n- wal fact\n>>>",
+		Inputs:               []scheduler.RunInputItem{{Text: "Continue work"}},
+		Boundary:             core.ExecutionBoundary{CWD: tmp},
+	})
+	if err != nil {
+		t.Fatalf("Start resumed turn: %v", err)
+	}
+	if out1, wErr := h1.Wait(ctx); wErr != nil || out1.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait resumed turn: out=%+v err=%v", out1, wErr)
+	}
+
+	// 2. Expired thread fallback to thread/start: invokes RefreshSystemPrompt so the
+	// recreated thread starts with the refreshed SystemPrompt and carries any
+	// refreshed 48h active peer chat digest while clearing stale pre-rebuild deltas.
+	expiredRef := "thr_expired"
+	refreshedCalls := 0
+	h2, err := adapter.Start(ctx, core.RunRequest{
+		RunID:                "run_cdx_2",
+		SessionID:            "sess_cdx_1",
+		HarnessRef:           &expiredRef,
+		SystemPrompt:         "STALE_FROZEN_CODEX_PROMPT",
+		ContextDeltaMarkdown: "[Ello soul update]\n<<<\nRedundant delta before rebuild\n>>>",
+		RefreshSystemPrompt: func(context.Context) (string, string, error) {
+			refreshedCalls++
+			return "FRESH_REBUILT_CODEX_SYSTEM_PROMPT", "[Ello recent active chats (last 48h)]\n<<<\n- Peer Thread (5m ago): Verified WAL.\n>>>", nil
+		},
+		Inputs:   []scheduler.RunInputItem{{Text: "After thread expiry"}},
+		Boundary: core.ExecutionBoundary{CWD: tmp},
+	})
+	if err != nil {
+		t.Fatalf("Start recreated turn: %v", err)
+	}
+	out2, err := h2.Wait(ctx)
+	if err != nil || out2.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait recreated turn: out=%+v err=%v", out2, err)
+	}
+	if refreshedCalls != 1 {
+		t.Fatalf("RefreshSystemPrompt calls = %d, want 1", refreshedCalls)
+	}
+	if out2.HarnessRef == nil || *out2.HarnessRef != "thr_recreated_2" {
+		t.Fatalf("recreated HarnessRef = %v, want thr_recreated_2", out2.HarnessRef)
+	}
+
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read codex log: %v", err)
+	}
+	if !strings.Contains(string(raw), "FRESH_REBUILT_CODEX_SYSTEM_PROMPT") ||
+		strings.Contains(string(raw), "STALE_FROZEN_CODEX_PROMPT") {
+		t.Fatalf("expected thread/start to use refreshed SystemPrompt:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "[Ello memory update]") {
+		t.Fatalf("expected resumed turn/start to carry ContextDeltaMarkdown:\n%s", string(raw))
+	}
+	if strings.Contains(string(raw), "Redundant delta before rebuild") {
+		t.Fatalf("expected redundant pre-rebuild ContextDeltaMarkdown to be cleared after RefreshSystemPrompt:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "Peer Thread (5m ago): Verified WAL.") {
+		t.Fatalf("expected recreated turn/start to preserve 48h active peer chat digest:\n%s", string(raw))
+	}
+}

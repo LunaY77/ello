@@ -1,5 +1,18 @@
 export { ApprovalCallCard } from './components/ApprovalCallCard';
 export {
+  MemoryCandidateCard,
+  type MemoryCandidateCardProps,
+} from './components/MemoryCandidateCard';
+export {
+  extractMemoryCandidateFromInbox,
+  formatMemorySourceTrustLabel,
+  isMemoryCandidateInboxItem,
+  parseMemoryCandidateStatus,
+  type MemoryCandidateAction,
+  type MemoryCandidateData,
+  type MemoryCandidateStatus,
+} from './model/memory-candidate';
+export {
   SoulEditProposalCard,
   type SoulEditProposalCardProps,
 } from './components/SoulEditProposalCard';

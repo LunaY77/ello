@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
@@ -57,8 +58,8 @@ func NewAnthropicProvider(cfg AnthropicConfig) *AnthropicProvider {
 	if cfg.HTTPClient != nil {
 		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))
 	}
-	for k, v := range cfg.ExtraHeaders {
-		opts = append(opts, option.WithHeader(k, v))
+	for _, k := range sortedHeaderKeys(cfg.ExtraHeaders) {
+		opts = append(opts, option.WithHeader(k, cfg.ExtraHeaders[k]))
 	}
 	maxTok := cfg.DefaultMaxToken
 	if maxTok <= 0 {
@@ -89,8 +90,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req agent.StreamRequest)
 	if req.TopP != nil {
 		reqOpts = append(reqOpts, option.WithJSONSet("top_p", *req.TopP))
 	}
-	for k, v := range req.ExtraHeaders {
-		reqOpts = append(reqOpts, option.WithHeader(k, v))
+	for _, k := range sortedHeaderKeys(req.ExtraHeaders) {
+		reqOpts = append(reqOpts, option.WithHeader(k, req.ExtraHeaders[k]))
 	}
 	stream := p.client.Messages.NewStreaming(ctx, params, reqOpts...)
 	ch := make(chan agent.StreamDelta, 32)
@@ -409,7 +410,29 @@ func parseAnthropicInputSchema(rawBytes json.RawMessage) anthropic.ToolInputSche
 	if reqFields, ok := raw["required"].([]any); ok {
 		schema.Required = extractStringSlice(reqFields)
 	}
+	extra := make(map[string]any)
+	for k, v := range raw {
+		if k == "type" || k == "properties" || k == "required" {
+			continue
+		}
+		extra[k] = v
+	}
+	if len(extra) > 0 {
+		schema.ExtraFields = extra
+	}
 	return schema
+}
+
+func sortedHeaderKeys(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func extractStringSlice(items []any) []string {

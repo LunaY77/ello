@@ -378,6 +378,7 @@ export class FakeBackend {
   souls: Record<string, string>;
   memoryIndices: Record<string, string>;
   memoryTopics: Record<string, MemoryTopicDetail[]>;
+  projectMemoryTopics: Record<string, MemoryTopicDetail[]> = {};
   memoryTidyRuns: Record<string, MemoryTidyRun[]> = {};
   projects: Project[];
   worktrees: Worktree[];
@@ -1308,7 +1309,7 @@ export class FakeBackend {
       return this.#handleFsDirs(req.query.get('path') ?? '~/code');
     }
     if (r1 === 'projects') {
-      return this.#handleProjects(req, r2, r3);
+      return this.#handleProjects(req, r2, r3, r4, r5);
     }
     if (r1 === 'worktrees' && r2) {
       return this.#handleWorktrees(req, r2, r3, r4);
@@ -2258,29 +2259,11 @@ export class FakeBackend {
           updated_at: bot.updated_at,
         });
       }
-      if (req.method === 'PUT') {
-        const body = (req.body ?? {}) as {
-          content?: string;
-          expected_etag?: string;
-        };
-        if (body.expected_etag !== undefined && body.expected_etag !== etag) {
-          return jsonErr(
-            409,
-            'common.revision_conflict',
-            'MEMORY.md ETag conflict',
-          );
-        }
-        const next = body.content ?? '';
-        this.memoryIndices[bot.id] = next;
-        bot.updated_at = this.stamp();
-        this.#emitChange('bot', bot.id, 'updated', bot.revision);
-        return jsonOk({
-          bot_id: bot.id,
-          content: next,
-          etag: hashShort(next),
-          updated_at: bot.updated_at,
-        });
-      }
+      return jsonErr(
+        405,
+        'common.method_not_allowed',
+        'MEMORY.md is a read-only derived index',
+      );
     }
     if (sub === 'prompt-preview' && req.method === 'GET') {
       return jsonOk(this.#buildPromptPreview(bot, null));
@@ -2288,14 +2271,31 @@ export class FakeBackend {
     if (sub === 'memory') {
       const topics = this.memoryTopics[bot.id] ?? [];
       if (!subId && req.method === 'GET') {
+        const includeArchived = req.query.get('include_archived') === 'true';
+        const filtered = includeArchived
+          ? topics
+          : topics.filter(
+              (t) => t.status !== 'archived' && t.status !== 'superseded',
+            );
         const runs = this.memoryTidyRuns[bot.id] ?? [];
         return jsonOk({
           bot_id: bot.id,
-          items: topics.map(({ body: _b, ...summary }) => summary),
+          items: filtered.map(({ body: _b, ...summary }) => summary),
           inferred_count: 0,
           latest_tidy_run: runs[0] ?? null,
           has_more: false,
           next_cursor: null,
+        });
+      }
+      if (subId === 'rebuild' && req.method === 'POST') {
+        return jsonOk({
+          ok: true,
+          scope: 'bot',
+          bot_id: bot.id,
+          topics_indexed: topics.length,
+          journals_indexed: 0,
+          sessions_indexed: 0,
+          chunks_indexed: topics.length,
         });
       }
       if (subId === 'tidy' && req.method === 'POST') {
@@ -2360,6 +2360,77 @@ export class FakeBackend {
       }
       if (subId) {
         const idx = topics.findIndex((t) => t.name === subId);
+        if (subAction === 'archive' && req.method === 'POST') {
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          const body = (req.body ?? {}) as {
+            superseded_by?: string;
+            reason?: string;
+          };
+          const current = topics[idx];
+          if (!current) {
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          }
+          const updated: MemoryTopicDetail = {
+            ...current,
+            status: body.superseded_by ? 'superseded' : 'archived',
+            ...(body.superseded_by
+              ? { superseded_by: body.superseded_by }
+              : {}),
+            updated_at: this.stamp(),
+          };
+          topics[idx] = updated;
+          this.memoryTopics[bot.id] = topics;
+          this.#rebuildMockMemoryIndex(bot.id);
+          return jsonOk(updated);
+        }
+        if (subAction === 'restore' && req.method === 'POST') {
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          const current = topics[idx];
+          if (!current) {
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          }
+          const updated: MemoryTopicDetail = {
+            ...current,
+            status: 'active',
+            superseded_by: undefined,
+            updated_at: this.stamp(),
+          };
+          topics[idx] = updated;
+          this.memoryTopics[bot.id] = topics;
+          this.#rebuildMockMemoryIndex(bot.id);
+          return jsonOk(updated);
+        }
+        if (subAction === 'patch' && req.method === 'POST') {
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          const current = topics[idx];
+          if (!current) {
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
+          }
+          const body = (req.body ?? {}) as {
+            old_text?: string;
+            new_text?: string;
+          };
+          const oldText = body.old_text ?? '';
+          const occurrences = oldText
+            ? current.body.split(oldText).length - 1
+            : 0;
+          if (occurrences !== 1) {
+            return jsonErr(409, 'common.conflict', 'old_text match count != 1');
+          }
+          const nextBody = current.body.replace(oldText, body.new_text ?? '');
+          const updated: MemoryTopicDetail = {
+            ...current,
+            body: nextBody,
+            revision: hashShort(nextBody),
+            updated_at: this.stamp(),
+          };
+          topics[idx] = updated;
+          this.memoryTopics[bot.id] = topics;
+          return jsonOk(updated);
+        }
         if (req.method === 'GET') {
           return idx >= 0
             ? jsonOk(topics[idx])
@@ -2376,10 +2447,14 @@ export class FakeBackend {
             maintenance: body.maintenance ?? 'auto',
             revision: hashShort(body.body ?? ''),
             updated_at: this.stamp(),
+            status: body.status ?? 'active',
+            source: body.source ?? 'owner',
+            code_refs: body.code_refs ?? [],
           };
           if (idx >= 0) topics[idx] = next;
           else topics.push(next);
           this.memoryTopics[bot.id] = topics;
+          this.#rebuildMockMemoryIndex(bot.id);
           return jsonOk(next);
         }
         if (req.method === 'DELETE') {
@@ -2387,6 +2462,7 @@ export class FakeBackend {
             return jsonErr(404, 'common.not_found', 'Memory topic not found');
           topics.splice(idx, 1);
           this.memoryTopics[bot.id] = topics;
+          this.#rebuildMockMemoryIndex(bot.id);
           return new Response(null, { status: 204 });
         }
       }
@@ -2414,7 +2490,24 @@ export class FakeBackend {
     });
   }
 
-  #handleProjects(req: FakeRequest, pid?: string, sub?: string): Response {
+  #rebuildMockMemoryIndex(botId: string): void {
+    const topics = (this.memoryTopics[botId] ?? []).filter(
+      (t) => t.status !== 'archived' && t.status !== 'superseded',
+    );
+    const lines = ['# Memory', ''];
+    for (const t of topics) {
+      lines.push(`- [${t.name}](${t.name}.md) — ${t.description}`);
+    }
+    this.memoryIndices[botId] = `${lines.join('\n')}\n`;
+  }
+
+  #handleProjects(
+    req: FakeRequest,
+    pid?: string,
+    sub?: string,
+    subId?: string,
+    subAction?: string,
+  ): Response {
     if (!pid) {
       if (req.method === 'GET') {
         const includeArchived = req.query.get('include_archived') === 'true';
@@ -2569,6 +2662,84 @@ export class FakeBackend {
           created.push(wt);
         }
         return jsonOk({ worktree: created[0], items: created }, 201);
+      }
+    }
+
+    if (sub === 'memory') {
+      const topics = this.projectMemoryTopics[pid] ?? [];
+      if (!subId && req.method === 'GET') {
+        const includeArchived = req.query.get('include_archived') === 'true';
+        const filtered = includeArchived
+          ? topics
+          : topics.filter(
+              (t) => t.status !== 'archived' && t.status !== 'superseded',
+            );
+        return jsonOk({
+          project_id: pid,
+          items: filtered.map(({ body: _b, ...summary }) => summary),
+          problems: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (subId === 'rebuild' && req.method === 'POST') {
+        return jsonOk({
+          ok: true,
+          scope: 'project',
+          project_id: pid,
+          topics_indexed: topics.length,
+          chunks_indexed: topics.length,
+        });
+      }
+      if (subId) {
+        const idx = topics.findIndex((t) => t.name === subId);
+        if (subAction === 'archive' && req.method === 'POST') {
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Project memory not found');
+          const cur = topics[idx];
+          if (!cur)
+            return jsonErr(404, 'common.not_found', 'Project memory not found');
+          const updated: MemoryTopicDetail = {
+            ...cur,
+            status: 'archived',
+            updated_at: this.stamp(),
+          };
+          topics[idx] = updated;
+          this.projectMemoryTopics[pid] = topics;
+          return jsonOk(updated);
+        }
+        if (req.method === 'GET') {
+          return idx >= 0
+            ? jsonOk(topics[idx])
+            : jsonErr(404, 'common.not_found', 'Project memory not found');
+        }
+        if (req.method === 'PUT') {
+          const body = (req.body ?? {}) as Partial<MemoryTopicDetail>;
+          const next: MemoryTopicDetail = {
+            name: subId,
+            uri: `ello://projects/${pid}/memory/${subId}`,
+            type: body.type ?? 'project',
+            description: body.description ?? '',
+            body: body.body ?? '',
+            maintenance: body.maintenance ?? 'auto',
+            revision: hashShort(body.body ?? ''),
+            updated_at: this.stamp(),
+            status: 'active',
+            source: 'owner',
+            code_refs: body.code_refs ?? [],
+          };
+          if (idx >= 0) topics[idx] = next;
+          else topics.push(next);
+          this.projectMemoryTopics[pid] = topics;
+          return jsonOk(next);
+        }
+        if (req.method === 'DELETE') {
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Project memory not found');
+          topics.splice(idx, 1);
+          this.projectMemoryTopics[pid] = topics;
+          return new Response(null, { status: 204 });
+        }
       }
     }
 
@@ -4662,8 +4833,72 @@ export class FakeBackend {
         item.state = body.decision === 'selected' ? 'resolved' : 'ignored';
         item.outcome = body.decision === 'selected' ? 'selected' : 'dismissed';
       } else if (body.kind === 'memory_candidate') {
-        item.state = body.action === 'reject' ? 'rejected' : 'resolved';
-        item.outcome = body.action === 'reject' ? 'denied' : 'approved';
+        const rejected = body.action === 'reject';
+        item.state = rejected ? 'rejected' : 'resolved';
+        item.outcome = rejected ? 'denied' : 'approved';
+        if (!rejected && typeof item.payload === 'object') {
+          const payload = item.payload as Record<string, unknown>;
+          const topicName =
+            typeof payload.topic_name === 'string' && payload.topic_name.trim()
+              ? payload.topic_name.trim()
+              : 'candidate';
+          const promotedBody =
+            body.action === 'edit_accept' &&
+            typeof body.edited_body === 'string' &&
+            body.edited_body.trim()
+              ? body.edited_body.trim()
+              : typeof payload.proposed_diff === 'string'
+                ? payload.proposed_diff
+                : item.summary;
+          const desc =
+            typeof payload.description === 'string' &&
+            payload.description.trim()
+              ? payload.description.trim()
+              : item.title;
+          const scope =
+            payload.scope === 'project' ||
+            (typeof payload.project_id === 'string' &&
+              payload.project_id.trim() !== '')
+              ? 'project'
+              : 'bot';
+          const memType =
+            payload.memory_type === 'user' ||
+            payload.memory_type === 'feedback' ||
+            payload.memory_type === 'project' ||
+            payload.memory_type === 'reference'
+              ? payload.memory_type
+              : 'reference';
+          const nextTopic: MemoryTopicDetail = {
+            name: topicName,
+            uri:
+              scope === 'project'
+                ? `ello://projects/${String(payload.project_id)}/memory/${topicName}`
+                : `ello://bots/${item.bot_id}/memory/${topicName}`,
+            type: memType,
+            description: desc,
+            body: promotedBody,
+            maintenance: 'auto',
+            revision: hashShort(promotedBody),
+            updated_at: now,
+            status: 'active',
+            source: 'owner',
+            code_refs: [],
+          };
+          if (scope === 'project' && typeof payload.project_id === 'string') {
+            const list = this.projectMemoryTopics[payload.project_id] ?? [];
+            const idx = list.findIndex((t) => t.name === topicName);
+            if (idx >= 0) list[idx] = nextTopic;
+            else list.push(nextTopic);
+            this.projectMemoryTopics[payload.project_id] = list;
+          } else {
+            const list = this.memoryTopics[item.bot_id] ?? [];
+            const idx = list.findIndex((t) => t.name === topicName);
+            if (idx >= 0) list[idx] = nextTopic;
+            else list.push(nextTopic);
+            this.memoryTopics[item.bot_id] = list;
+            this.#rebuildMockMemoryIndex(item.bot_id);
+          }
+        }
       } else if (body.kind === 'browser_handoff') {
         item.state = body.action === 'completed' ? 'resolved' : 'ignored';
         item.outcome = body.action === 'completed' ? 'approved' : 'dismissed';
@@ -6367,7 +6602,7 @@ export class FakeBackend {
       label: string;
       monospace_label?: boolean;
       editable: boolean;
-      edit_target?: '' | 'global_rules' | 'bot_soul' | 'bot_memory';
+      edit_target?: '' | 'global_rules' | 'bot_soul';
       etag?: string;
       tokens: number;
       truncated_lines?: number;
@@ -6408,8 +6643,8 @@ export class FakeBackend {
         category: 'memory',
         label: 'MEMORY.md',
         monospace_label: true,
-        editable: true,
-        edit_target: 'bot_memory',
+        editable: false,
+        edit_target: '',
         etag: hashShort(memoryContent),
         tokens: this.#estimateMockTokens(memoryContent),
         content: memoryContent,

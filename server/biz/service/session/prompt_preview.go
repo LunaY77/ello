@@ -82,6 +82,10 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		}
 	}
 
+	var boundProjects []sessionprompt.BoundProject
+	if s.scheduler != nil {
+		boundProjects = s.scheduler.LoadBotBoundProjects(ctx, botRow.ID)
+	}
 	asm := s.effectivePromptAssembler()
 	preview, err := asm.AssemblePreview(ctx, sessionprompt.Input{
 		BotID:                  botRow.ID,
@@ -98,6 +102,7 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		ProjectID:              ws.projectID,
 		ProjectName:            ws.projectName,
 		ProjectRootPath:        ws.projectRootPath,
+		BoundProjects:          boundProjects,
 		WorktreeBranch:         ws.worktreeBranch,
 		WorktreePath:           ws.worktreePath,
 		PermissionMode:         eff.PermissionMode,
@@ -130,6 +135,10 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 		botName = trimmed
 	}
 
+	var boundProjects []sessionprompt.BoundProject
+	if s.scheduler != nil {
+		boundProjects = s.scheduler.LoadBotBoundProjects(ctx, botRow.ID)
+	}
 	asm := s.effectivePromptAssembler()
 	preview, err := asm.AssemblePreview(ctx, sessionprompt.Input{
 		BotID:                  botRow.ID,
@@ -142,6 +151,7 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 		ProjectID:              ws.projectID,
 		ProjectName:            ws.projectName,
 		ProjectRootPath:        ws.projectRootPath,
+		BoundProjects:          boundProjects,
 		WorktreeBranch:         ws.worktreeBranch,
 		WorktreePath:           ws.worktreePath,
 		PermissionMode:         permMode,

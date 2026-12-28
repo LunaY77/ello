@@ -98,17 +98,26 @@ function LiveBotConfigSkeleton({ className }: { readonly className?: string }) {
 
 interface NewTopicNoteDialogProps {
   readonly open: boolean;
+  readonly writableProjects: readonly {
+    readonly id: string;
+    readonly name: string;
+  }[];
   readonly onOpenChange: (open: boolean) => void;
   readonly onSubmit: (input: CreateTopicNoteInput) => Promise<void>;
 }
 
 function NewTopicNoteDialog({
   open,
+  writableProjects,
   onOpenChange,
   onSubmit,
 }: NewTopicNoteDialogProps) {
   const { pick } = useChromeI18n();
   const uid = useId();
+  const [scope, setScope] = useState<'bot' | 'project'>('bot');
+  const [projectId, setProjectId] = useState<string>(
+    () => writableProjects[0]?.id ?? '',
+  );
   const [slug, setSlug] = useState('');
   const [type, setType] = useState<MemoryType>('project');
   const [description, setDescription] = useState('');
@@ -118,6 +127,8 @@ function NewTopicNoteDialog({
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const resetForm = () => {
+    setScope('bot');
+    setProjectId(writableProjects[0]?.id ?? '');
     setSlug('');
     setType('project');
     setDescription('');
@@ -159,9 +170,14 @@ function NewTopicNoteDialog({
       return;
     }
 
+    const targetProjectId =
+      scope === 'project' ? projectId || writableProjects[0]?.id : undefined;
+
     setSubmitting(true);
     setErrorText(null);
     void onSubmit({
+      scope,
+      ...(targetProjectId ? { projectId: targetProjectId } : {}),
       slug: slugCheck.slug,
       type,
       description,
@@ -193,6 +209,65 @@ function NewTopicNoteDialog({
         </DialogHeader>
 
         <form onSubmit={handleFormSubmit} className="grid gap-3">
+          {writableProjects.length > 0 ? (
+            <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-2">
+              <div className="grid gap-1">
+                <label
+                  htmlFor={`${uid}-scope`}
+                  className="text-xs font-medium text-foreground"
+                >
+                  {pick({ zh: '作用域', en: 'Scope' })}
+                </label>
+                <select
+                  id={`${uid}-scope`}
+                  data-testid="new-topic-scope-select"
+                  value={scope}
+                  onChange={(event) => {
+                    const nextScope =
+                      event.target.value === 'project' ? 'project' : 'bot';
+                    setScope(nextScope);
+                    if (nextScope === 'project' && !projectId) {
+                      setProjectId(writableProjects[0]?.id ?? '');
+                    }
+                  }}
+                  className="h-8 rounded-[var(--radius-sm)] border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                >
+                  <option value="bot">
+                    {pick({ zh: 'Bot 记忆', en: 'Bot memory' })}
+                  </option>
+                  <option value="project">
+                    {pick({ zh: '项目共享', en: 'Project shared' })}
+                  </option>
+                </select>
+              </div>
+              {scope === 'project' ? (
+                <div className="grid gap-1">
+                  <label
+                    htmlFor={`${uid}-project`}
+                    className="text-xs font-medium text-foreground"
+                  >
+                    {pick({ zh: '目标项目', en: 'Target project' })}
+                  </label>
+                  <select
+                    id={`${uid}-project`}
+                    data-testid="new-topic-project-select"
+                    value={projectId || writableProjects[0]?.id || ''}
+                    onChange={(event) => {
+                      setProjectId(event.target.value);
+                    }}
+                    className="h-8 rounded-[var(--radius-sm)] border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                  >
+                    {writableProjects.map((proj) => (
+                      <option key={proj.id} value={proj.id}>
+                        {proj.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="grid gap-1">
             <label
               htmlFor={`${uid}-slug`}
@@ -441,6 +516,7 @@ export function LiveBotConfigView({
         soulContent={live.soulContent}
         memoryFacts={live.memoryFacts}
         memoryLastTidiedLabel={live.memoryLastTidiedLabel}
+        memoryCandidates={live.memoryCandidates}
         topicNotes={live.topicNotes}
         projectMemories={live.projectMemories}
         transferTargets={live.transferTargets}
@@ -466,18 +542,26 @@ export function LiveBotConfigView({
         onForgetMemoryFact={live.forgetMemoryFact}
         onRestoreMemoryFact={live.restoreMemoryFact}
         onTidyMemory={live.tidyMemory}
+        onRebuildMemory={live.rebuildMemory}
         onCreateTopicNote={() => {
           setNewTopicOpen(true);
         }}
         onSaveTopicNote={live.saveTopicNote}
+        onArchiveTopicNote={live.archiveTopicNote}
+        onRestoreTopicNote={live.restoreTopicNote}
         onDeleteTopicNote={live.deleteTopicNote}
         onToggleTopicLock={live.toggleTopicLock}
+        onSaveProjectMemory={live.saveProjectMemory}
+        onArchiveProjectMemory={live.archiveProjectMemory}
         className={className}
       />
 
       <NewTopicNoteDialog
         key={botId}
         open={newTopicOpen}
+        writableProjects={live.projects
+          .filter((p) => p.linked && p.accessRole === 'member')
+          .map((p) => ({ id: p.id, name: p.name }))}
         onOpenChange={setNewTopicOpen}
         onSubmit={live.createTopicNote}
       />

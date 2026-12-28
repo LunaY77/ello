@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -27,10 +28,22 @@ const (
 	tidyTopicsDirname     = "topics"
 	tidySnapshotDirPrefix = "tidy-"
 
+	// DefaultMemoryTidyLeaseDuration is the automatic expiry window for
+	// bots.memory_tidy_lease_until so crashed tidy workers never deadlock a Bot.
+	DefaultMemoryTidyLeaseDuration = 5 * time.Minute
+
 	// ReasonManualMaintenance is the canonical skip reason_code recorded when
 	// Memory Tidy leaves a maintenance="manual" topic untouched, matching the
 	// frontend MemoryTidyReceipt audit view.
 	ReasonManualMaintenance = "manual_maintenance"
+	// ReasonMemoryGenerationChanged is recorded when concurrent external memory
+	// edits bump bots.memory_generation while a TidyPlan was being computed.
+	ReasonMemoryGenerationChanged = "memory_generation_changed"
+	// ReasonRetireCapExceeded is recorded when net deletes/retires exceed the
+	// 25% single-run safety cap.
+	ReasonRetireCapExceeded = "retire_cap_exceeded"
+	// ReasonProtectedDocument is recorded when an op targets SOUL.md / RULES.md.
+	ReasonProtectedDocument = "protected_document"
 )
 
 type tidySnapshotManifest struct {
@@ -58,6 +71,7 @@ type tidyTopicSnapMeta struct {
 type tidyManifestMutations struct {
 	Added   []tidyManifestAdded   `json:"added"`
 	Updated []tidyManifestUpdated `json:"updated"`
+	Retired []tidyManifestDeleted `json:"retired,omitempty"`
 	Deleted []tidyManifestDeleted `json:"deleted"`
 }
 
@@ -89,7 +103,10 @@ type preTidySnapshot struct {
 	topicsBefore  map[string]tidyTopicSnapMeta
 }
 
-// PrepareTidy pre-creates a memory_tidy_runs(status="running") audit record.
+// PrepareTidy atomically acquires the 5-minute SQLite timeout lease
+// (bots.memory_tidy_lease_until / bots.memory_tidy_lease_owner) and pre-creates
+// a memory_tidy_runs(status="running") audit record. Returns errno.ResourceBusy
+// when another unexpired tidy run already holds the lease.
 func (s *Service) PrepareTidy(ctx context.Context, botID string, sessionID *string) (*TidyRunView, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
@@ -105,7 +122,9 @@ func (s *Service) PrepareTidy(ctx context.Context, botID string, sessionID *stri
 	if err != nil {
 		return nil, err
 	}
-	now := s.db.NowISO()
+	nowTime := s.db.Now()
+	now := dal.FormatISO(nowTime)
+	leaseUntil := dal.FormatISO(nowTime.Add(DefaultMemoryTidyLeaseDuration))
 	row := &model.MemoryTidyRun{
 		ID:              tidyRunID,
 		BotID:           botID,
@@ -116,6 +135,32 @@ func (s *Service) PrepareTidy(ctx context.Context, botID string, sessionID *stri
 		CreatedAt:       now,
 	}
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		botRow, bErr := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
+		if bErr != nil {
+			if errors.Is(bErr, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			}
+			return nil, bErr
+		}
+		if botRow.MemoryTidyLeaseUntil != nil && strings.TrimSpace(*botRow.MemoryTidyLeaseUntil) != "" {
+			if expTime, pErr := dal.ParseISO(*botRow.MemoryTidyLeaseUntil); pErr == nil && expTime.After(nowTime) {
+				owner := ""
+				if botRow.MemoryTidyLeaseOwner != nil {
+					owner = *botRow.MemoryTidyLeaseOwner
+				}
+				return nil, errno.ResourceBusy.WithMessage(
+					fmt.Sprintf("Memory tidy is already running for bot %q (owner=%s, lease_until=%s).", botID, owner, *botRow.MemoryTidyLeaseUntil),
+				)
+			}
+		}
+		if _, uErr := tx.Bot.WithContext(ctx).
+			Where(tx.Bot.ID.Eq(botID)).
+			UpdateSimple(
+				tx.Bot.MemoryTidyLeaseOwner.Value(tidyRunID),
+				tx.Bot.MemoryTidyLeaseUntil.Value(leaseUntil),
+			); uErr != nil {
+			return nil, uErr
+		}
 		if err := tx.MemoryTidyRun.WithContext(ctx).Create(row); err != nil {
 			return nil, err
 		}
@@ -133,9 +178,10 @@ func (s *Service) PrepareTidy(ctx context.Context, botID string, sessionID *stri
 	return &v, nil
 }
 
-// RunTidy performs an end-to-end Memory Tidy run: creates the audit row, writes
-// a pre-tidy snapshot via os.OpenRoot, applies non-manual topic mutations,
-// persists the unified diff and manifest.json, and emits inferred inbox items.
+// RunTidy performs an end-to-end Memory Tidy run: acquires the SQLite lease and
+// creates the audit row, writes a pre-tidy snapshot via os.OpenRoot, applies
+// non-manual topic mutations, persists the unified diff and manifest.json,
+// updates SQLite FTS5, and emits inferred inbox items.
 func (s *Service) RunTidy(ctx context.Context, botID string, sessionID *string, plan TidyPlan) (*TidyRunView, error) {
 	prepared, err := s.PrepareTidy(ctx, botID, sessionID)
 	if err != nil {
@@ -150,6 +196,15 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	started := time.Now()
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
+		if ctx.Err() != nil {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if fallbackRow, fErr := s.db.ReaderQuery.MemoryTidyRun.WithContext(cleanCtx).
+				Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First(); fErr == nil && fallbackRow.Status == string(TidyStatusRunning) {
+				_ = s.finishTidyRunTx(cleanCtx, tidyRunID, fallbackRow.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, 0)
+			}
+			return nil, err
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
@@ -179,7 +234,24 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 		)
 	}
 
-	diffSummary, changesCount, execErr := s.runTidyWithLockHeld(fresh.BotID, tidyRunID, plan)
+	// Enforce memory_generation fence when BaseGeneration was captured before planning.
+	generationDrifted := false
+	if plan.BaseGeneration != nil {
+		botRow, bErr := s.requireBot(ctx, fresh.BotID)
+		if bErr != nil {
+			durationMS := max(int64(0), time.Since(started).Milliseconds())
+			if failErr := s.finishTidyRunTx(ctx, tidyRunID, fresh.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS); failErr != nil {
+				s.logger.ErrorContext(ctx, "memory tidy: failed to persist failed status after bot lookup error",
+					"tidy_run_id", tidyRunID, "bot_id", fresh.BotID, "lookup_error", bErr, "persist_error", failErr)
+			}
+			return nil, bErr
+		}
+		if botRow.MemoryGeneration != *plan.BaseGeneration {
+			generationDrifted = true
+		}
+	}
+
+	diffSummary, changesCount, execErr := s.runTidyWithLockHeld(fresh.BotID, tidyRunID, plan, generationDrifted)
 	if execErr != nil {
 		durationMS := time.Since(started).Milliseconds()
 		if failErr := s.finishTidyRunTx(ctx, tidyRunID, fresh.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS); failErr != nil {
@@ -187,6 +259,15 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 				"tidy_run_id", tidyRunID, "bot_id", fresh.BotID, "exec_error", execErr, "persist_error", failErr)
 		}
 		return nil, execErr
+	}
+
+	if changesCount > 0 {
+		if rootRel, rErr := botRootRel(fresh.BotID); rErr == nil {
+			if _, idxErr := s.rebuildBotScopeLocked(ctx, fresh.BotID, rootRel); idxErr != nil {
+				s.logger.WarnContext(ctx, "memory tidy: failed to sync FTS5 index after tidy mutations",
+					"bot_id", fresh.BotID, "tidy_run_id", tidyRunID, "error", idxErr)
+			}
+		}
 	}
 
 	if err := s.publishInferredCandidates(ctx, fresh.BotID, fresh.SessionID, plan.InferredCandidates); err != nil {
@@ -210,6 +291,9 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 		durationMS,
 	); err != nil {
 		return nil, err
+	}
+	if changesCount > 0 {
+		s.notifyMemoryMutation(WriteCaller{}, "bot", fresh.BotID)
 	}
 	return s.GetTidyRun(ctx, fresh.BotID, tidyRunID)
 }
@@ -312,6 +396,12 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 		return nil, err
 	}
 
+	if scope == UndoScopeFull {
+		if rootRel, rErr := botRootRel(botID); rErr == nil {
+			_, _ = s.rebuildBotScopeLocked(ctx, botID, rootRel)
+		}
+	}
+
 	undoneAt := s.db.NowISO()
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		res, txErr := tx.MemoryTidyRun.WithContext(ctx).
@@ -325,6 +415,9 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 		}
 		if res.RowsAffected == 0 {
 			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Tidy run %q state changed concurrently.", tidyRunID))
+		}
+		if err := incrementBotMemoryGenerationInTx(ctx, tx, botID, undoneAt); err != nil {
+			return nil, err
 		}
 		return []dal.OutboxEvent{
 			{
@@ -346,6 +439,7 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 		return nil, err
 	}
 
+	s.notifyMemoryMutation(WriteCaller{}, "bot", botID)
 	return &UndoTidyResult{
 		TidyRunID:             tidyRunID,
 		BotID:                 botID,
@@ -359,7 +453,11 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 	}, nil
 }
 
-func (s *Service) runTidyWithLockHeld(botID, tidyRunID string, plan TidyPlan) (TidyDiffSummary, int64, error) {
+func (s *Service) runTidyWithLockHeld(
+	botID, tidyRunID string,
+	plan TidyPlan,
+	generationDrifted bool,
+) (TidyDiffSummary, int64, error) {
 	rootRel, err := botRootRel(botID)
 	if err != nil {
 		return TidyDiffSummary{}, 0, err
@@ -378,21 +476,33 @@ func (s *Service) runTidyWithLockHeld(botID, tidyRunID string, plan TidyPlan) (T
 		return TidyDiffSummary{}, 0, err
 	}
 
-	diffSummary, manifestMut, err := s.applyTidyMutations(botID, rootRel+"/memory", topicsBefore, plan)
-	if err != nil {
-		return TidyDiffSummary{}, 0, err
+	var (
+		diffSummary TidyDiffSummary
+		manifestMut tidyManifestMutations
+	)
+	if generationDrifted {
+		diffSummary = buildGenerationDriftedSummary(botID, topicsBefore, plan)
+	} else {
+		diffSummary, manifestMut, err = s.applyTidyMutations(botID, rootRel+"/memory", topicsBefore, plan)
+		if err != nil {
+			return TidyDiffSummary{}, 0, err
+		}
 	}
 	if err := s.writeInferredCandidatesFiles(rootRel+"/memory/inferred", plan.InferredCandidates); err != nil {
 		return TidyDiffSummary{}, 0, err
 	}
 
-	topicsAfter, _, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
-	if err != nil {
-		return TidyDiffSummary{}, 0, err
-	}
-	afterText := renderMemoryIndex(topicsAfter)
-	if plan.MemoryMDOverride != nil {
-		afterText = *plan.MemoryMDOverride
+	topicChanges := int64(len(diffSummary.Adds) + len(diffSummary.Updates) + len(diffSummary.Deletes))
+	afterText := snap.beforeText
+	if topicChanges > 0 || plan.MemoryMDOverride != nil || !snap.beforeExisted {
+		topicsAfter, _, lErr := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
+		if lErr != nil {
+			return TidyDiffSummary{}, 0, lErr
+		}
+		afterText = renderMemoryIndex(topicsAfter)
+		if plan.MemoryMDOverride != nil && !generationDrifted {
+			afterText = *plan.MemoryMDOverride
+		}
 	}
 
 	memChanged, memDiff, err := s.finalizeTidySnapshot(botID, rootRel, tidyRunID, snapRel, snap, manifestMut, afterText)
@@ -400,12 +510,59 @@ func (s *Service) runTidyWithLockHeld(botID, tidyRunID string, plan TidyPlan) (T
 		return TidyDiffSummary{}, 0, err
 	}
 	diffSummary.MemoryMDDiff = memDiff
-	topicChanges := int64(len(diffSummary.Adds) + len(diffSummary.Updates) + len(diffSummary.Deletes))
 	changesCount := topicChanges
 	if memChanged && topicChanges == 0 {
 		changesCount = 1
 	}
 	return diffSummary, changesCount, nil
+}
+
+func buildGenerationDriftedSummary(botID string, topicsBefore []*parsedTopicFile, plan TidyPlan) TidyDiffSummary {
+	summary := TidyDiffSummary{
+		Adds:    []string{},
+		Updates: []TidyUpdateEntry{},
+		Deletes: []string{},
+		Skipped: []TidySkippedEntry{},
+	}
+	seen := make(map[string]struct{})
+	addSkip := func(name, reason string) {
+		if name == "" {
+			return
+		}
+		uri := BotURI(botID, name)
+		key := uri + "|" + reason
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		summary.Skipped = append(summary.Skipped, TidySkippedEntry{URI: uri, ReasonCode: reason})
+	}
+	for _, t := range topicsBefore {
+		if t.Maintenance == MaintenanceManual {
+			addSkip(t.Name, ReasonManualMaintenance)
+		}
+	}
+	for _, d := range plan.Adds {
+		addSkip(d.Name, ReasonMemoryGenerationChanged)
+	}
+	for _, d := range plan.Updates {
+		addSkip(d.Name, ReasonMemoryGenerationChanged)
+	}
+	for _, name := range plan.Retires {
+		addSkip(name, ReasonMemoryGenerationChanged)
+	}
+	for _, name := range plan.Deletes {
+		addSkip(name, ReasonMemoryGenerationChanged)
+	}
+	for _, pre := range plan.PreSkipped {
+		key := pre.URI + "|" + pre.ReasonCode
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		summary.Skipped = append(summary.Skipped, pre)
+	}
+	return summary
 }
 
 func (s *Service) capturePreTidySnapshot(
@@ -475,7 +632,16 @@ func (s *Service) applyTidyMutations(
 			skip(t.Name, ReasonManualMaintenance)
 		}
 	}
+	for _, pre := range plan.PreSkipped {
+		key := pre.URI + "|" + pre.ReasonCode
+		if _, exists := skippedSeen[key]; exists {
+			continue
+		}
+		skippedSeen[key] = struct{}{}
+		summary.Skipped = append(summary.Skipped, pre)
+	}
 
+	nowISO := s.db.NowISO()
 	for _, d := range plan.Adds {
 		if existing, ok := byName[d.Name]; ok {
 			if existing.Maintenance == MaintenanceManual {
@@ -484,6 +650,12 @@ func (s *Service) applyTidyMutations(
 				skip(d.Name, "already_exists")
 			}
 			continue
+		}
+		if d.UpdatedAt == "" {
+			d.UpdatedAt = nowISO
+		}
+		if d.Source == "" {
+			d.Source = SourceAgent
 		}
 		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, d, nil, true)
 		if err != nil {
@@ -510,6 +682,15 @@ func (s *Service) applyTidyMutations(
 			continue
 		}
 		beforeRev := existing.Revision
+		if d.UpdatedAt == "" {
+			d.UpdatedAt = nowISO
+		}
+		if d.Source == "" {
+			d.Source = existing.Source
+		}
+		if d.CodeRefs == nil {
+			d.CodeRefs = existing.CodeRefs
+		}
 		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, d, &beforeRev, true)
 		if err != nil {
 			if errors.Is(err, errno.RevisionConflict) {
@@ -531,6 +712,48 @@ func (s *Service) applyTidyMutations(
 			BeforeRev:    beforeRev,
 			AfterRev:     loaded.Revision,
 			SnapshotFile: tidyTopicsDirname + "/" + d.Name + ".md",
+		})
+	}
+
+	for _, name := range plan.Retires {
+		if err := ValidateTopicName(name); err != nil {
+			skip(name, ReasonProtectedDocument)
+			continue
+		}
+		existing, ok := byName[name]
+		if !ok {
+			skip(name, "not_found")
+			continue
+		}
+		if existing.Maintenance == MaintenanceManual {
+			skip(name, ReasonManualMaintenance)
+			continue
+		}
+		beforeRev := existing.Revision
+		meta := plan.RetireMeta[name]
+		supersededBy := strings.TrimSpace(meta.SupersededBy)
+		if supersededBy == name || (supersededBy != "" && ValidateTopicName(supersededBy) != nil) {
+			supersededBy = ""
+		}
+		reason := strings.TrimSpace(meta.Reason)
+		if reason == "" {
+			reason = "retired by memory tidy"
+		}
+		if _, err := archiveTopicInSandboxDir(s.sandbox, memRel, name, &beforeRev, supersededBy, reason, nowISO, true); err != nil {
+			if errors.Is(err, errno.RevisionConflict) {
+				skip(name, "concurrent_modification")
+				continue
+			}
+			return summary, mut, err
+		}
+		uri := BotURI(botID, name)
+		summary.Deletes = append(summary.Deletes, uri)
+		delete(byName, name)
+		mut.Retired = append(mut.Retired, tidyManifestDeleted{
+			Topic:        name,
+			URI:          uri,
+			BeforeRev:    beforeRev,
+			SnapshotFile: tidyTopicsDirname + "/" + name + ".md",
 		})
 	}
 
@@ -576,17 +799,34 @@ func (s *Service) writeInferredCandidatesFiles(inferredRel string, candidates []
 	if err := s.sandbox.EnsureDir(inferredRel); err != nil {
 		return err
 	}
+	nowISO := s.db.NowISO()
 	for _, c := range candidates {
 		if err := ValidateTopicName(c.TopicName); err != nil {
 			s.logger.Warn("memory tidy: skipping inferred candidate with invalid topic name",
 				"topic_name", c.TopicName, "error", err)
 			continue
 		}
+		if err := s.ValidateMemoryContentSafety(c.Description, c.Body); err != nil {
+			s.logger.Warn("memory tidy: skipping unsafe inferred candidate",
+				"topic_name", c.TopicName, "error", err)
+			continue
+		}
+		memType := c.MemoryType
+		if _, ok := validTypes[memType]; !ok {
+			memType = TypeUser
+		}
+		src := c.Source
+		if src == "" {
+			src = SourceAgent
+		}
 		raw, err := renderTopicMarkdown(TopicDraft{
 			Name:        c.TopicName,
 			Description: c.Description,
-			Type:        TypeUser,
+			Type:        memType,
 			Body:        c.Body,
+			Status:      TopicStatusActive,
+			UpdatedAt:   nowISO,
+			Source:      src,
 		})
 		if err != nil {
 			return err
@@ -731,6 +971,34 @@ func (s *Service) undoTidyFilesLocked(
 			restoredTopics = append(restoredTopics, entry.URI)
 		}
 
+		for _, entry := range manifest.Mutations.Retired {
+			targetRel := memRel + "/" + entry.Topic + ".md"
+			_, _, exists, rErr := s.sandbox.ReadRegularFile(targetRel)
+			if rErr != nil {
+				return nil, nil, nil, rErr
+			}
+			if exists {
+				skipped = append(skipped, SkippedModifiedTopic{
+					URI:        entry.URI,
+					Topic:      entry.Topic,
+					ReasonCode: "recreated_after_tidy",
+				})
+				continue
+			}
+			snapRaw, _, snapExists, sErr := s.sandbox.ReadRegularFile(snapRel + "/" + entry.SnapshotFile)
+			if sErr != nil {
+				return nil, nil, nil, sErr
+			}
+			if !snapExists {
+				return nil, nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Snapshot topic file missing: %s", entry.SnapshotFile))
+			}
+			if _, wErr := s.sandbox.WriteFileAtomic(targetRel, snapRaw); wErr != nil {
+				return nil, nil, nil, wErr
+			}
+			_ = s.sandbox.RemoveRegularFile(memRel + "/archive/" + entry.Topic + ".md")
+			restoredTopics = append(restoredTopics, entry.URI)
+		}
+
 		for _, entry := range manifest.Mutations.Deleted {
 			targetRel := memRel + "/" + entry.Topic + ".md"
 			_, _, exists, rErr := s.sandbox.ReadRegularFile(targetRel)
@@ -832,8 +1100,15 @@ func (s *Service) finishTidyRunTx(
 	if err != nil {
 		return fmt.Errorf("marshal tidy diff summary: %w", err)
 	}
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		res, err := tx.MemoryTidyRun.WithContext(ctx).
+	txCtx := ctx
+	var cancel context.CancelFunc
+	if status == TidyStatusFailed || ctx.Err() != nil {
+		txCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	nowISO := s.db.NowISO()
+	return s.db.WriteTx(txCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		res, err := tx.MemoryTidyRun.WithContext(txCtx).
 			Where(tx.MemoryTidyRun.ID.Eq(tidyRunID), tx.MemoryTidyRun.Status.Eq(string(TidyStatusRunning))).
 			UpdateSimple(
 				tx.MemoryTidyRun.Status.Value(string(status)),
@@ -848,6 +1123,20 @@ func (s *Service) finishTidyRunTx(
 		if res.RowsAffected == 0 {
 			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Memory tidy run %q is no longer running.", tidyRunID))
 		}
+
+		// Release the 5-minute tidy lease owned by tidyRunID and bump memory_generation on mutations.
+		_, _ = tx.Bot.WithContext(txCtx).
+			Where(tx.Bot.ID.Eq(botID), tx.Bot.MemoryTidyLeaseOwner.Eq(tidyRunID)).
+			UpdateSimple(
+				dalfield.NullableString(tx.Bot.MemoryTidyLeaseOwner, nil),
+				dalfield.NullableString(tx.Bot.MemoryTidyLeaseUntil, nil),
+			)
+		if status == TidyStatusCompleted && changesCount > 0 {
+			if err := incrementBotMemoryGenerationInTx(txCtx, tx, botID, nowISO); err != nil {
+				return nil, err
+			}
+		}
+
 		return []dal.OutboxEvent{{
 			Entity:   "memory_tidy",
 			Action:   dal.ChangeActionUpdated,

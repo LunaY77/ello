@@ -2,6 +2,7 @@ import { createIdempotencyKey, type ApiTransport } from '../transport';
 import type {
   Bot,
   BotDetail,
+  BotMemoryIndexDocument,
   BotMemoryList,
   BotPage,
   BotProjectGrant,
@@ -10,11 +11,15 @@ import type {
   DeleteBotResult,
   HomeSessionResetRequest,
   HomeSessionResetResponse,
+  MemoryRebuildResponse,
   MemoryTidyRun,
   MemoryTidyRunPage,
   MemoryTidyTriggerResponse,
+  MemoryTopicArchiveRequest,
   MemoryTopicDetail,
+  MemoryTopicPatchRequest,
   MemoryTopicPutRequest,
+  MemoryTopicRestoreRequest,
   SoulDocument,
   SoulPutRequest,
   UndoScope,
@@ -223,9 +228,25 @@ export function createBotsApi(transport: ApiTransport) {
       );
     },
 
+    getBotMemoryIndex: (
+      botId: string,
+      signal?: AbortSignal,
+    ): Promise<BotMemoryIndexDocument> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/bots/{bot_id}/memory-index', {
+          params: { path: { bot_id: botId } },
+          signal,
+        }),
+      );
+    },
+
     listBotMemory: (
       botId: string,
-      query: { cursor?: string | null; limit?: number } = {},
+      query: {
+        cursor?: string | null;
+        limit?: number;
+        include_archived?: boolean;
+      } = {},
       signal?: AbortSignal,
     ): Promise<BotMemoryList> => {
       return transport.unwrap(
@@ -259,6 +280,63 @@ export function createBotsApi(transport: ApiTransport) {
         transport.client.PUT('/v1/bots/{bot_id}/memory/{topic}', {
           params: { path: { bot_id: botId, topic } },
           body,
+          signal,
+        }),
+      );
+    },
+
+    patchBotMemoryTopic: (
+      botId: string,
+      topic: string,
+      body: MemoryTopicPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/bots/{bot_id}/memory/{topic}/patch', {
+          params: { path: { bot_id: botId, topic } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    archiveBotMemoryTopic: (
+      botId: string,
+      topic: string,
+      body: MemoryTopicArchiveRequest = {},
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/bots/{bot_id}/memory/{topic}/archive', {
+          params: { path: { bot_id: botId, topic } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    restoreBotMemoryTopic: (
+      botId: string,
+      topic: string,
+      body: MemoryTopicRestoreRequest = {},
+      signal?: AbortSignal,
+    ): Promise<MemoryTopicDetail> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/bots/{bot_id}/memory/{topic}/restore', {
+          params: { path: { bot_id: botId, topic } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    rebuildBotMemory: (
+      botId: string,
+      signal?: AbortSignal,
+    ): Promise<MemoryRebuildResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/bots/{bot_id}/memory/rebuild', {
+          params: { path: { bot_id: botId } },
           signal,
         }),
       );

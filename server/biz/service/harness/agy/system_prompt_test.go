@@ -151,6 +151,18 @@ func TestFormatAGYWirePrompt(t *testing.T) {
 			want:           "Follow-up turn",
 		},
 		{
+			name: "resumed session prepends ContextDeltaMarkdown without re-wrapping host context",
+			req: core.RunRequest{
+				SystemPrompt:         "You are Verify Bot.",
+				FirstRunPrompt:       "## First Run\nGreet concisely.",
+				ContextDeltaMarkdown: "[Ello memory update]\n<<<\nAdded:\n- durable note\n>>>",
+				Inputs:               []scheduler.RunInputItem{{Text: "Follow-up turn"}},
+			},
+			isNew:          false,
+			nativeInjected: true,
+			want:           "[Ello memory update]\n<<<\nAdded:\n- durable note\n>>>\n\nFollow-up turn",
+		},
+		{
 			name: "empty system prompt adds zero wrapper",
 			req: core.RunRequest{
 				SystemPrompt: "   \n\t  ",
@@ -244,11 +256,23 @@ func TestHelperProcessFakeAGYACP(t *testing.T) {
 				"result":  map[string]any{"sessionId": "acp_sess_1"},
 			})
 		case "session/load":
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result":  map[string]any{"sessionId": "acp_sess_1"},
-			})
+			var p struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if p.SessionID == "acp_expired" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   map[string]any{"code": -32004, "message": "session not found"},
+				})
+			} else {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"sessionId": "acp_sess_1"},
+				})
+			}
 		case "session/prompt":
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0",
@@ -476,6 +500,65 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 		}
 		if prompts[2] != "Question 3" {
 			t.Fatalf("empty system prompt must add zero wrapper, got %q", prompts[2])
+		}
+	})
+
+	t.Run("session_load_not_found_refreshes_frozen_system_prompt_on_recreation", func(t *testing.T) {
+		tmp := t.TempDir()
+		logFile := filepath.Join(tmp, "calls_rebuild.jsonl")
+		adapter := makeFakeAGYAdapter(t, logFile, true)
+		defer func() { _ = adapter.Close() }()
+
+		expired := "acp_expired"
+		refreshCalls := 0
+		h, err := adapter.Start(ctx, core.RunRequest{
+			RunID:                "run_rebuild_1",
+			SessionID:            "sess_rebuild_1",
+			HarnessRef:           &expired,
+			SystemPrompt:         "STALE-AGY-FROZEN-PROMPT",
+			ContextDeltaMarkdown: "[Ello soul update]\n<<<\nPre-rebuild delta\n>>>",
+			RefreshSystemPrompt: func(context.Context) (string, string, error) {
+				refreshCalls++
+				return "FRESH-AGY-REBUILT-PROMPT", "[Ello recent active chats (last 48h)]\n<<<\n- AGY Peer Chat (3m ago): Checked ACP.\n>>>", nil
+			},
+			Inputs:   []scheduler.RunInputItem{{Text: "Resume after expiry"}},
+			Boundary: core.ExecutionBoundary{CWD: tmp},
+		})
+		if err != nil {
+			t.Fatalf("Start rebuild: %v", err)
+		}
+		out, err := h.Wait(ctx)
+		if err != nil || out.Status != scheduler.RunStatusCompleted {
+			t.Fatalf("Wait rebuild: out=%+v err=%v", out, err)
+		}
+		if refreshCalls != 1 {
+			t.Fatalf("RefreshSystemPrompt calls = %d, want 1", refreshCalls)
+		}
+
+		calls := readRecordedACPCalls(t, logFile)
+		var newParams json.RawMessage
+		var promptText string
+		for _, c := range calls {
+			switch c.Method {
+			case "session/new":
+				newParams = c.Params
+			case "session/prompt":
+				promptText = extractPromptText(t, c.Params)
+			}
+		}
+		var parsedNew acpNewSessionParams
+		if err := json.Unmarshal(newParams, &parsedNew); err != nil {
+			t.Fatalf("unmarshal session/new: %v", err)
+		}
+		if parsedNew.Meta == nil || parsedNew.Meta.Antigravity == nil || parsedNew.Meta.Antigravity.SystemPrompt == nil ||
+			parsedNew.Meta.Antigravity.SystemPrompt.Append != "FRESH-AGY-REBUILT-PROMPT" {
+			t.Fatalf("expected refreshed SystemPrompt in session/new _meta: %s", string(newParams))
+		}
+		if strings.Contains(promptText, "Pre-rebuild delta") {
+			t.Fatalf("expected redundant pre-rebuild ContextDeltaMarkdown cleared, got %q", promptText)
+		}
+		if !strings.Contains(promptText, "AGY Peer Chat (3m ago): Checked ACP.") || !strings.Contains(promptText, "Resume after expiry") {
+			t.Fatalf("expected recreated session prompt to preserve 48h active peer chat digest and user turn, got %q", promptText)
 		}
 	})
 }

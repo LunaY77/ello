@@ -527,6 +527,42 @@
         ],
         "type": "object"
       },
+      "ArchiveBotMemoryTopicRequest": {
+        "description": "ArchiveBotMemoryTopicRequest archives or supersedes a Bot memory topic into memory/archive/.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "superseded_by": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ArchiveProjectMemoryTopicRequest": {
+        "description": "ArchiveProjectMemoryTopicRequest archives or supersedes a shared Project memory topic.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "superseded_by": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AskBotMailRequest": {
         "description": "AskBotMailRequest binds POST /v1/mail/ask.",
         "properties": {
@@ -1937,7 +1973,7 @@
         "type": "object"
       },
       "BotMemoryIndexDocument": {
-        "description": "BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag.",
+        "description": "BotMemoryIndexDocument represents a Bot's read-only derived MEMORY.md content and strong ETag.",
         "properties": {
           "bot_id": {
             "type": "string"
@@ -8627,6 +8663,48 @@
         ],
         "type": "object"
       },
+      "MemoryRebuildResponse": {
+        "description": "MemoryRebuildResponse summarizes a deterministic SQLite FTS5 index rebuild from disk truth files.",
+        "properties": {
+          "bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "chunks_indexed": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "journals_indexed": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sessions_indexed": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "topics_indexed": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunks_indexed",
+          "ok",
+          "scope",
+          "topics_indexed"
+        ],
+        "type": "object"
+      },
       "MemoryStats": {
         "description": "MemoryStats provides lightweight topic and tidy stats for BotDetailView.",
         "properties": {
@@ -8776,6 +8854,12 @@
           "body": {
             "type": "string"
           },
+          "code_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "description": {
             "type": "string"
           },
@@ -8786,6 +8870,16 @@
             "type": "string"
           },
           "revision": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "superseded_by": {
+            "nullable": true,
             "type": "string"
           },
           "type": {
@@ -8800,10 +8894,13 @@
         },
         "required": [
           "body",
+          "code_refs",
           "description",
           "maintenance",
           "name",
           "revision",
+          "source",
+          "status",
           "type",
           "updated_at",
           "uri"
@@ -8813,6 +8910,12 @@
       "MemoryTopicItem": {
         "description": "MemoryTopicItem summarizes a single memory topic in list responses.",
         "properties": {
+          "code_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "description": {
             "type": "string"
           },
@@ -8823,6 +8926,16 @@
             "type": "string"
           },
           "revision": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "superseded_by": {
+            "nullable": true,
             "type": "string"
           },
           "type": {
@@ -8836,10 +8949,13 @@
           }
         },
         "required": [
+          "code_refs",
           "description",
           "maintenance",
           "name",
           "revision",
+          "source",
+          "status",
           "type",
           "updated_at",
           "uri"
@@ -9374,6 +9490,22 @@
         ],
         "type": "string"
       },
+      "PatchBotMemoryTopicRequest": {
+        "description": "PatchBotMemoryTopicRequest performs an exact single-occurrence patch on a Bot memory topic.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "new_text": {
+            "type": "string"
+          },
+          "old_text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PatchBrowserTabRequest": {
         "description": "PatchBrowserTabRequest partially updates controlled browser tab metadata.",
         "properties": {
@@ -9403,6 +9535,22 @@
           },
           "url": {
             "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PatchProjectMemoryTopicRequest": {
+        "description": "PatchProjectMemoryTopicRequest performs an exact single-occurrence patch on a shared Project memory topic.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "new_text": {
+            "type": "string"
+          },
+          "old_text": {
             "type": "string"
           }
         },
@@ -10563,6 +10711,15 @@
       "PublicMemorySearchHit": {
         "description": "PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search.",
         "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "l0_summary": {
+            "type": "string"
+          },
+          "l1_outline": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -10572,25 +10729,51 @@
           },
           "snippet": {
             "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
+          "kind",
+          "l0_summary",
+          "l1_outline",
           "path",
           "score",
-          "snippet"
+          "snippet",
+          "source",
+          "status"
         ],
         "type": "object"
       },
       "PublicMemorySearchItem": {
-        "description": "PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search.",
+        "description": "PublicMemorySearchItem describes a matched topic, journal, or session turn returned by POST /v1/memory/search.",
         "properties": {
           "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "l0_summary": {
+            "type": "string"
+          },
+          "l1_outline": {
             "type": "string"
           },
           "revision": {
             "type": "string"
           },
           "scope": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
             "type": "string"
           },
           "topic": {
@@ -10605,8 +10788,13 @@
         },
         "required": [
           "description",
+          "kind",
+          "l0_summary",
+          "l1_outline",
           "revision",
           "scope",
+          "source",
+          "status",
           "topic",
           "type",
           "uri"
@@ -10619,6 +10807,14 @@
           "bot_id": {
             "nullable": true,
             "type": "string"
+          },
+          "include_archive": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "include_sessions": {
+            "nullable": true,
+            "type": "boolean"
           },
           "limit": {
             "format": "int32",
@@ -10667,23 +10863,17 @@
         ],
         "type": "object"
       },
-      "PutBotMemoryIndexRequest": {
-        "description": "PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking.",
-        "properties": {
-          "content": {
-            "type": "string"
-          },
-          "expected_etag": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "PutBotMemoryTopicRequest": {
         "description": "PutBotMemoryTopicRequest creates or updates a single Bot memory topic.",
         "properties": {
           "body": {
             "type": "string"
+          },
+          "code_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "content": {
             "nullable": true,
@@ -10735,6 +10925,12 @@
         "properties": {
           "body": {
             "type": "string"
+          },
+          "code_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "content": {
             "nullable": true,
@@ -10883,6 +11079,16 @@
           "ultra"
         ],
         "type": "string"
+      },
+      "RebuildBotMemoryRequest": {
+        "description": "RebuildBotMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Bot.",
+        "properties": {},
+        "type": "object"
+      },
+      "RebuildProjectMemoryRequest": {
+        "description": "RebuildProjectMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Project.",
+        "properties": {},
+        "type": "object"
       },
       "RecordItemView": {
         "description": "RecordItemView represents one projected DAG JSONL v4 record.",
@@ -11489,6 +11695,16 @@
           "session_id",
           "swarm_id"
         ],
+        "type": "object"
+      },
+      "RestoreBotMemoryTopicRequest": {
+        "description": "RestoreBotMemoryTopicRequest restores an archived Bot memory topic back to active status.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RestoreSessionRequest": {
@@ -18896,6 +19112,14 @@
               "nullable": true,
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18921,7 +19145,7 @@
     },
     "/v1/bots/{bot_id}/memory-index": {
       "get": {
-        "description": "Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot.",
+        "description": "Get Bot MEMORY.md index Reads the derived read-only MEMORY.md index document for a Bot.",
         "operationId": "BotService_GetBotMemoryIndex",
         "parameters": [
           {
@@ -18948,14 +19172,16 @@
             "$ref": "#/components/responses/DefaultError"
           }
         },
-        "summary": "Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot",
+        "summary": "Get Bot MEMORY.md index Reads the derived read-only MEMORY.md index document for a Bot",
         "tags": [
           "BotService"
         ]
-      },
-      "put": {
-        "description": "Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control.",
-        "operationId": "BotService_PutBotMemoryIndex",
+      }
+    },
+    "/v1/bots/{bot_id}/memory/rebuild": {
+      "post": {
+        "description": "Rebuild Bot memory FTS5 index Clears derived SQLite FTS5 tables for the Bot and rebuilds them deterministically from disk files.",
+        "operationId": "BotService_RebuildBotMemory",
         "parameters": [
           {
             "in": "path",
@@ -18970,7 +19196,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PutBotMemoryIndexRequest"
+                "$ref": "#/components/schemas/RebuildBotMemoryRequest"
               }
             }
           },
@@ -18981,7 +19207,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BotMemoryIndexDocument"
+                  "$ref": "#/components/schemas/MemoryRebuildResponse"
                 }
               }
             },
@@ -18991,7 +19217,7 @@
             "$ref": "#/components/responses/DefaultError"
           }
         },
-        "summary": "Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control",
+        "summary": "Rebuild Bot memory FTS5 index Clears derived SQLite FTS5 tables for the Bot and rebuilds them deterministically from",
         "tags": [
           "BotService"
         ]
@@ -19321,6 +19547,165 @@
           }
         },
         "summary": "Put Bot memory topic Creates or updates a Bot memory topic via structured fields or raw Markdown content",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/{topic}/archive": {
+      "post": {
+        "description": "Archive Bot memory topic Archives or supersedes an active Bot memory topic into memory/archive/ and recomputes MEMORY.md.",
+        "operationId": "BotService_ArchiveBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveBotMemoryTopicRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Archive Bot memory topic Archives or supersedes an active Bot memory topic into memory/archive/ and recomputes MEMORY.md",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/{topic}/patch": {
+      "post": {
+        "description": "Patch Bot memory topic Performs a single exact substring replacement inside an active Bot memory topic.",
+        "operationId": "BotService_PatchBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchBotMemoryTopicRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Patch Bot memory topic Performs a single exact substring replacement inside an active Bot memory topic",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/{topic}/restore": {
+      "post": {
+        "description": "Restore Bot memory topic Restores an archived Bot memory topic back into active memory/ and recomputes MEMORY.md.",
+        "operationId": "BotService_RestoreBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBotMemoryTopicRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Restore Bot memory topic Restores an archived Bot memory topic back into active memory/ and recomputes MEMORY.md",
         "tags": [
           "BotService"
         ]
@@ -24423,6 +24808,14 @@
               "nullable": true,
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -24441,6 +24834,51 @@
           }
         },
         "summary": "List Project memory topics Lists shared memory topics belonging to a project; agent_run callers require visibility on",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/memory/rebuild": {
+      "post": {
+        "description": "Rebuild Project memory FTS5 index Clears derived SQLite FTS5 tables for the project and rebuilds them deterministically from disk files.",
+        "operationId": "BotService_RebuildProjectMemory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RebuildProjectMemoryRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRebuildResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Rebuild Project memory FTS5 index Clears derived SQLite FTS5 tables for the project and rebuilds them deterministically",
         "tags": [
           "BotService"
         ]
@@ -24577,6 +25015,112 @@
           }
         },
         "summary": "Put Project memory topic Creates or updates a shared project memory topic via structured fields or raw Markdown content",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/memory/{topic}/archive": {
+      "post": {
+        "description": "Archive Project memory topic Archives or supersedes an active shared project memory topic into memory/archive/.",
+        "operationId": "BotService_ArchiveProjectMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveProjectMemoryTopicRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Archive Project memory topic Archives or supersedes an active shared project memory topic into memory/archive/",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/memory/{topic}/patch": {
+      "post": {
+        "description": "Patch Project memory topic Performs a single exact substring replacement inside an active shared project memory topic.",
+        "operationId": "BotService_PatchProjectMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchProjectMemoryTopicRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
+          }
+        },
+        "summary": "Patch Project memory topic Performs a single exact substring replacement inside an active shared project memory topic",
         "tags": [
           "BotService"
         ]

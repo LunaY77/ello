@@ -49,16 +49,13 @@ type Displayer interface {
 	Display(rawArgs json.RawMessage) Display
 }
 
-// Definition converts a Tool into an agent.ToolDefinition suitable for Providers.
+// Definition converts a Tool into an agent.ToolDefinition suitable for Providers
+// with canonicalized, deterministically key-sorted JSON Schema parameters.
 func Definition(t Tool) agent.ToolDefinition {
-	schema := t.Schema()
-	if len(schema) == 0 {
-		schema = json.RawMessage(`{"type":"object","properties":{}}`)
-	}
 	return agent.ToolDefinition{
 		Name:        t.Name(),
 		Description: t.Description(),
-		Parameters:  schema,
+		Parameters:  CanonicalizeSchema(t.Schema()),
 	}
 }
 

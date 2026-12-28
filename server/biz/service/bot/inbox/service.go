@@ -592,6 +592,269 @@ type SoulEditTxApplier interface {
 	RestoreSoulDiskLocked(botID string, prevBytes []byte, existed bool) error
 }
 
+// MemoryCandidateTxApplier provides per-Bot/per-Project locked disk mutation,
+// FTS5 + memory_generation updates, and byte-for-byte rollback hooks invoked by
+// ResolveMemoryCandidate around its single SQLite WriteTx.
+type MemoryCandidateTxApplier interface {
+	LockMemoryCandidate(botID, projectID string) func()
+	ValidateCandidateContent(topicName, description, body string) error
+	ApplyMemoryCandidateAcceptLocked(
+		ctx context.Context,
+		tx *query.Query,
+		spec MemoryCandidateCommitSpec,
+	) (events []dal.OutboxEvent, rollbackDisk func(), err error)
+	ApplyMemoryCandidateRejectLocked(
+		botID, topicName string,
+	) (rollbackDisk func(), err error)
+	// NotifyMemoryCandidateCommitted is invoked strictly after WriteTx commits
+	// and all memory/inbox locks are released.
+	NotifyMemoryCandidateCommitted(scope, scopeID string)
+}
+
+// ResolveMemoryCandidate atomically validates and resolves a pending
+// kind="memory_candidate" Inbox item with zero TOCTOU window between
+// inbox_items state, target Bot/Project memory/<topic>.md, derived MEMORY.md,
+// SQLite FTS5 tables, bots.memory_generation, and inferred/<topic>.md cleanup:
+//   - Acquires s.soulMu and target Bot (+ Project) memory locks outside WriteTx.
+//   - On accept / edit_accept: performs CAS on inbox_items, writes memory/<topic>.md
+//     with source="owner" & status="active", rebuilds MEMORY.md, updates FTS5 &
+//     memory_generation inside tx, removes inferred/<topic>.md, and emits both
+//     memory and inbox Outbox SSE events; rolls back disk byte-for-byte on tx error.
+//   - On reject: marks the card rejected and removes inferred/<topic>.md draft.
+func (s *Service) ResolveMemoryCandidate(
+	ctx context.Context,
+	itemID string,
+	in ResolveInput,
+	applier MemoryCandidateTxApplier,
+) (*ResolutionResult, error) {
+	decidedVia := strings.TrimSpace(in.DecidedVia)
+	if decidedVia == "" {
+		decidedVia = "app"
+	}
+	nowTime := s.db.Now()
+	nowISO := dal.FormatISO(nowTime)
+
+	var (
+		result           *ResolutionResult
+		expiredItem      bool
+		txErr            error
+		committedScope   string
+		committedScopeID string
+	)
+
+	func() {
+		s.soulMu.Lock()
+		defer s.soulMu.Unlock()
+
+		preRow, preErr := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+			Select(s.db.ReaderQuery.InboxItem.BotID, s.db.ReaderQuery.InboxItem.Kind, s.db.ReaderQuery.InboxItem.PayloadJSON).
+			Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).
+			First()
+		if preErr != nil {
+			if errors.Is(preErr, gorm.ErrRecordNotFound) {
+				txErr = errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				return
+			}
+			txErr = preErr
+			return
+		}
+		if Kind(preRow.Kind) != KindMemoryCandidate {
+			txErr = errno.ValidationError.WithMessage(
+				fmt.Sprintf("Inbox item %q has kind %q, expected %q.", itemID, preRow.Kind, KindMemoryCandidate),
+			)
+			return
+		}
+		lockedBotID := strings.TrimSpace(preRow.BotID)
+		if lockedBotID == "" {
+			txErr = errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is missing bot_id.", itemID))
+			return
+		}
+		var prePayload MemoryCandidatePayload
+		_ = json.Unmarshal(parseStoredJSONObject(preRow.PayloadJSON), &prePayload)
+		lockedProjID := ""
+		if prePayload.ProjectID != nil {
+			lockedProjID = strings.TrimSpace(*prePayload.ProjectID)
+		}
+
+		if applier != nil {
+			unlockMem := applier.LockMemoryCandidate(lockedBotID, lockedProjID)
+			defer unlockMem()
+		}
+
+		var rollbackDisk func()
+		txErr = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				}
+				return nil, err
+			}
+			if Kind(row.Kind) != KindMemoryCandidate {
+				return nil, errno.ValidationError.WithMessage(
+					fmt.Sprintf("Inbox item %q has kind %q, expected %q.", row.ID, row.Kind, KindMemoryCandidate),
+				)
+			}
+			if row.State != string(StatePending) {
+				return nil, errno.CollabAlreadyResolved.WithMessage(
+					fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
+				)
+			}
+			if s.isExpired(ctx, row, nowTime) {
+				expiredItem = true
+				return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
+			}
+			if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
+				return nil, errno.RevisionConflict.WithMessage(
+					fmt.Sprintf("Inbox item %q revision mismatch: expected %d, current %d.", row.ID, *in.ExpectedRevision, row.Revision),
+				)
+			}
+
+			resolvedState, outVal, normalizedRes, vErr := verifyHashesAndResolution(row, in)
+			if vErr != nil {
+				return nil, vErr
+			}
+			var decodedPayload MemoryCandidatePayload
+			if uErr := json.Unmarshal(parseStoredJSONObject(row.PayloadJSON), &decodedPayload); uErr != nil {
+				return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Corrupted memory_candidate payload: %v", uErr))
+			}
+			rowBotID := strings.TrimSpace(row.BotID)
+			if payloadBotID := strings.TrimSpace(decodedPayload.BotID); payloadBotID != "" && payloadBotID != rowBotID {
+				return nil, errno.AuthForbidden.WithMessage(
+					fmt.Sprintf("memory_candidate payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, rowBotID),
+				)
+			}
+			if rowBotID == "" || rowBotID != lockedBotID {
+				return nil, errno.Conflict.WithMessage(
+					fmt.Sprintf("Inbox item %q bot ownership changed concurrently during memory_candidate resolution.", row.ID),
+				)
+			}
+			rowProjID := ""
+			if decodedPayload.ProjectID != nil {
+				rowProjID = strings.TrimSpace(*decodedPayload.ProjectID)
+			}
+			if rowProjID != lockedProjID {
+				return nil, errno.Conflict.WithMessage(
+					fmt.Sprintf("Inbox item %q project target changed concurrently during memory_candidate resolution.", row.ID),
+				)
+			}
+
+			var decodedRes memoryCandidateResolutionNormalized
+			if uErr := json.Unmarshal(normalizedRes, &decodedRes); uErr != nil {
+				return nil, uErr
+			}
+
+			finalBody := decodedPayload.ProposedDiff
+			if decodedRes.Action == "edit_accept" && decodedRes.EditedBody != nil {
+				finalBody = *decodedRes.EditedBody
+			}
+			desc := strings.TrimSpace(decodedPayload.Description)
+			if desc == "" {
+				desc = strings.TrimSpace(row.Summary)
+			}
+			if resolvedState == StateResolved && applier != nil {
+				if valErr := applier.ValidateCandidateContent(decodedPayload.TopicName, desc, finalBody); valErr != nil {
+					return nil, valErr
+				}
+			}
+
+			nextRev := row.Revision + 1
+			upd, uErr := tx.InboxItem.WithContext(ctx).
+				Where(
+					tx.InboxItem.ID.Eq(itemID),
+					tx.InboxItem.Kind.Eq(string(KindMemoryCandidate)),
+					tx.InboxItem.State.Eq(string(StatePending)),
+					tx.InboxItem.Revision.Eq(row.Revision),
+				).
+				UpdateSimple(
+					tx.InboxItem.State.Value(string(resolvedState)),
+					tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
+					tx.InboxItem.DecidedVia.Value(decidedVia),
+					tx.InboxItem.ResolvedAt.Value(nowISO),
+					tx.InboxItem.Revision.Value(nextRev),
+				)
+			if uErr != nil {
+				return nil, uErr
+			}
+			if upd.RowsAffected == 0 {
+				return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
+			}
+
+			var events []dal.OutboxEvent
+			if applier != nil {
+				if resolvedState == StateResolved {
+					memEvents, rbFn, appErr := applier.ApplyMemoryCandidateAcceptLocked(ctx, tx, MemoryCandidateCommitSpec{
+						BotID:       rowBotID,
+						Scope:       decodedPayload.Scope,
+						ProjectID:   rowProjID,
+						TopicName:   decodedPayload.TopicName,
+						MemoryType:  decodedPayload.MemoryType,
+						Description: desc,
+						Body:        finalBody,
+						NowISO:      nowISO,
+					})
+					if appErr != nil {
+						return nil, appErr
+					}
+					rollbackDisk = rbFn
+					events = append(events, memEvents...)
+					if strings.EqualFold(strings.TrimSpace(decodedPayload.Scope), "project") && rowProjID != "" {
+						committedScope = "project"
+						committedScopeID = rowProjID
+					} else {
+						committedScope = "bot"
+						committedScopeID = rowBotID
+					}
+				} else {
+					rbFn, rejErr := applier.ApplyMemoryCandidateRejectLocked(rowBotID, decodedPayload.TopicName)
+					if rejErr != nil {
+						return nil, rejErr
+					}
+					rollbackDisk = rbFn
+				}
+			}
+
+			events = append(events, dal.OutboxEvent{
+				Entity:   "inbox",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: itemID,
+				Scope:    outboxScope(row.BotID, row.SessionID),
+				Revision: &nextRev,
+				Patch:    StatePatch{State: resolvedState, Outcome: outVal, DecidedVia: decidedVia},
+			})
+
+			updated, fErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+			if fErr != nil {
+				return nil, fErr
+			}
+			result = &ResolutionResult{
+				Item:       RowToView(updated),
+				Outcome:    outVal,
+				Resolution: normalizedRes,
+			}
+			return events, nil
+		})
+
+		if txErr != nil && rollbackDisk != nil {
+			rollbackDisk()
+		}
+	}()
+
+	if txErr != nil {
+		if expiredItem {
+			if expErr := s.expireSingleIfPending(ctx, itemID, nowISO); expErr != nil {
+				s.logger.WarnContext(ctx, "inbox: failed to persist lazy expiry transition for memory_candidate",
+					"item_id", itemID, "error", expErr)
+			}
+		}
+		return nil, txErr
+	}
+	if applier != nil && committedScope != "" && committedScopeID != "" {
+		applier.NotifyMemoryCandidateCommitted(committedScope, committedScopeID)
+	}
+	return result, nil
+}
+
 type soulProposalResolvedNoticeMeta struct {
 	InboxItemID    string  `json:"inbox_item_id"`
 	BotID          string  `json:"bot_id"`

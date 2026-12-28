@@ -407,6 +407,36 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		Key: "theme", ValueJSON: `"dark"`, Revision: 1, UpdatedAt: now,
 	}))
 
+	// 12. Derived memory FTS5 index & embedding tables
+	must("memory_index_meta", q.MemoryIndexMeta.WithContext(ctx).Create(&model.MemoryIndexMeta{
+		DocKey: "bot:" + botID + ":arch", ScopeKind: "bot", ScopeID: botID, Topic: "arch",
+		Status: "active", SourceTrust: "owner", UpdatedAt: now, ContentSHA256: "sha256",
+		L0Summary: "SQLite FTS5", L1Outline: "# Arch", CodeRefsJSON: `[]`, IndexedAt: now,
+	}))
+	memChunk := &model.MemoryChunk{
+		DocKey: "bot:" + botID + ":arch", ScopeKind: "bot", ScopeID: botID, Topic: "arch",
+		Status: "active", ChunkIndex: 0, Heading: "Arch", RawText: "SQLite FTS5 search",
+		SearchTokens: "sqlite fts5 search",
+	}
+	must("memory_chunks", q.MemoryChunk.WithContext(ctx).Create(memChunk))
+	must("session_chunks", q.SessionChunk.WithContext(ctx).Create(&model.SessionChunk{
+		SessionID: sessID, BotID: botID, SessionKind: "home", IsAutomation: 0,
+		NodeSeq: 1, Role: "user", UpdatedAt: now, RawText: "session history query",
+		SearchTokens: "session history query",
+	}))
+	must("memory_embeddings", q.MemoryEmbedding.WithContext(ctx).Create(&model.MemoryEmbedding{
+		ChunkID: memChunk.ID, ModelID: "test-embed", EmbedFingerprint: "fp1",
+		Dim: 4, VectorBlob: []byte{0, 0, 0, 0}, UpdatedAt: now,
+	}))
+
+	var ftsTopic string
+	if err := pair.ReaderDB.WithContext(ctx).Raw(
+		`SELECT mc.topic FROM memory_chunks_fts f JOIN memory_chunks mc ON mc.id = f.rowid WHERE memory_chunks_fts MATCH ?`,
+		`"fts5"`,
+	).Scan(&ftsTopic).Error; err != nil || ftsTopic != "arch" {
+		t.Fatalf("expected ReaderDB FTS5 MATCH on memory_chunks_fts to return topic 'arch', got %q err=%v", ftsTopic, err)
+	}
+
 	// Verify every table has >= 1 row via ReaderDB and 0 FK violations.
 	for _, tbl := range expectedModelTables(t) {
 		var count int64
@@ -451,6 +481,13 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		Enabled: 1, CreatedAt: now, UpdatedAt: now,
 	}); !errors.Is(err, gorm.ErrDuplicatedKey) {
 		t.Fatalf("expected gorm.ErrDuplicatedKey from uq_connectors_singleton_github, got: %v", err)
+	}
+	if err := q.SessionChunk.WithContext(ctx).Create(&model.SessionChunk{
+		SessionID: sessID, BotID: botID, SessionKind: "home", IsAutomation: 0,
+		NodeSeq: 1, Role: "user", UpdatedAt: now, RawText: "duplicate seq",
+		SearchTokens: "duplicate seq",
+	}); !errors.Is(err, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected gorm.ErrDuplicatedKey from session_chunks UNIQUE(session_id, node_seq), got: %v", err)
 	}
 
 	// Verify active partial unique indexes allow reusing archived bot name_key and archived project root_path.
@@ -597,6 +634,10 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		"idx_event_waits_target_bot_created",
 		"idx_worktrees_project_primary_updated",
 		"idx_session_nodes_session_input",
+		"idx_memory_index_meta_scope_status",
+		"idx_memory_chunks_doc_key",
+		"idx_memory_chunks_scope_status",
+		"idx_session_chunks_bot_automation",
 	}
 	for _, idx := range requiredIndexes {
 		if _, ok := gotIndexes[idx]; !ok {
@@ -626,7 +667,7 @@ func listUserTables(ctx context.Context, t *testing.T, db *sql.DB) []string {
 	t.Helper()
 	rows, err := db.QueryContext(
 		ctx,
-		`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version' ORDER BY name ASC`,
+		`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version' AND name NOT LIKE '%_fts' AND name NOT LIKE '%_fts_%' ORDER BY name ASC`,
 	)
 	if err != nil {
 		t.Fatalf("query sqlite_master tables: %v", err)
@@ -804,6 +845,9 @@ var _ = func(q *query.Query) {
 	_ = q.IdempotencyKey
 	_ = q.InboxItem
 	_ = q.MailboxDelivery
+	_ = q.MemoryChunk
+	_ = q.MemoryEmbedding
+	_ = q.MemoryIndexMeta
 	_ = q.MemoryTidyRun
 	_ = q.OutboxItem
 	_ = q.PairedDevice
@@ -812,6 +856,7 @@ var _ = func(q *query.Query) {
 	_ = q.RetiredWorktreeName
 	_ = q.RunQueueItem
 	_ = q.Run
+	_ = q.SessionChunk
 	_ = q.SessionHarnessThread
 	_ = q.SessionNode
 	_ = q.SessionRewind

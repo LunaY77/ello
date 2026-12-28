@@ -1,15 +1,20 @@
 // Package memory manages per-Bot SOUL.md documents, per-Bot and per-Project
-// Markdown topic files, internal agent memory search/read/write endpoints, and
-// snapshot-backed Memory Tidy with atomic rollback.
+// Markdown topic files, pure-Go SQLite FTS5 progressive-disclosure search,
+// provenance-taint and secret/injection guardrails, monthly work-item closure
+// journals, and snapshot-backed structured Memory Tidy with atomic rollback.
 //
 // Security and concurrency invariants:
 //   - All filesystem access is strictly confined inside a RootSandbox backed by
 //     Go 1.25 os.OpenRoot and pkg/safefs symlink/NTFS-junction validation.
 //   - Per-Bot and per-Project writes serialize through a reference-counted
-//     pkg/keylock.Map so concurrent mutations cannot corrupt MEMORY.md indexes
-//     while idle lock entries are automatically reclaimed.
-//   - SOUL.md updates use 16-hex SHA-256 strong ETag optimistic locking, and
-//     topic updates/deletes use 12-hex SHA-256 revision locking.
+//     pkg/keylock.Map so concurrent mutations cannot corrupt derived MEMORY.md
+//     indexes while idle lock entries are automatically reclaimed.
+//   - SOUL.md updates enforce a 256 KiB payload ceiling and 16-hex SHA-256
+//     strong ETag optimistic locking; topic mutations enforce 12-hex SHA-256
+//     revision locking and increment bots.memory_generation monotonically.
+//   - MEMORY.md is a strictly read-only derived index of active topics (capped
+//     at 200 lines and 16 KiB); forgetting/retiring moves topics into
+//     memory/archive/<topic>.md so archived topics never silently resurrect.
 package memory
 
 import (
@@ -19,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -26,12 +32,13 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
-// CandidatePublisher surfaces inferred memory candidates discovered by Memory
-// Tidy (for example as pending memory_candidate Inbox items) without coupling
-// package memory directly to package inbox.
+// CandidatePublisher surfaces inferred or downgraded memory candidates as
+// pending memory_candidate Inbox items without coupling package memory directly
+// to package inbox's service constructor.
 type CandidatePublisher interface {
 	PublishMemoryCandidate(ctx context.Context, botID string, sessionID *string, candidate InferredCandidate) error
 }
@@ -46,8 +53,34 @@ func WithCandidatePublisher(p CandidatePublisher) Option {
 	}
 }
 
+// WithSecretRedactor attaches a shared SecretRedactor used for pre-disk secret
+// blocking and journal/session search scrubbing.
+func WithSecretRedactor(r *eventbus.SecretRedactor) Option {
+	return func(s *Service) {
+		s.redactor = r
+	}
+}
+
+// WithTidyPlanner overrides the default deterministic TidyOp planner.
+func WithTidyPlanner(p TidyPlanner) Option {
+	return func(s *Service) {
+		if p != nil {
+			s.tidyPlanner = p
+		}
+	}
+}
+
+// WithOnMemoryMutation registers a callback invoked after any active Bot or
+// Project memory mutation commits (runID is non-empty for Agent Run writes and
+// empty for host operator, Inbox approval, or Memory Tidy mutations).
+func WithOnMemoryMutation(fn func(runID, scopeKind, scopeID string)) Option {
+	return func(s *Service) {
+		s.onMemoryMutation = fn
+	}
+}
+
 // Service coordinates Bot SOUL.md, Bot/Project Markdown topic memory,
-// internal agent memory bridge operations, and snapshot-backed Memory Tidy.
+// SQLite FTS5 progressive search, provenance guardrails, and Memory Tidy.
 type Service struct {
 	db                 *dal.DBPair
 	sandbox            *RootSandbox
@@ -55,6 +88,11 @@ type Service struct {
 	logger             *slog.Logger
 	locks              *keylock.Map[string]
 	candidatePublisher CandidatePublisher
+	redactor           *eventbus.SecretRedactor
+	tidyPlanner        TidyPlanner
+
+	mutationHookMu   sync.RWMutex
+	onMemoryMutation func(runID, scopeKind, scopeID string)
 }
 
 // NewService constructs a Service anchored to homeDir via os.OpenRoot.
@@ -75,6 +113,7 @@ func NewService(db *dal.DBPair, homeDir string, logger *slog.Logger, opts ...Opt
 		maxSnapshots: DefaultMaxTidySnapshots,
 		logger:       logger,
 		locks:        keylock.New[string](),
+		tidyPlanner:  DefaultDeterministicTidyPlanner{},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -96,7 +135,43 @@ func (s *Service) SetCandidatePublisher(p CandidatePublisher) {
 	s.candidatePublisher = p
 }
 
-// EnsureBotLayout creates $ELLO_HOME/bots/<bot_id>/{memory,memory/inferred,snapshots,workspace}
+// SetTidyPlanner replaces the structured TidyOp planner.
+func (s *Service) SetTidyPlanner(p TidyPlanner) {
+	if p != nil {
+		s.tidyPlanner = p
+	}
+}
+
+// SetOnMemoryMutation sets the observer notified whenever active Bot or Project
+// memory changes on disk so the RunScheduler can track per-run self-writes and
+// concurrent external mutations without false zero-echo suppression.
+func (s *Service) SetOnMemoryMutation(fn func(runID, scopeKind, scopeID string)) {
+	if s == nil {
+		return
+	}
+	s.mutationHookMu.Lock()
+	s.onMemoryMutation = fn
+	s.mutationHookMu.Unlock()
+}
+
+func (s *Service) notifyMemoryMutation(caller WriteCaller, scopeKind, scopeID string) {
+	if s == nil {
+		return
+	}
+	s.mutationHookMu.RLock()
+	fn := s.onMemoryMutation
+	s.mutationHookMu.RUnlock()
+	if fn == nil {
+		return
+	}
+	runID := ""
+	if caller.IsAgentRun {
+		runID = strings.TrimSpace(caller.RunID)
+	}
+	fn(runID, scopeKind, scopeID)
+}
+
+// EnsureBotLayout creates $ELLO_HOME/bots/<bot_id>/{memory,memory/inferred,memory/archive,memory/journal,snapshots,workspace}
 // and initializes missing SOUL.md / MEMORY.md strictly inside os.OpenRoot, returning the SOUL ETag.
 func (s *Service) EnsureBotLayout(ctx context.Context, botID, initialSoul string) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -108,6 +183,8 @@ func (s *Service) EnsureBotLayout(ctx context.Context, botID, initialSoul string
 	}
 	for _, dir := range []string{
 		rootRel + "/memory/inferred",
+		rootRel + "/memory/archive",
+		rootRel + "/memory/journal",
 		rootRel + "/snapshots",
 		rootRel + "/workspace",
 	} {
@@ -183,8 +260,14 @@ func (s *Service) ReadSoul(ctx context.Context, botID string) (*SoulDocument, er
 }
 
 // WriteSoul atomically updates SOUL.md under strong ETag optimistic locking
-// (returning errno.RevisionConflict 409 on mismatch) and updates bots.soul_revision.
+// (returning errno.PayloadTooLarge above 256 KiB and errno.RevisionConflict 409
+// on mismatch) and updates bots.soul_revision.
 func (s *Service) WriteSoul(ctx context.Context, botID, content, expectedETag string) (*SoulDocument, error) {
+	if len(content) > MaxSoulBytes {
+		return nil, errno.PayloadTooLarge.WithMessage(
+			fmt.Sprintf("SOUL.md exceeds maximum size of %d bytes.", MaxSoulBytes),
+		)
+	}
 	botRow, err := s.requireBot(ctx, botID)
 	if err != nil {
 		return nil, err
@@ -218,13 +301,18 @@ func (s *Service) WriteSoul(ctx context.Context, botID, content, expectedETag st
 }
 
 // WriteSoulBySHA256 atomically updates SOUL.md after checking expectedBaseSHA256
-// (unless force is true), returning 409 REVISION_CONFLICT when the underlying
-// SOUL.md has drifted since the diff proposal was created.
+// (unless force is true), returning 413 PAYLOAD_TOO_LARGE above 256 KiB and
+// 409 REVISION_CONFLICT when SOUL.md has drifted since proposal creation.
 func (s *Service) WriteSoulBySHA256(
 	ctx context.Context,
 	botID, content, expectedBaseSHA256 string,
 	force bool,
 ) (*SoulDocument, error) {
+	if len(content) > MaxSoulBytes {
+		return nil, errno.PayloadTooLarge.WithMessage(
+			fmt.Sprintf("SOUL.md exceeds maximum size of %d bytes.", MaxSoulBytes),
+		)
+	}
 	botRow, err := s.requireBot(ctx, botID)
 	if err != nil {
 		return nil, err
@@ -280,6 +368,11 @@ func (s *Service) SnapshotSoulLocked(botID string) (oldBytes []byte, existed boo
 // WriteSoulDiskLocked atomically writes content to SOUL.md while the caller
 // holds LockBotSoul(botID) and returns the resulting ETag and SHA-256 digest.
 func (s *Service) WriteSoulDiskLocked(botID string, content []byte) (newETag, newSHA string, err error) {
+	if len(content) > MaxSoulBytes {
+		return "", "", errno.PayloadTooLarge.WithMessage(
+			fmt.Sprintf("SOUL.md exceeds maximum size of %d bytes.", MaxSoulBytes),
+		)
+	}
 	rootRel, err := botRootRel(botID)
 	if err != nil {
 		return "", "", err
@@ -431,12 +524,23 @@ func (s *Service) GetMemoryStats(ctx context.Context, botID string) (Stats, erro
 	}, nil
 }
 
-// ListBotMemory returns a cursor-paginated listing of a Bot's memory topics.
+// ListBotMemory returns a cursor-paginated listing of a Bot's active memory topics.
 func (s *Service) ListBotMemory(
 	ctx context.Context,
 	botID, cursor string,
 	limit int,
 	includeManual bool,
+) (*ListView, error) {
+	return s.ListBotMemoryTopics(ctx, botID, cursor, limit, includeManual, false)
+}
+
+// ListBotMemoryTopics returns a cursor-paginated listing of a Bot's memory
+// topics, optionally including archived topics under memory/archive/*.md.
+func (s *Service) ListBotMemoryTopics(
+	ctx context.Context,
+	botID, cursor string,
+	limit int,
+	includeManual, includeArchived bool,
 ) (*ListView, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
@@ -449,11 +553,31 @@ func (s *Service) ListBotMemory(
 	if err != nil {
 		return nil, err
 	}
+	if includeArchived {
+		archTopics, archProblems, aErr := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory/archive", includeManual)
+		if aErr != nil {
+			return nil, aErr
+		}
+		activeSet := make(map[string]struct{}, len(topics))
+		for _, t := range topics {
+			activeSet[t.Name] = struct{}{}
+		}
+		for _, at := range archTopics {
+			if _, dup := activeSet[at.Name]; dup {
+				continue
+			}
+			if at.Status == "" || at.Status == TopicStatusActive {
+				at.Status = TopicStatusArchived
+			}
+			topics = append(topics, at)
+		}
+		problems = append(problems, archProblems...)
+	}
 	allItems := make([]TopicItem, len(topics))
 	for i, t := range topics {
 		allItems[i] = toTopicItem(t, BotURI(botID, t.Name))
 	}
-	page, nextCursor, hasMore, err := paginateTopicItems(allItems, cursor, limit)
+	pageItems, nextCursor, hasMore, err := paginateTopicItems(allItems, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +598,7 @@ func (s *Service) ListBotMemory(
 	}
 	return &ListView{
 		BotID:         botID,
-		Items:         page,
+		Items:         pageItems,
 		NextCursor:    nextCursor,
 		HasMore:       hasMore,
 		Problems:      problems,
@@ -483,7 +607,7 @@ func (s *Service) ListBotMemory(
 	}, nil
 }
 
-// GetBotTopic reads a single Bot memory topic file via os.OpenRoot.
+// GetBotTopic reads a single Bot memory topic file (active or archived) via os.OpenRoot.
 func (s *Service) GetBotTopic(ctx context.Context, botID, topic string) (*TopicDetail, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
@@ -493,6 +617,15 @@ func (s *Service) GetBotTopic(ctx context.Context, botID, topic string) (*TopicD
 		return nil, err
 	}
 	parsed, err := readTopicInSandboxDir(s.sandbox, rootRel+"/memory", topic)
+	if errors.Is(err, errno.NotFound) {
+		if archParsed, aErr := readTopicInSandboxDir(s.sandbox, rootRel+"/memory/archive", topic); aErr == nil {
+			if archParsed.Status == "" || archParsed.Status == TopicStatusActive {
+				archParsed.Status = TopicStatusArchived
+			}
+			parsed = archParsed
+			err = nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -500,13 +633,22 @@ func (s *Service) GetBotTopic(ctx context.Context, botID, topic string) (*TopicD
 	return &d, nil
 }
 
-// PutBotTopic creates or updates a Bot memory topic under optimistic locking
-// and atomically updates the Bot's top-level MEMORY.md index.
+// PutBotTopic creates or updates a Bot memory topic under optimistic locking,
+// enforcing pre-disk secret/injection scanning, provenance taint downgrading,
+// manual topic protection, derived MEMORY.md rebuild, FTS5 indexing, and
+// monotonic bots.memory_generation increment.
 func (s *Service) PutBotTopic(ctx context.Context, botID, topic string, in PutTopicInput) (*TopicDetail, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
 	}
 	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	if err := s.ValidateMemoryContentSafety(in.Description, in.Body); err != nil {
+		return nil, err
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
 		return nil, err
 	}
 	rootRel, err := botRootRel(botID)
@@ -517,57 +659,421 @@ func (s *Service) PutBotTopic(ctx context.Context, botID, topic string, in PutTo
 		return nil, err
 	}
 
+	memRel := rootRel + "/memory"
 	unlock := s.locks.Lock("bot:" + botID)
-	loaded, _, wErr := writeTopicInSandboxDir(s.sandbox, rootRel+"/memory", TopicDraft{
+	locked := true
+	release := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer release()
+
+	// Inspect existing topic metadata inside the per-Bot mutex to avoid TOCTOU
+	// races on manual lock or feedback category protection.
+	existingRaw, existingMtime, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		return nil, rErr
+	}
+	var existingParsed *parsedTopicFile
+	if exists {
+		p, pErr := parseTopicMarkdown(topic, existingRaw, existingMtime)
+		if pErr != nil {
+			return nil, backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		}
+		existingParsed = p
+	}
+
+	effectiveType := in.Type
+	if effectiveType == "" && existingParsed != nil {
+		effectiveType = existingParsed.Type
+	}
+	manualViolation := !prov.ExplicitOwner &&
+		(in.Maintenance == MaintenanceManual || (existingParsed != nil && existingParsed.Maintenance == MaintenanceManual))
+	taintedFeedback := prov.Tainted &&
+		(effectiveType == TypeFeedback || (existingParsed != nil && existingParsed.Type == TypeFeedback))
+	if taintedFeedback || manualViolation {
+		release()
+		var sid *string
+		if sTrim := strings.TrimSpace(in.Caller.SessionID); sTrim != "" {
+			sid = &sTrim
+		}
+		return s.downgradeWriteToCandidate(ctx, botID, "bot", "", topic, in.Description, effectiveType, in.Body, prov.Source, sid)
+	}
+
+	nowISO := s.db.NowISO()
+	codeRefs := in.CodeRefs
+	if codeRefs == nil && existingParsed != nil {
+		codeRefs = existingParsed.CodeRefs
+	}
+
+	loaded, _, wErr := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
 		Name:        topic,
 		Description: in.Description,
-		Type:        in.Type,
+		Type:        effectiveType,
 		Body:        in.Body,
 		Maintenance: in.Maintenance,
+		Status:      TopicStatusActive,
+		UpdatedAt:   nowISO,
+		Source:      prov.Source,
+		CodeRefs:    codeRefs,
 	}, in.ExpectedRevision, false)
 	if wErr == nil {
 		if rmErr := s.sandbox.RemoveRegularFile(rootRel + "/memory/inferred/" + topic + ".md"); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			s.logger.WarnContext(ctx, "memory: failed to clean up promoted inferred topic file",
 				"bot_id", botID, "topic", topic, "error", rmErr)
 		}
-		_, wErr = rebuildIndexInSandboxDir(s.sandbox, rootRel+"/memory", rootRel+"/"+MemoryIndexFilename)
+		_, wErr = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
 	}
-	unlock()
+	if wErr == nil {
+		wErr = s.persistBotTopicIndexAndGen(ctx, botID, loaded, nowISO)
+	}
+	release()
 	if wErr != nil {
 		return nil, wErr
 	}
 
+	s.notifyMemoryMutation(in.Caller, "bot", botID)
 	d := toTopicDetail(loaded, BotURI(botID, topic))
 	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
 		Scope:    "bot",
 		Topic:    topic,
 		URI:      d.URI,
 		Revision: d.Revision,
+		Status:   string(d.Status),
 	})
 	return &d, nil
 }
 
-// DeleteBotTopic removes a Bot memory topic under optimistic revision locking
-// and rebuilds MEMORY.md.
+// PatchBotTopic performs an exact single-occurrence replacement of OldText with
+// NewText inside an active Bot memory topic. Returns errno.Conflict if OldText
+// is absent or matches multiple locations.
+func (s *Service) PatchBotTopic(ctx context.Context, botID, topic string, in PatchTopicInput) (*TopicDetail, error) {
+	if _, err := s.requireBot(ctx, botID); err != nil {
+		return nil, err
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	if in.OldText == "" {
+		return nil, errno.ValidationError.WithMessage("old_text is required for memory patch.")
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
+		return nil, err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, err
+	}
+	memRel := rootRel + "/memory"
+
+	unlock := s.locks.Lock("bot:" + botID)
+	existingRaw, fileUpdatedAt, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		unlock()
+		return nil, rErr
+	}
+	if !exists {
+		unlock()
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, existingRaw, fileUpdatedAt)
+	if pErr != nil {
+		bErr := backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		unlock()
+		return nil, bErr
+	}
+	curRev := ComputeTopicRevision(existingRaw)
+	if in.ExpectedRevision != nil && strings.TrimSpace(*in.ExpectedRevision) != "" && strings.TrimSpace(*in.ExpectedRevision) != curRev {
+		unlock()
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Topic %q revision conflict (expected=%s, current=%s).", topic, strings.TrimSpace(*in.ExpectedRevision), curRev),
+		)
+	}
+	oldText := strings.ReplaceAll(in.OldText, "\r\n", "\n")
+	newText := strings.ReplaceAll(in.NewText, "\r\n", "\n")
+	matches := strings.Count(parsed.Body, oldText)
+	if matches == 0 {
+		unlock()
+		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Patch target old_text was not found in topic %q.", topic))
+	}
+	if matches > 1 {
+		unlock()
+		return nil, errno.Conflict.WithMessage(
+			fmt.Sprintf("Patch target old_text matched %d locations in topic %q; include surrounding lines so old_text is unique.", matches, topic),
+		)
+	}
+	nextBody := strings.Replace(parsed.Body, oldText, newText, 1)
+	if err := s.ValidateMemoryContentSafety(parsed.Description, nextBody); err != nil {
+		unlock()
+		return nil, err
+	}
+
+	if (prov.Tainted && parsed.Type == TypeFeedback) ||
+		(!prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual) {
+		unlock()
+		var sid *string
+		if sTrim := strings.TrimSpace(in.Caller.SessionID); sTrim != "" {
+			sid = &sTrim
+		}
+		return s.downgradeWriteToCandidate(ctx, botID, "bot", "", topic, parsed.Description, parsed.Type, nextBody, prov.Source, sid)
+	}
+
+	nowISO := s.db.NowISO()
+	loaded, _, wErr := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
+		Name:        topic,
+		Description: parsed.Description,
+		Type:        parsed.Type,
+		Body:        nextBody,
+		Maintenance: parsed.Maintenance,
+		Status:      TopicStatusActive,
+		UpdatedAt:   nowISO,
+		Source:      prov.Source,
+		CodeRefs:    parsed.CodeRefs,
+	}, &curRev, false)
+	if wErr == nil {
+		_, wErr = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
+	}
+	if wErr == nil {
+		wErr = s.persistBotTopicIndexAndGen(ctx, botID, loaded, nowISO)
+	}
+	unlock()
+	if wErr != nil {
+		return nil, wErr
+	}
+
+	s.notifyMemoryMutation(in.Caller, "bot", botID)
+	d := toTopicDetail(loaded, BotURI(botID, topic))
+	s.emitMemoryChange(ctx, d.URI, dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+		Status:   string(d.Status),
+	})
+	return &d, nil
+}
+
+// ArchiveBotTopic moves an active Bot memory topic into memory/archive/<topic>.md
+// (marking status="archived" or "superseded" when SupersededBy is set), logs an
+// entry in memory/archive.md, recomputes MEMORY.md, updates FTS5, and increments
+// bots.memory_generation.
+func (s *Service) ArchiveBotTopic(ctx context.Context, botID, topic string, in ArchiveTopicInput) (*TopicDetail, error) {
+	if _, err := s.requireBot(ctx, botID); err != nil {
+		return nil, err
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
+		return nil, err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, err
+	}
+	memRel := rootRel + "/memory"
+
+	unlock := s.locks.Lock("bot:" + botID)
+	existingRaw, fileUpdatedAt, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		unlock()
+		return nil, rErr
+	}
+	if !exists {
+		unlock()
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, existingRaw, fileUpdatedAt)
+	if pErr != nil {
+		bErr := backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		unlock()
+		return nil, bErr
+	}
+	if !prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual {
+		unlock()
+		return nil, errno.PolicyBlocked.WithMessage(
+			fmt.Sprintf("Topic %q is protected by maintenance: manual and can only be archived by the Owner.", topic),
+		)
+	}
+	if prov.Tainted && parsed.Type == TypeFeedback {
+		unlock()
+		return nil, errno.PolicyBlocked.WithMessage(
+			fmt.Sprintf("Untrusted run (%s) cannot archive feedback rule topic %q.", prov.Source, topic),
+		)
+	}
+
+	nowISO := s.db.NowISO()
+	archived, aErr := archiveTopicInSandboxDir(s.sandbox, memRel, topic, in.ExpectedRevision, in.SupersededBy, in.Reason, nowISO, false)
+	if aErr == nil {
+		_, aErr = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
+	}
+	if aErr == nil {
+		aErr = s.persistBotTopicIndexAndGen(ctx, botID, archived, nowISO)
+	}
+	unlock()
+	if aErr != nil {
+		return nil, aErr
+	}
+
+	s.notifyMemoryMutation(in.Caller, "bot", botID)
+	d := toTopicDetail(archived, BotURI(botID, topic))
+	s.emitMemoryChange(ctx, d.URI, dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+		Status:   string(d.Status),
+	})
+	return &d, nil
+}
+
+// SupersedeTopic archives topic with status="superseded" and superseded_by=replacementSlug
+// in either "bot" or "project" scope.
+func (s *Service) SupersedeTopic(
+	ctx context.Context,
+	scope, scopeID, topic, replacementSlug string,
+	expectedRevision *string,
+	caller WriteCaller,
+) (*TopicDetail, error) {
+	if strings.TrimSpace(replacementSlug) == "" {
+		return nil, errno.ValidationError.WithMessage("superseded_by topic slug is required.")
+	}
+	in := ArchiveTopicInput{
+		ExpectedRevision: expectedRevision,
+		SupersededBy:     replacementSlug,
+		Caller:           caller,
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "project") {
+		return s.ArchiveProjectTopic(ctx, scopeID, topic, in)
+	}
+	return s.ArchiveBotTopic(ctx, scopeID, topic, in)
+}
+
+// RestoreArchivedTopic restores memory/archive/<topic>.md back into active
+// memory/<topic>.md (status="active"), recomputes MEMORY.md, updates FTS5, and
+// increments bots.memory_generation.
+func (s *Service) RestoreArchivedTopic(
+	ctx context.Context,
+	botID, topic string,
+	expectedRevision *string,
+) (*TopicDetail, error) {
+	if _, err := s.requireBot(ctx, botID); err != nil {
+		return nil, err
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, err
+	}
+	memRel := rootRel + "/memory"
+	nowISO := s.db.NowISO()
+
+	unlock := s.locks.Lock("bot:" + botID)
+	restored, err := restoreArchivedTopicInSandboxDir(s.sandbox, memRel, topic, expectedRevision, nowISO)
+	if err == nil {
+		_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
+	}
+	if err == nil {
+		err = s.persistBotTopicIndexAndGen(ctx, botID, restored, nowISO)
+	}
+	unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	s.notifyMemoryMutation(WriteCaller{}, "bot", botID)
+	d := toTopicDetail(restored, BotURI(botID, topic))
+	s.emitMemoryChange(ctx, d.URI, dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+		Status:   string(d.Status),
+	})
+	return &d, nil
+}
+
+// DeleteBotTopic removes a Bot memory topic under optimistic revision locking,
+// rebuilds MEMORY.md, cleans FTS5 index entries, and increments bots.memory_generation.
 func (s *Service) DeleteBotTopic(ctx context.Context, botID, topic, expectedRevision string) error {
+	return s.DeleteBotTopicWithCaller(ctx, botID, topic, expectedRevision, WriteCaller{})
+}
+
+// DeleteBotTopicWithCaller removes a Bot memory topic after enforcing manual and
+// provenance taint protections when called from an Agent Run.
+func (s *Service) DeleteBotTopicWithCaller(
+	ctx context.Context,
+	botID, topic, expectedRevision string,
+	caller WriteCaller,
+) error {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return err
 	}
 	if err := ValidateTopicName(topic); err != nil {
 		return err
 	}
+	prov, err := s.ResolveWriteProvenance(ctx, caller)
+	if err != nil {
+		return err
+	}
 	rootRel, err := botRootRel(botID)
 	if err != nil {
 		return err
 	}
+	memRel := rootRel + "/memory"
 
 	unlock := s.locks.Lock("bot:" + botID)
-	err = deleteTopicInSandboxDir(s.sandbox, rootRel+"/memory", topic, expectedRevision, false)
+	targetDir := memRel
+	raw, mtime, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr == nil && !exists {
+		if archRaw, archMtime, archExists, aErr := s.sandbox.ReadRegularFile(memRel + "/archive/" + topic + ".md"); aErr == nil && archExists {
+			targetDir = memRel + "/archive"
+			raw, mtime, exists = archRaw, archMtime, true
+		}
+	}
+	if rErr != nil {
+		unlock()
+		return rErr
+	}
+	if exists {
+		if parsed, pErr := parseTopicMarkdown(topic, raw, mtime); pErr == nil {
+			if !prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual {
+				unlock()
+				return errno.PolicyBlocked.WithMessage(
+					fmt.Sprintf("Topic %q is protected by maintenance: manual and can only be deleted by the Owner.", topic),
+				)
+			}
+			if prov.Tainted && parsed.Type == TypeFeedback {
+				unlock()
+				return errno.PolicyBlocked.WithMessage(
+					fmt.Sprintf("Untrusted run (%s) cannot delete feedback rule topic %q.", prov.Source, topic),
+				)
+			}
+		}
+	}
+
+	err = deleteTopicInSandboxDir(s.sandbox, targetDir, topic, expectedRevision, false)
 	if err == nil {
-		_, err = rebuildIndexInSandboxDir(s.sandbox, rootRel+"/memory", rootRel+"/"+MemoryIndexFilename)
+		_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
+	}
+	if err == nil {
+		nowISO := s.db.NowISO()
+		err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			if dErr := s.deleteIndexedDocInTx(ctx, tx, topicDocKey("bot", botID, topic)); dErr != nil {
+				return nil, dErr
+			}
+			return nil, incrementBotMemoryGenerationInTx(ctx, tx, botID, nowISO)
+		})
 	}
 	unlock()
 	if err == nil {
+		s.notifyMemoryMutation(caller, "bot", botID)
 		s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionDeleted, map[string]string{"bot_id": botID}, memoryChangePatch{
 			Scope: "bot",
 			Topic: topic,
@@ -577,12 +1083,32 @@ func (s *Service) DeleteBotTopic(ctx context.Context, botID, topic, expectedRevi
 	return err
 }
 
-// ListProjectMemory returns a cursor-paginated listing of shared project memory topics.
+func (s *Service) persistBotTopicIndexAndGen(ctx context.Context, botID string, loaded *parsedTopicFile, nowISO string) error {
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := s.upsertIndexedDocInTx(ctx, tx, specFromParsedTopic("bot", botID, loaded)); err != nil {
+			return nil, err
+		}
+		return nil, incrementBotMemoryGenerationInTx(ctx, tx, botID, nowISO)
+	})
+}
+
+// ListProjectMemory returns a cursor-paginated listing of active shared project memory topics.
 func (s *Service) ListProjectMemory(
 	ctx context.Context,
 	projectID, cursor string,
 	limit int,
 	includeManual bool,
+) (*ProjectListView, error) {
+	return s.ListProjectMemoryTopics(ctx, projectID, cursor, limit, includeManual, false)
+}
+
+// ListProjectMemoryTopics returns a cursor-paginated listing of shared project
+// memory topics, optionally including archived topics under memory/archive/*.md.
+func (s *Service) ListProjectMemoryTopics(
+	ctx context.Context,
+	projectID, cursor string,
+	limit int,
+	includeManual, includeArchived bool,
 ) (*ProjectListView, error) {
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
@@ -595,11 +1121,31 @@ func (s *Service) ListProjectMemory(
 	if err != nil {
 		return nil, err
 	}
+	if includeArchived {
+		archTopics, archProblems, aErr := listTopicsInSandboxDir(s.sandbox, memRel+"/archive", includeManual)
+		if aErr != nil {
+			return nil, aErr
+		}
+		activeSet := make(map[string]struct{}, len(topics))
+		for _, t := range topics {
+			activeSet[t.Name] = struct{}{}
+		}
+		for _, at := range archTopics {
+			if _, dup := activeSet[at.Name]; dup {
+				continue
+			}
+			if at.Status == "" || at.Status == TopicStatusActive {
+				at.Status = TopicStatusArchived
+			}
+			topics = append(topics, at)
+		}
+		problems = append(problems, archProblems...)
+	}
 	allItems := make([]TopicItem, len(topics))
 	for i, t := range topics {
 		allItems[i] = toTopicItem(t, ProjectURI(projectID, t.Name))
 	}
-	page, nextCursor, hasMore, err := paginateTopicItems(allItems, cursor, limit)
+	pageItems, nextCursor, hasMore, err := paginateTopicItems(allItems, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -608,14 +1154,14 @@ func (s *Service) ListProjectMemory(
 	}
 	return &ProjectListView{
 		ProjectID:  projectID,
-		Items:      page,
+		Items:      pageItems,
 		NextCursor: nextCursor,
 		HasMore:    hasMore,
 		Problems:   problems,
 	}, nil
 }
 
-// GetProjectTopic reads a single shared project memory topic via os.OpenRoot.
+// GetProjectTopic reads a single shared project memory topic (active or archived) via os.OpenRoot.
 func (s *Service) GetProjectTopic(ctx context.Context, projectID, topic string) (*TopicDetail, error) {
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
@@ -625,6 +1171,15 @@ func (s *Service) GetProjectTopic(ctx context.Context, projectID, topic string) 
 		return nil, err
 	}
 	parsed, err := readTopicInSandboxDir(s.sandbox, memRel, topic)
+	if errors.Is(err, errno.NotFound) {
+		if archParsed, aErr := readTopicInSandboxDir(s.sandbox, memRel+"/archive", topic); aErr == nil {
+			if archParsed.Status == "" || archParsed.Status == TopicStatusActive {
+				archParsed.Status = TopicStatusArchived
+			}
+			parsed = archParsed
+			err = nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -632,12 +1187,27 @@ func (s *Service) GetProjectTopic(ctx context.Context, projectID, topic string) 
 	return &d, nil
 }
 
-// PutProjectTopic creates or updates a shared project memory topic via os.OpenRoot.
+// PutProjectTopic creates or updates a shared project memory topic via os.OpenRoot,
+// enforcing non-readonly member access, secret/injection scanning, provenance
+// taint downgrading (tainted runs cannot write project memory directly),
+// derived MEMORY.md rebuild, and FTS5 indexing.
 func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, in PutTopicInput) (*TopicDetail, error) {
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
 	}
+	if in.Caller.BotID != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, in.Caller.BotID, projectID); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	if err := s.ValidateMemoryContentSafety(in.Description, in.Body); err != nil {
+		return nil, err
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
 		return nil, err
 	}
 	memRel, err := projectMemRel(projectID)
@@ -646,7 +1216,55 @@ func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, 
 	}
 
 	unlock := s.locks.Lock("project:" + projectID)
-	defer unlock()
+	locked := true
+	release := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer release()
+
+	existingRaw, existingMtime, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		return nil, rErr
+	}
+	var existingParsed *parsedTopicFile
+	if exists {
+		p, pErr := parseTopicMarkdown(topic, existingRaw, existingMtime)
+		if pErr != nil {
+			return nil, backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		}
+		existingParsed = p
+	}
+
+	effectiveType := in.Type
+	if effectiveType == "" {
+		if existingParsed != nil {
+			effectiveType = existingParsed.Type
+		} else {
+			effectiveType = TypeProject
+		}
+	}
+	manualViolation := !prov.ExplicitOwner &&
+		(in.Maintenance == MaintenanceManual || (existingParsed != nil && existingParsed.Maintenance == MaintenanceManual))
+	if prov.Tainted || manualViolation {
+		release()
+		if strings.TrimSpace(in.Caller.BotID) == "" {
+			return nil, errno.PolicyBlocked.WithMessage("Untrusted caller cannot directly modify shared project memory.")
+		}
+		var sid *string
+		if sTrim := strings.TrimSpace(in.Caller.SessionID); sTrim != "" {
+			sid = &sTrim
+		}
+		return s.downgradeWriteToCandidate(ctx, in.Caller.BotID, "project", projectID, topic, in.Description, effectiveType, in.Body, prov.Source, sid)
+	}
+
+	nowISO := s.db.NowISO()
+	codeRefs := in.CodeRefs
+	if codeRefs == nil && existingParsed != nil {
+		codeRefs = existingParsed.CodeRefs
+	}
 
 	if err := s.sandbox.EnsureDir(memRel); err != nil {
 		return nil, err
@@ -654,9 +1272,13 @@ func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, 
 	loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
 		Name:        topic,
 		Description: in.Description,
-		Type:        in.Type,
+		Type:        effectiveType,
 		Body:        in.Body,
 		Maintenance: in.Maintenance,
+		Status:      TopicStatusActive,
+		UpdatedAt:   nowISO,
+		Source:      prov.Source,
+		CodeRefs:    codeRefs,
 	}, in.ExpectedRevision, false)
 	if err != nil {
 		return nil, err
@@ -664,20 +1286,246 @@ func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, 
 	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
 		return nil, err
 	}
+	if err := s.upsertIndexedDoc(ctx, specFromParsedTopic("project", projectID, loaded)); err != nil {
+		return nil, err
+	}
+	release()
+
+	s.notifyMemoryMutation(in.Caller, "project", projectID)
 	d := toTopicDetail(loaded, ProjectURI(projectID, topic))
 	s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
 		Scope:    "project",
 		Topic:    topic,
 		URI:      d.URI,
 		Revision: d.Revision,
+		Status:   string(d.Status),
+	})
+	return &d, nil
+}
+
+// PatchProjectTopic performs an exact single-occurrence replacement of OldText
+// with NewText inside an active shared project memory topic.
+func (s *Service) PatchProjectTopic(ctx context.Context, projectID, topic string, in PatchTopicInput) (*TopicDetail, error) {
+	if err := s.requireProject(ctx, projectID); err != nil {
+		return nil, err
+	}
+	if in.Caller.BotID != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, in.Caller.BotID, projectID); err != nil {
+			return nil, err
+		}
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	if in.OldText == "" {
+		return nil, errno.ValidationError.WithMessage("old_text is required for memory patch.")
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
+		return nil, err
+	}
+	memRel, err := projectMemRel(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := s.locks.Lock("project:" + projectID)
+	existingRaw, fileUpdatedAt, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		unlock()
+		return nil, rErr
+	}
+	if !exists {
+		unlock()
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, existingRaw, fileUpdatedAt)
+	if pErr != nil {
+		bErr := backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		unlock()
+		return nil, bErr
+	}
+	curRev := ComputeTopicRevision(existingRaw)
+	if in.ExpectedRevision != nil && strings.TrimSpace(*in.ExpectedRevision) != "" && strings.TrimSpace(*in.ExpectedRevision) != curRev {
+		unlock()
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Topic %q revision conflict (expected=%s, current=%s).", topic, strings.TrimSpace(*in.ExpectedRevision), curRev),
+		)
+	}
+	oldText := strings.ReplaceAll(in.OldText, "\r\n", "\n")
+	newText := strings.ReplaceAll(in.NewText, "\r\n", "\n")
+	matches := strings.Count(parsed.Body, oldText)
+	if matches == 0 {
+		unlock()
+		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Patch target old_text was not found in topic %q.", topic))
+	}
+	if matches > 1 {
+		unlock()
+		return nil, errno.Conflict.WithMessage(
+			fmt.Sprintf("Patch target old_text matched %d locations in topic %q; include surrounding lines so old_text is unique.", matches, topic),
+		)
+	}
+	nextBody := strings.Replace(parsed.Body, oldText, newText, 1)
+	if err := s.ValidateMemoryContentSafety(parsed.Description, nextBody); err != nil {
+		unlock()
+		return nil, err
+	}
+
+	if prov.Tainted || (!prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual) {
+		unlock()
+		if strings.TrimSpace(in.Caller.BotID) == "" {
+			return nil, errno.PolicyBlocked.WithMessage("Untrusted caller cannot directly modify shared project memory.")
+		}
+		var sid *string
+		if sTrim := strings.TrimSpace(in.Caller.SessionID); sTrim != "" {
+			sid = &sTrim
+		}
+		return s.downgradeWriteToCandidate(ctx, in.Caller.BotID, "project", projectID, topic, parsed.Description, parsed.Type, nextBody, prov.Source, sid)
+	}
+
+	nowISO := s.db.NowISO()
+	loaded, _, wErr := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
+		Name:        topic,
+		Description: parsed.Description,
+		Type:        parsed.Type,
+		Body:        nextBody,
+		Maintenance: parsed.Maintenance,
+		Status:      TopicStatusActive,
+		UpdatedAt:   nowISO,
+		Source:      prov.Source,
+		CodeRefs:    parsed.CodeRefs,
+	}, &curRev, false)
+	if wErr == nil {
+		_, wErr = rebuildIndexInSandboxDir(s.sandbox, memRel, "")
+	}
+	if wErr == nil {
+		wErr = s.upsertIndexedDoc(ctx, specFromParsedTopic("project", projectID, loaded))
+	}
+	unlock()
+	if wErr != nil {
+		return nil, wErr
+	}
+
+	s.notifyMemoryMutation(in.Caller, "project", projectID)
+	d := toTopicDetail(loaded, ProjectURI(projectID, topic))
+	s.emitMemoryChange(ctx, d.URI, dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
+		Scope:    "project",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+		Status:   string(d.Status),
+	})
+	return &d, nil
+}
+
+// ArchiveProjectTopic moves an active shared project memory topic into
+// projects/<project_id>/memory/archive/<topic>.md, updates archive.md,
+// recomputes MEMORY.md, and updates SQLite FTS5.
+func (s *Service) ArchiveProjectTopic(ctx context.Context, projectID, topic string, in ArchiveTopicInput) (*TopicDetail, error) {
+	if err := s.requireProject(ctx, projectID); err != nil {
+		return nil, err
+	}
+	if in.Caller.BotID != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, in.Caller.BotID, projectID); err != nil {
+			return nil, err
+		}
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, in.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if prov.Tainted {
+		return nil, errno.PolicyBlocked.WithMessage(
+			fmt.Sprintf("Untrusted run (%s) cannot archive shared project memory topic %q.", prov.Source, topic),
+		)
+	}
+	memRel, err := projectMemRel(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := s.locks.Lock("project:" + projectID)
+	existingRaw, fileUpdatedAt, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr != nil {
+		unlock()
+		return nil, rErr
+	}
+	if !exists {
+		unlock()
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, existingRaw, fileUpdatedAt)
+	if pErr != nil {
+		bErr := backupCorruptTopicFile(s.sandbox, memRel, topic, existingRaw, pErr)
+		unlock()
+		return nil, bErr
+	}
+	if !prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual {
+		unlock()
+		return nil, errno.PolicyBlocked.WithMessage(
+			fmt.Sprintf("Topic %q is protected by maintenance: manual and can only be archived by the Owner.", topic),
+		)
+	}
+
+	nowISO := s.db.NowISO()
+	archived, aErr := archiveTopicInSandboxDir(s.sandbox, memRel, topic, in.ExpectedRevision, in.SupersededBy, in.Reason, nowISO, false)
+	if aErr == nil {
+		_, aErr = rebuildIndexInSandboxDir(s.sandbox, memRel, "")
+	}
+	if aErr == nil {
+		aErr = s.upsertIndexedDoc(ctx, specFromParsedTopic("project", projectID, archived))
+	}
+	unlock()
+	if aErr != nil {
+		return nil, aErr
+	}
+
+	s.notifyMemoryMutation(in.Caller, "project", projectID)
+	d := toTopicDetail(archived, ProjectURI(projectID, topic))
+	s.emitMemoryChange(ctx, d.URI, dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
+		Scope:    "project",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+		Status:   string(d.Status),
 	})
 	return &d, nil
 }
 
 // DeleteProjectTopic deletes a shared project memory topic under optimistic locking.
 func (s *Service) DeleteProjectTopic(ctx context.Context, projectID, topic, expectedRevision string) error {
+	return s.DeleteProjectTopicWithCaller(ctx, projectID, topic, expectedRevision, WriteCaller{})
+}
+
+// DeleteProjectTopicWithCaller deletes a shared project memory topic after
+// verifying member write permissions and provenance guardrails.
+func (s *Service) DeleteProjectTopicWithCaller(
+	ctx context.Context,
+	projectID, topic, expectedRevision string,
+	caller WriteCaller,
+) error {
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return err
+	}
+	if caller.BotID != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, caller.BotID, projectID); err != nil {
+			return err
+		}
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return err
+	}
+	prov, err := s.ResolveWriteProvenance(ctx, caller)
+	if err != nil {
+		return err
+	}
+	if prov.Tainted {
+		return errno.PolicyBlocked.WithMessage(
+			fmt.Sprintf("Untrusted run (%s) cannot delete shared project memory topic %q.", prov.Source, topic),
+		)
 	}
 	memRel, err := projectMemRel(projectID)
 	if err != nil {
@@ -685,14 +1533,45 @@ func (s *Service) DeleteProjectTopic(ctx context.Context, projectID, topic, expe
 	}
 
 	unlock := s.locks.Lock("project:" + projectID)
-	defer unlock()
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			unlock()
+		}
+	}
+	defer release()
 
-	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, expectedRevision, false); err != nil {
+	targetDir := memRel
+	raw, mtime, exists, rErr := s.sandbox.ReadRegularFile(memRel + "/" + topic + ".md")
+	if rErr == nil && !exists {
+		if archRaw, archMtime, archExists, aErr := s.sandbox.ReadRegularFile(memRel + "/archive/" + topic + ".md"); aErr == nil && archExists {
+			targetDir = memRel + "/archive"
+			raw, mtime, exists = archRaw, archMtime, true
+		}
+	}
+	if rErr != nil {
+		return rErr
+	}
+	if exists {
+		if parsed, pErr := parseTopicMarkdown(topic, raw, mtime); pErr == nil && !prov.ExplicitOwner && parsed.Maintenance == MaintenanceManual {
+			return errno.PolicyBlocked.WithMessage(
+				fmt.Sprintf("Topic %q is protected by maintenance: manual and can only be deleted by the Owner.", topic),
+			)
+		}
+	}
+
+	if err := deleteTopicInSandboxDir(s.sandbox, targetDir, topic, expectedRevision, false); err != nil {
 		return err
 	}
 	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
 		return err
 	}
+	if err := s.deleteIndexedDoc(ctx, topicDocKey("project", projectID, topic)); err != nil {
+		return err
+	}
+	release()
+	s.notifyMemoryMutation(caller, "project", projectID)
 	s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionDeleted, map[string]string{"project_id": projectID}, memoryChangePatch{
 		Scope: "project",
 		Topic: topic,
@@ -728,19 +1607,21 @@ func ResolveInternalScope(rawScope string, projectID *string) (scope, resolvedPr
 // IsAgentCaller is true, searches are confined to CallerBotID and authorized
 // projects validated via CheckProjectOK.
 type PublicSearchInput struct {
-	Query          string
-	Limit          int
-	Scope          string
-	BotID          string
-	ProjectID      string
-	IsAgentCaller  bool
-	CallerBotID    string
-	CallerProject  *string
-	CheckProjectOK func(ctx context.Context, projectID string) error
+	Query           string
+	Limit           int
+	Scope           string
+	BotID           string
+	ProjectID       string
+	IncludeArchive  bool
+	IncludeSessions bool
+	IsAgentCaller   bool
+	CallerBotID     string
+	CallerProject   *string
+	CheckProjectOK  func(ctx context.Context, projectID string) error
 }
 
 // PublicSearch resolves caller scope boundaries and defaults for public memory
-// search before delegating to InternalSearch.
+// search before delegating to the SQLite FTS5 SearchMemory engine.
 func (s *Service) PublicSearch(ctx context.Context, in PublicSearchInput) (*InternalSearchResult, error) {
 	rawScope := strings.TrimSpace(in.Scope)
 	reqBotID := strings.TrimSpace(in.BotID)
@@ -786,12 +1667,19 @@ func (s *Service) PublicSearch(ctx context.Context, in PublicSearchInput) (*Inte
 		}
 	}
 
-	return s.InternalSearch(ctx, botID, projectID, in.Query, in.Limit, rawScope)
+	return s.SearchMemory(ctx, SearchMemoryInput{
+		Scope:           rawScope,
+		BotID:           botID,
+		ProjectID:       projectID,
+		Query:           in.Query,
+		Limit:           in.Limit,
+		IncludeArchive:  in.IncludeArchive,
+		IncludeSessions: in.IncludeSessions,
+	})
 }
 
 // InternalSearch searches topics visible to the calling Run in the requested
-// scope across topic names, descriptions, types, and Markdown bodies, returning
-// both structured topic metadata (Items) and matching excerpt snippets (Hits).
+// scope via SQLite FTS5 while maintaining backward-compatible parameters.
 func (s *Service) InternalSearch(
 	ctx context.Context,
 	botID string,
@@ -800,118 +1688,13 @@ func (s *Service) InternalSearch(
 	limit int,
 	rawScope string,
 ) (*InternalSearchResult, error) {
-	scope, pid, err := ResolveInternalScope(rawScope, projectID)
-	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 {
-		limit = 10
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	var (
-		topics []*parsedTopicFile
-		uriFn  func(string) string
-	)
-	if scope == "project" {
-		if rErr := s.requireProject(ctx, pid); rErr != nil {
-			return nil, rErr
-		}
-		memRel, relErr := projectMemRel(pid)
-		if relErr != nil {
-			return nil, relErr
-		}
-		topics, _, err = listTopicsInSandboxDir(s.sandbox, memRel, true)
-		if err != nil {
-			return nil, err
-		}
-		uriFn = func(name string) string { return ProjectURI(pid, name) }
-	} else {
-		if _, rErr := s.requireBot(ctx, botID); rErr != nil {
-			return nil, rErr
-		}
-		rootRel, relErr := botRootRel(botID)
-		if relErr != nil {
-			return nil, relErr
-		}
-		topics, _, err = listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
-		if err != nil {
-			return nil, err
-		}
-		uriFn = func(name string) string { return BotURI(botID, name) }
-	}
-
-	needle := strings.ToLower(strings.TrimSpace(queryText))
-	matches := make([]InternalSearchItem, 0, min(len(topics), limit))
-	hits := make([]InternalSearchHit, 0, min(len(topics), limit))
-	for _, t := range topics {
-		score, matched := scoreMemoryTopicMatch(t, needle)
-		if !matched {
-			continue
-		}
-		uri := uriFn(t.Name)
-		matches = append(matches, InternalSearchItem{
-			Topic:       t.Name,
-			Description: t.Description,
-			Type:        string(t.Type),
-			Revision:    t.Revision,
-			URI:         uri,
-			Scope:       scope,
-		})
-		hits = append(hits, InternalSearchHit{
-			Path:    uri,
-			Snippet: extractMemorySearchSnippet(t, needle),
-			Score:   score,
-		})
-		if len(matches) >= limit {
-			break
-		}
-	}
-	return &InternalSearchResult{OK: true, Scope: scope, Items: matches, Hits: hits}, nil
-}
-
-func scoreMemoryTopicMatch(t *parsedTopicFile, needle string) (float64, bool) {
-	if needle == "" {
-		return 1.0, true
-	}
-	if strings.Contains(strings.ToLower(t.Name), needle) {
-		return 1.0, true
-	}
-	if strings.Contains(strings.ToLower(t.Description), needle) {
-		return 0.9, true
-	}
-	if strings.Contains(strings.ToLower(string(t.Type)), needle) {
-		return 0.8, true
-	}
-	if strings.Contains(strings.ToLower(t.Body), needle) {
-		return 0.7, true
-	}
-	return 0, false
-}
-
-func extractMemorySearchSnippet(t *parsedTopicFile, needle string) string {
-	const maxRunes = 180
-	if needle != "" {
-		for _, line := range strings.Split(t.Body, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed != "" && strings.Contains(strings.ToLower(trimmed), needle) {
-				return truncateMemorySnippet(trimmed, maxRunes)
-			}
-		}
-	}
-	if desc := strings.TrimSpace(t.Description); desc != "" {
-		return truncateMemorySnippet(desc, maxRunes)
-	}
-	return truncateMemorySnippet(extractMemoryDescription(t.Body, t.Name), maxRunes)
-}
-
-func truncateMemorySnippet(text string, maxRunes int) string {
-	runes := []rune(strings.TrimSpace(text))
-	if len(runes) <= maxRunes {
-		return string(runes)
-	}
-	return string(runes[:maxRunes]) + "..."
+	return s.SearchMemory(ctx, SearchMemoryInput{
+		Scope:     rawScope,
+		BotID:     botID,
+		ProjectID: projectID,
+		Query:     queryText,
+		Limit:     limit,
+	})
 }
 
 // InternalRead reads a full topic visible to the calling Run in the requested scope.
@@ -939,23 +1722,26 @@ func (s *Service) InternalRead(
 		Scope: scope,
 		Topic: topic,
 		Data: InternalReadData{
-			Topic:       detail.Name,
-			Description: detail.Description,
-			Type:        string(detail.Type),
-			Body:        detail.Body,
-			Revision:    detail.Revision,
-			Maintenance: string(detail.Maintenance),
-			URI:         detail.URI,
-			Scope:       scope,
+			Topic:        detail.Name,
+			Description:  detail.Description,
+			Type:         string(detail.Type),
+			Body:         detail.Body,
+			Revision:     detail.Revision,
+			Maintenance:  string(detail.Maintenance),
+			URI:          detail.URI,
+			Scope:        scope,
+			Status:       string(detail.Status),
+			UpdatedAt:    detail.UpdatedAt,
+			SupersededBy: detail.SupersededBy,
+			Source:       detail.Source,
+			CodeRefs:     detail.CodeRefs,
 		},
 	}, nil
 }
 
 // InternalWrite writes or updates a topic visible to the calling Run in the requested scope.
-// When expectedRev is omitted (nil), the service atomically reads the existing
-// topic's revision under the per-Bot/per-Project lock so callers do not fail
-// with 409 MEMORY_CONFLICT when updating without a prior revision fetch. When
-// expectedRev is explicitly provided, strict optimistic locking is enforced.
+// Existing topic type and maintenance are preserved on update; manual topics
+// reject non-owner overwrites by downgrading to inferred/ candidate review.
 func (s *Service) InternalWrite(
 	ctx context.Context,
 	botID string,
@@ -964,6 +1750,24 @@ func (s *Service) InternalWrite(
 	expectedRev *string,
 	rawScope string,
 ) (*InternalWriteResult, error) {
+	caller := WriteCaller{}
+	if strings.TrimSpace(botID) != "" {
+		caller = WriteCaller{IsAgentRun: true, BotID: strings.TrimSpace(botID)}
+	}
+	return s.InternalWriteWithCaller(ctx, botID, projectID, topic, content, expectedRev, rawScope, caller)
+}
+
+// InternalWriteWithCaller executes InternalWrite using an explicit verified
+// WriteCaller identity (host operator vs RoleAgentRun with session/run context).
+func (s *Service) InternalWriteWithCaller(
+	ctx context.Context,
+	botID string,
+	projectID *string,
+	topic, content string,
+	expectedRev *string,
+	rawScope string,
+	caller WriteCaller,
+) (*InternalWriteResult, error) {
 	scope, pid, err := ResolveInternalScope(rawScope, projectID)
 	if err != nil {
 		return nil, err
@@ -971,27 +1775,18 @@ func (s *Service) InternalWrite(
 	if err := ValidateTopicName(topic); err != nil {
 		return nil, err
 	}
-	desc := extractMemoryDescription(content, topic)
-	var detail *TopicDetail
-	if expectedRev != nil {
-		if scope == "project" {
-			detail, err = s.PutProjectTopic(ctx, pid, topic, PutTopicInput{
-				Description:      desc,
-				Type:             TypeProject,
-				Body:             content,
-				ExpectedRevision: expectedRev,
-			})
-		} else {
-			detail, err = s.PutBotTopic(ctx, botID, topic, PutTopicInput{
-				Description:      desc,
-				Type:             TypeReference,
-				Body:             content,
-				ExpectedRevision: expectedRev,
-			})
+	if scope == "project" && strings.TrimSpace(botID) != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, botID, pid); err != nil {
+			return nil, err
 		}
-	} else {
-		detail, err = s.internalWriteAutoRevision(ctx, scope, botID, pid, topic, desc, content)
 	}
+
+	cleanBody, fmDesc, fmType := stripEmbeddedFrontmatter(content)
+	if err := s.ValidateMemoryContentSafety(fmDesc, cleanBody); err != nil {
+		return nil, err
+	}
+
+	detail, err := s.internalWritePreservingMetadata(ctx, scope, botID, pid, topic, cleanBody, fmDesc, fmType, expectedRev, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -1004,116 +1799,107 @@ func (s *Service) InternalWrite(
 			Revision: detail.Revision,
 			URI:      detail.URI,
 			Scope:    scope,
+			Status:   string(detail.Status),
+			Source:   detail.Source,
 		},
 	}, nil
 }
 
-func (s *Service) internalWriteAutoRevision(
+func (s *Service) internalWritePreservingMetadata(
 	ctx context.Context,
-	scope, botID, projectID, topic, desc, content string,
+	scope, botID, projectID, topic, cleanBody, fmDesc string,
+	fmType Type,
+	expectedRev *string,
+	caller WriteCaller,
 ) (*TopicDetail, error) {
+	var relMemDir string
 	if scope == "project" {
 		if err := s.requireProject(ctx, projectID); err != nil {
 			return nil, err
 		}
-		memRel, err := projectMemRel(projectID)
+		rel, err := projectMemRel(projectID)
 		if err != nil {
 			return nil, err
 		}
-		unlock := s.locks.Lock("project:" + projectID)
-		defer unlock()
-		if err := s.sandbox.EnsureDir(memRel); err != nil {
+		relMemDir = rel
+	} else {
+		if _, err := s.requireBot(ctx, botID); err != nil {
 			return nil, err
 		}
-		curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
+		root, err := botRootRel(botID)
 		if err != nil {
 			return nil, err
 		}
-		var expectedRev *string
-		if exists {
-			expectedRev = &curRev
-		}
-		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
-			Name:        topic,
-			Description: desc,
-			Type:        TypeProject,
-			Body:        content,
-		}, expectedRev, false)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
-			return nil, err
-		}
-		d := toTopicDetail(loaded, ProjectURI(projectID, topic))
-		s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
-			Scope:    "project",
-			Topic:    topic,
-			URI:      d.URI,
-			Revision: d.Revision,
-		})
-		return &d, nil
+		relMemDir = root + "/memory"
 	}
 
-	if _, err := s.requireBot(ctx, botID); err != nil {
-		return nil, err
-	}
-	rootRel, err := botRootRel(botID)
+	// Inspect existing topic to preserve its Type, Maintenance, CodeRefs, and
+	// Revision (when expectedRev was omitted).
+	existingRaw, existingMtime, exists, err := s.sandbox.ReadRegularFile(relMemDir + "/" + topic + ".md")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.EnsureBotLayout(ctx, botID, ""); err != nil {
-		return nil, err
-	}
-	unlock := s.locks.Lock("bot:" + botID)
-	defer unlock()
-	memRel := rootRel + "/memory"
-	curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
-	if err != nil {
-		return nil, err
-	}
-	var expectedRev *string
+	var (
+		existingParsed *parsedTopicFile
+		resolvedRev    = expectedRev
+	)
 	if exists {
-		expectedRev = &curRev
+		p, pErr := parseTopicMarkdown(topic, existingRaw, existingMtime)
+		if pErr != nil {
+			lockKey := "bot:" + botID
+			if scope == "project" {
+				lockKey = "project:" + projectID
+			}
+			unlock := s.locks.Lock(lockKey)
+			bErr := backupCorruptTopicFile(s.sandbox, relMemDir, topic, existingRaw, pErr)
+			unlock()
+			return nil, bErr
+		}
+		existingParsed = p
+		if resolvedRev == nil {
+			cur := ComputeTopicRevision(existingRaw)
+			resolvedRev = &cur
+		}
 	}
-	loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
-		Name:        topic,
-		Description: desc,
-		Type:        TypeReference,
-		Body:        content,
-	}, expectedRev, false)
-	if err != nil {
-		return nil, err
+
+	targetType := TypeReference
+	if scope == "project" {
+		targetType = TypeProject
 	}
-	if rmErr := s.sandbox.RemoveRegularFile(rootRel + "/memory/inferred/" + topic + ".md"); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-		s.logger.WarnContext(ctx, "memory: failed to clean up promoted inferred topic file",
-			"bot_id", botID, "topic", topic, "error", rmErr)
+	if _, ok := validTypes[fmType]; ok {
+		targetType = fmType
 	}
-	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename); err != nil {
-		return nil, err
+	targetMaint := MaintenanceAuto
+	var targetCodeRefs []string
+	targetDesc := fmDesc
+	if existingParsed != nil {
+		targetType = existingParsed.Type
+		targetMaint = existingParsed.Maintenance
+		targetCodeRefs = existingParsed.CodeRefs
+		if targetDesc == "" && existingParsed.Description != "" {
+			targetDesc = existingParsed.Description
+		}
 	}
-	d := toTopicDetail(loaded, BotURI(botID, topic))
-	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
-		Scope:    "bot",
-		Topic:    topic,
-		URI:      d.URI,
-		Revision: d.Revision,
-	})
-	return &d, nil
+	if targetDesc == "" {
+		targetDesc = extractMemoryDescription(cleanBody, topic)
+	}
+
+	putIn := PutTopicInput{
+		Description:      targetDesc,
+		Type:             targetType,
+		Body:             cleanBody,
+		ExpectedRevision: resolvedRev,
+		Maintenance:      targetMaint,
+		CodeRefs:         targetCodeRefs,
+		Caller:           caller,
+	}
+	if scope == "project" {
+		return s.PutProjectTopic(ctx, projectID, topic, putIn)
+	}
+	return s.PutBotTopic(ctx, botID, topic, putIn)
 }
 
-func (s *Service) currentTopicRevisionLocked(relMemDir, topic string) (string, bool, error) {
-	raw, _, exists, err := s.sandbox.ReadRegularFile(relMemDir + "/" + topic + ".md")
-	if err != nil {
-		return "", false, err
-	}
-	if !exists {
-		return "", false, nil
-	}
-	return ComputeTopicRevision(raw), true, nil
-}
-
-// InternalList lists all memory topics visible to the calling Run in bot or project scope.
+// InternalList lists all active memory topics visible to the calling Run in bot or project scope.
 func (s *Service) InternalList(
 	ctx context.Context,
 	botID string,
@@ -1152,6 +1938,9 @@ func (s *Service) InternalList(
 			Revision:    it.Revision,
 			URI:         it.URI,
 			Scope:       scope,
+			Status:      string(it.Status),
+			Source:      it.Source,
+			Kind:        "memory",
 		}
 	}
 	return &InternalListResult{
@@ -1164,8 +1953,8 @@ func (s *Service) InternalList(
 }
 
 // InternalDelete deletes a memory topic in bot or project scope. When
-// expectedRev is omitted (nil), the current revision is read atomically under
-// lock before deletion; when provided, strict optimistic locking is enforced.
+// expectedRev is omitted (nil), the current revision is read atomically before
+// deletion; when provided, strict optimistic locking is enforced.
 func (s *Service) InternalDelete(
 	ctx context.Context,
 	botID string,
@@ -1174,6 +1963,24 @@ func (s *Service) InternalDelete(
 	expectedRev *string,
 	rawScope string,
 ) (*InternalDeleteResult, error) {
+	caller := WriteCaller{}
+	if strings.TrimSpace(botID) != "" {
+		caller = WriteCaller{IsAgentRun: true, BotID: strings.TrimSpace(botID)}
+	}
+	return s.InternalDeleteWithCaller(ctx, botID, projectID, topic, expectedRev, rawScope, caller)
+}
+
+// InternalDeleteWithCaller deletes a memory topic using an explicit WriteCaller
+// identity so readonly project grants and provenance taint rules are enforced.
+func (s *Service) InternalDeleteWithCaller(
+	ctx context.Context,
+	botID string,
+	projectID *string,
+	topic string,
+	expectedRev *string,
+	rawScope string,
+	caller WriteCaller,
+) (*InternalDeleteResult, error) {
 	scope, pid, err := ResolveInternalScope(rawScope, projectID)
 	if err != nil {
 		return nil, err
@@ -1181,14 +1988,32 @@ func (s *Service) InternalDelete(
 	if err := ValidateTopicName(topic); err != nil {
 		return nil, err
 	}
-	if expectedRev != nil && strings.TrimSpace(*expectedRev) != "" {
-		if scope == "project" {
-			err = s.DeleteProjectTopic(ctx, pid, topic, strings.TrimSpace(*expectedRev))
-		} else {
-			err = s.DeleteBotTopic(ctx, botID, topic, strings.TrimSpace(*expectedRev))
+	if scope == "project" && strings.TrimSpace(botID) != "" {
+		if err := s.CheckBotProjectWriteAccess(ctx, botID, pid); err != nil {
+			return nil, err
 		}
+	}
+
+	resolvedRev := ""
+	if expectedRev != nil && strings.TrimSpace(*expectedRev) != "" {
+		resolvedRev = strings.TrimSpace(*expectedRev)
 	} else {
-		err = s.internalDeleteAutoRevision(ctx, scope, botID, pid, topic)
+		var detail *TopicDetail
+		if scope == "project" {
+			detail, err = s.GetProjectTopic(ctx, pid, topic)
+		} else {
+			detail, err = s.GetBotTopic(ctx, botID, topic)
+		}
+		if err != nil {
+			return nil, err
+		}
+		resolvedRev = detail.Revision
+	}
+
+	if scope == "project" {
+		err = s.DeleteProjectTopicWithCaller(ctx, pid, topic, resolvedRev, caller)
+	} else {
+		err = s.DeleteBotTopicWithCaller(ctx, botID, topic, resolvedRev, caller)
 	}
 	if err != nil {
 		return nil, err
@@ -1199,69 +2024,6 @@ func (s *Service) InternalDelete(
 		Topic:   topic,
 		Deleted: true,
 	}, nil
-}
-
-func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, projectID, topic string) error {
-	if scope == "project" {
-		if err := s.requireProject(ctx, projectID); err != nil {
-			return err
-		}
-		memRel, err := projectMemRel(projectID)
-		if err != nil {
-			return err
-		}
-		unlock := s.locks.Lock("project:" + projectID)
-		defer unlock()
-		curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
-		}
-		if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
-			return err
-		}
-		if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
-			return err
-		}
-		s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionDeleted, map[string]string{"project_id": projectID}, memoryChangePatch{
-			Scope: "project",
-			Topic: topic,
-			URI:   ProjectURI(projectID, topic),
-		})
-		return nil
-	}
-
-	if _, err := s.requireBot(ctx, botID); err != nil {
-		return err
-	}
-	rootRel, err := botRootRel(botID)
-	if err != nil {
-		return err
-	}
-	unlock := s.locks.Lock("bot:" + botID)
-	defer unlock()
-	memRel := rootRel + "/memory"
-	curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
-	}
-	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
-		return err
-	}
-	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename); err != nil {
-		return err
-	}
-	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionDeleted, map[string]string{"bot_id": botID}, memoryChangePatch{
-		Scope: "bot",
-		Topic: topic,
-		URI:   BotURI(botID, topic),
-	})
-	return nil
 }
 
 // emitMemoryChange appends a best-effort "memory" Outbox event to SQLite
@@ -1329,14 +2091,30 @@ func (s *Service) requireProject(ctx context.Context, projectID string) error {
 }
 
 func toTopicItem(p *parsedTopicFile, uri string) TopicItem {
+	status := p.Status
+	if status == "" {
+		status = TopicStatusActive
+	}
+	source := p.Source
+	if source == "" {
+		source = SourceOwner
+	}
+	codeRefs := p.CodeRefs
+	if codeRefs == nil {
+		codeRefs = []string{}
+	}
 	return TopicItem{
-		URI:         uri,
-		Name:        p.Name,
-		Description: p.Description,
-		Type:        p.Type,
-		Maintenance: p.Maintenance,
-		Revision:    p.Revision,
-		UpdatedAt:   p.UpdatedAt,
+		URI:          uri,
+		Name:         p.Name,
+		Description:  p.Description,
+		Type:         p.Type,
+		Maintenance:  p.Maintenance,
+		Revision:     p.Revision,
+		UpdatedAt:    p.UpdatedAt,
+		Status:       status,
+		SupersededBy: p.SupersededBy,
+		Source:       source,
+		CodeRefs:     codeRefs,
 	}
 }
 

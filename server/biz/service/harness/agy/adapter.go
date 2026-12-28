@@ -938,6 +938,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 		if !core.IsNotFoundSessionError(loadErr) {
 			return "", false, false, loadErr
 		}
+		h.refreshPromptForRecreatedSession(ctx)
 		slog.WarnContext(ctx, "AGY ACP session not found during load; starting fresh session",
 			"session_id", h.req.SessionID,
 			"run_id", h.runID,
@@ -960,6 +961,25 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 	return sessRes.SessionID, true, nativeInjected, nil
 }
 
+func (h *agyHandle) refreshPromptForRecreatedSession(ctx context.Context) {
+	if h.req.RefreshSystemPrompt == nil {
+		return
+	}
+	freshSP, freshDelta, err := h.req.RefreshSystemPrompt(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "AGY failed to refresh frozen system prompt on session recreation",
+			"session_id", h.req.SessionID,
+			"run_id", h.runID,
+			"error", err,
+		)
+		return
+	}
+	if trimmed := strings.TrimSpace(freshSP); trimmed != "" {
+		h.req.SystemPrompt = trimmed
+		h.req.ContextDeltaMarkdown = strings.TrimSpace(freshDelta)
+	}
+}
+
 // formatAGYWirePrompt constructs the wire text sent in ACP `session/prompt`.
 //
 // Injection & First Run invariants:
@@ -975,8 +995,11 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 //   - Wire wrappers NEVER mutate persisted `.v4.jsonl` user turns.
 func formatAGYWirePrompt(req core.RunRequest, isNewSession, nativePromptInjected bool) string {
 	prompt := core.RenderRunInputs(req.Inputs)
-	if req.HandoffMarkdown != "" {
-		prompt = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + prompt)
+	if hm := strings.TrimSpace(req.HandoffMarkdown); hm != "" {
+		prompt = strings.TrimSpace(hm + "\n\n" + prompt)
+	}
+	if cd := strings.TrimSpace(req.ContextDeltaMarkdown); cd != "" {
+		prompt = strings.TrimSpace(cd + "\n\n" + prompt)
 	}
 	if !isNewSession {
 		return prompt

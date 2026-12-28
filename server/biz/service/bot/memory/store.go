@@ -464,21 +464,75 @@ func mapRootError(err error, rel string) error {
 }
 
 type topicFrontmatter struct {
-	Name        string      `yaml:"name"`
-	Description string      `yaml:"description"`
-	Type        Type        `yaml:"type"`
-	Maintenance Maintenance `yaml:"maintenance,omitempty"`
+	Name         string      `yaml:"name"`
+	Description  string      `yaml:"description"`
+	Type         Type        `yaml:"type"`
+	Maintenance  Maintenance `yaml:"maintenance,omitempty"`
+	Status       TopicStatus `yaml:"status,omitempty"`
+	UpdatedAt    string      `yaml:"updated_at,omitempty"`
+	SupersededBy string      `yaml:"superseded_by,omitempty"`
+	Source       string      `yaml:"source,omitempty"`
+	CodeRefs     []string    `yaml:"code_refs,omitempty"`
 }
 
 type parsedTopicFile struct {
-	Name        string
-	Description string
-	Type        Type
-	Maintenance Maintenance
-	Body        string
-	Revision    string
-	UpdatedAt   string
-	RawBytes    []byte
+	Name         string
+	Description  string
+	Type         Type
+	Maintenance  Maintenance
+	Status       TopicStatus
+	SupersededBy string
+	Source       string
+	CodeRefs     []string
+	Body         string
+	Revision     string
+	UpdatedAt    string
+	RawBytes     []byte
+}
+
+func normalizeCodeRefs(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		cleanRel, err := validateRelativeSandboxPath(trimmed)
+		if err != nil {
+			return nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid code_refs relative path %q: %v", entry, err),
+			)
+		}
+		if _, dup := seen[cleanRel]; dup {
+			continue
+		}
+		seen[cleanRel] = struct{}{}
+		out = append(out, cleanRel)
+	}
+	return out, nil
+}
+
+func normalizePersistedSource(raw string) (string, error) {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return SourceOwner, nil
+	}
+	switch {
+	case clean == SourceOwner || clean == SourceAgent:
+		return clean, nil
+	case strings.HasPrefix(clean, "untrusted:") || strings.HasPrefix(clean, "agent:"):
+		prefix, rest, _ := strings.Cut(clean, ":")
+		origin := sanitizeOriginToken(rest)
+		return prefix + ":" + origin, nil
+	default:
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid memory topic source %q (expected owner, agent, or untrusted:<origin>).", raw),
+		)
+	}
 }
 
 func renderTopicMarkdown(draft TopicDraft) ([]byte, error) {
@@ -495,10 +549,48 @@ func renderTopicMarkdown(draft TopicDraft) ([]byte, error) {
 	if maint != MaintenanceAuto && maint != MaintenanceManual {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory maintenance %q.", maint))
 	}
+	status := draft.Status
+	if status == "" {
+		status = TopicStatusActive
+	}
+	if _, ok := validPersistedStatuses[status]; !ok {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory topic status %q.", status))
+	}
+	supersededBy := strings.TrimSpace(draft.SupersededBy)
+	if supersededBy != "" {
+		if err := ValidateTopicName(supersededBy); err != nil {
+			return nil, err
+		}
+		if supersededBy == draft.Name {
+			return nil, errno.ValidationError.WithMessage("superseded_by cannot reference the topic itself.")
+		}
+	}
+	source, err := normalizePersistedSource(draft.Source)
+	if err != nil {
+		return nil, err
+	}
+	codeRefs, err := normalizeCodeRefs(draft.CodeRefs)
+	if err != nil {
+		return nil, err
+	}
+	updatedAt := strings.TrimSpace(draft.UpdatedAt)
+	if updatedAt != "" {
+		if _, pErr := parseTimestampFlexible(updatedAt); pErr != nil {
+			return nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid updated_at %q (expected RFC3339 or YYYY-MM-DD).", updatedAt),
+			)
+		}
+	}
+
 	fm := topicFrontmatter{
-		Name:        draft.Name,
-		Description: strings.TrimSpace(draft.Description),
-		Type:        draft.Type,
+		Name:         draft.Name,
+		Description:  strings.TrimSpace(draft.Description),
+		Type:         draft.Type,
+		Status:       status,
+		UpdatedAt:    updatedAt,
+		SupersededBy: supersededBy,
+		Source:       source,
+		CodeRefs:     codeRefs,
 	}
 	if maint == MaintenanceManual {
 		fm.Maintenance = MaintenanceManual
@@ -536,9 +628,44 @@ func parseTopicFrontmatterBlock(expectedName string, frontYAML []byte) (*topicFr
 	if maint != MaintenanceAuto && maint != MaintenanceManual {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid maintenance mode %q.", maint))
 	}
+	status := fm.Status
+	if status == "" {
+		status = TopicStatusActive
+	}
+	if _, ok := validPersistedStatuses[status]; !ok {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid topic status %q.", status))
+	}
+	supersededBy := strings.TrimSpace(fm.SupersededBy)
+	if supersededBy != "" {
+		if err := ValidateTopicName(supersededBy); err != nil {
+			return nil, err
+		}
+	}
+	source, err := normalizePersistedSource(fm.Source)
+	if err != nil {
+		return nil, err
+	}
+	codeRefs, err := normalizeCodeRefs(fm.CodeRefs)
+	if err != nil {
+		return nil, err
+	}
+	updatedAt := strings.TrimSpace(fm.UpdatedAt)
+	if updatedAt != "" {
+		if _, pErr := parseTimestampFlexible(updatedAt); pErr != nil {
+			return nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid frontmatter updated_at %q.", updatedAt),
+			)
+		}
+	}
+
 	fm.Name = name
 	fm.Description = strings.TrimSpace(fm.Description)
 	fm.Maintenance = maint
+	fm.Status = status
+	fm.SupersededBy = supersededBy
+	fm.Source = source
+	fm.CodeRefs = codeRefs
+	fm.UpdatedAt = updatedAt
 	return &fm, nil
 }
 
@@ -551,6 +678,7 @@ func readTopicFrontmatterOnly(expectedName string, r io.Reader) (*topicFrontmatt
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("read topic header: %w", err)
 	}
+	firstLine = strings.TrimPrefix(firstLine, "\xef\xbb\xbf")
 	if strings.TrimSuffix(strings.TrimSuffix(firstLine, "\n"), "\r") != "---" {
 		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
 	}
@@ -578,7 +706,8 @@ func readTopicFrontmatterOnly(expectedName string, r io.Reader) (*topicFrontmatt
 }
 
 func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*parsedTopicFile, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
 	}
@@ -601,16 +730,78 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 	if bodyStart < len(rest) {
 		body = strings.TrimSpace(rest[bodyStart:])
 	}
+	resolvedUpdatedAt := updatedAt
+	if fm.UpdatedAt != "" {
+		resolvedUpdatedAt = fm.UpdatedAt
+	}
+	codeRefs := fm.CodeRefs
+	if codeRefs == nil {
+		codeRefs = []string{}
+	}
 	return &parsedTopicFile{
-		Name:        fm.Name,
-		Description: fm.Description,
-		Type:        fm.Type,
-		Maintenance: fm.Maintenance,
-		Body:        body,
-		Revision:    ComputeTopicRevision(raw),
-		UpdatedAt:   updatedAt,
-		RawBytes:    raw,
+		Name:         fm.Name,
+		Description:  fm.Description,
+		Type:         fm.Type,
+		Maintenance:  fm.Maintenance,
+		Status:       fm.Status,
+		SupersededBy: fm.SupersededBy,
+		Source:       fm.Source,
+		CodeRefs:     codeRefs,
+		Body:         body,
+		Revision:     ComputeTopicRevision(raw),
+		UpdatedAt:    resolvedUpdatedAt,
+		RawBytes:     raw,
 	}, nil
+}
+
+// stripEmbeddedFrontmatter extracts optional description and type from a raw
+// Markdown string that may begin with a YAML frontmatter block, while always
+// discarding any caller-supplied source field so source cannot be forged.
+func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type) {
+	cleanRaw := strings.TrimPrefix(raw, "\xef\xbb\xbf")
+	text := strings.ReplaceAll(cleanRaw, "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return strings.TrimSpace(cleanRaw), "", ""
+	}
+	rest := text[4:]
+	endIdx := strings.Index(rest, "\n---\n")
+	bodyStart := endIdx + 5
+	if endIdx == -1 {
+		if strings.HasSuffix(rest, "\n---") {
+			endIdx = len(rest) - 4
+			bodyStart = len(rest)
+		} else {
+			return strings.TrimSpace(cleanRaw), "", ""
+		}
+	}
+	var loose struct {
+		Description string `yaml:"description"`
+		Type        Type   `yaml:"type"`
+	}
+	if yaml.Unmarshal([]byte(rest[:endIdx]), &loose) != nil {
+		return strings.TrimSpace(cleanRaw), "", ""
+	}
+	body := ""
+	if bodyStart < len(rest) {
+		body = strings.TrimSpace(rest[bodyStart:])
+	}
+	return body, strings.TrimSpace(loose.Description), loose.Type
+}
+
+// backupCorruptTopicFile preserves an externally corrupted topic file as
+// <topic>.md.bak and returns errno.Conflict with an actionable repair hint
+// rather than silently overwriting user edits.
+func backupCorruptTopicFile(sandbox *RootSandbox, relMemDir, topic string, existingRaw []byte, parseErr error) error {
+	bakName := topic + ".md.bak"
+	_, _ = sandbox.WriteFileAtomic(relMemDir+"/"+bakName, existingRaw)
+	hint := fmt.Sprintf("Inspect %s/%s and repair the YAML frontmatter header (--- ... ---) or delete the corrupted file before overwriting.", relMemDir, bakName)
+	return errno.Conflict.WithMessage(
+		fmt.Sprintf("Topic %q has corrupted YAML frontmatter (%v); backed up to %s. %s", topic, parseErr, bakName, hint),
+	).WithDetails(map[string]string{
+		"topic":       topic,
+		"backup_file": bakName,
+		"hint":        hint,
+	})
 }
 
 // collectTopicStatsInSandboxDir computes lightweight topic, manual-topic, and
@@ -649,7 +840,7 @@ func collectTopicStatsInSandboxDir(sandbox *RootSandbox, relMemDir string) (topi
 	dirHostPath := filepath.Join(sandbox.baseDir, filepath.FromSlash(rel))
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".md") || name == MemoryIndexFilename {
+		if entry.IsDir() || !strings.HasSuffix(name, ".md") || name == MemoryIndexFilename || name == ArchiveLogFilename {
 			continue
 		}
 		fileRel := rel + "/" + name
@@ -696,18 +887,87 @@ func collectTopicStatsInSandboxDir(sandbox *RootSandbox, relMemDir string) (topi
 }
 
 func renderMemoryIndex(topics []*parsedTopicFile) string {
-	var b strings.Builder
-	b.WriteString(strings.TrimSuffix(DefaultMemoryIndexContent, "\n"))
-	b.WriteString("\n\n")
+	active := make([]*parsedTopicFile, 0, len(topics))
 	for _, t := range topics {
-		desc := strings.TrimSpace(t.Description)
+		if t == nil {
+			continue
+		}
+		if t.Status != "" && t.Status != TopicStatusActive {
+			continue
+		}
+		active = append(active, t)
+	}
+	slices.SortFunc(active, compareActiveTopicsForIndex)
+
+	header := strings.TrimSuffix(DefaultMemoryIndexContent, "\n") + "\n\n"
+	lines := make([]string, 0, len(active))
+	for _, t := range active {
+		desc := strings.TrimSpace(strings.ReplaceAll(t.Description, "\n", " "))
 		if desc == "" {
-			fmt.Fprintf(&b, "- [%s](%s.md)\n", t.Name, t.Name)
+			lines = append(lines, fmt.Sprintf("- [%s](%s.md)\n", t.Name, t.Name))
 		} else {
-			fmt.Fprintf(&b, "- [%s](%s.md) — %s\n", t.Name, t.Name, desc)
+			lines = append(lines, fmt.Sprintf("- [%s](%s.md) — %s\n", t.Name, t.Name, desc))
 		}
 	}
+
+	formatFooter := func(omitted int) string {
+		return fmt.Sprintf(
+			"<!-- ... +%d more active memory topics omitted (capped at %d lines / %d bytes); run \"ello memory search <query>\" to retrieve full memory. -->\n",
+			omitted, MaxMemoryIndexLines, MaxMemoryIndexBytes,
+		)
+	}
+
+	// Header occupies 2 lines ("<!-- ... -->\n" + "\n").
+	const headerLines = 2
+	var b strings.Builder
+	b.WriteString(header)
+	usedLines := headerLines
+
+	for idx, line := range lines {
+		remaining := len(lines) - idx
+		needFooterIfStopNext := remaining > 1
+		footerReserveBytes := 0
+		footerReserveLines := 0
+		if needFooterIfStopNext {
+			sampleFooter := formatFooter(remaining - 1)
+			footerReserveBytes = len(sampleFooter)
+			footerReserveLines = 1
+		}
+		if usedLines+1+footerReserveLines > MaxMemoryIndexLines ||
+			b.Len()+len(line)+footerReserveBytes > MaxMemoryIndexBytes {
+			footer := formatFooter(remaining)
+			if usedLines+1 <= MaxMemoryIndexLines && b.Len()+len(footer) <= MaxMemoryIndexBytes {
+				b.WriteString(footer)
+			}
+			break
+		}
+		b.WriteString(line)
+		usedLines++
+	}
 	return b.String()
+}
+
+func compareActiveTopicsForIndex(a, b *parsedTopicFile) int {
+	ta, errA := parseTimestampFlexible(a.UpdatedAt)
+	tb, errB := parseTimestampFlexible(b.UpdatedAt)
+	switch {
+	case errA == nil && errB == nil:
+		if !ta.Equal(tb) {
+			if tb.After(ta) {
+				return 1
+			}
+			return -1
+		}
+	case errA == nil && errB != nil:
+		return -1
+	case errA != nil && errB == nil:
+		return 1
+	default:
+		if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a.Name, b.Name)
 }
 
 func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManual bool) ([]*parsedTopicFile, []ProblemItem, error) {
@@ -745,7 +1005,7 @@ func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManua
 	var problems []ProblemItem
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".md") || name == MemoryIndexFilename {
+		if entry.IsDir() || !strings.HasSuffix(name, ".md") || name == MemoryIndexFilename || name == ArchiveLogFilename {
 			continue
 		}
 		topicSlug := strings.TrimSuffix(name, ".md")
@@ -849,14 +1109,15 @@ func writeTopicInSandboxDir(
 		return nil, "", err
 	}
 	if exists {
+		existingParsed, pErr := parseTopicMarkdown(draft.Name, existingRaw, "")
+		if pErr != nil {
+			return nil, "", backupCorruptTopicFile(sandbox, relMemDir, draft.Name, existingRaw, pErr)
+		}
 		currentRev := ComputeTopicRevision(existingRaw)
-		if autoTidy {
-			if existingParsed, pErr := parseTopicMarkdown(draft.Name, existingRaw, ""); pErr == nil &&
-				existingParsed.Maintenance == MaintenanceManual {
-				return nil, "", errno.RevisionConflict.WithMessage(
-					fmt.Sprintf("Topic %q has maintenance: manual and cannot be modified by auto tidy.", draft.Name),
-				)
-			}
+		if autoTidy && existingParsed.Maintenance == MaintenanceManual {
+			return nil, "", errno.RevisionConflict.WithMessage(
+				fmt.Sprintf("Topic %q has maintenance: manual and cannot be modified by auto tidy.", draft.Name),
+			)
 		}
 		if expectedRev == nil || *expectedRev != currentRev {
 			return nil, "", errno.RevisionConflict.WithMessage(
@@ -937,6 +1198,201 @@ func rebuildIndexInSandboxDir(sandbox *RootSandbox, relMemDir, relTopIndex strin
 		return nil, err
 	}
 	return rendered, nil
+}
+
+func appendArchiveAuditEntry(
+	sandbox *RootSandbox,
+	relMemDir, nowISO, action, topic, description, supersededBy, reason string,
+) error {
+	dateStr := nowISO
+	if ts, err := parseTimestampFlexible(nowISO); err == nil {
+		dateStr = ts.UTC().Format("2006-01-02")
+	} else if len(dateStr) >= 10 {
+		dateStr = dateStr[:10]
+	}
+	actionLabel := action
+	if supersededBy != "" {
+		actionLabel = action + " -> " + supersededBy
+	}
+	summary := sanitizeSingleLineJournalText(description)
+	if r := sanitizeSingleLineJournalText(reason); r != "" {
+		if summary != "" {
+			summary += " (" + r + ")"
+		} else {
+			summary = r
+		}
+	}
+	var line string
+	if summary != "" {
+		line = fmt.Sprintf("- %s | %s | %s — %s", dateStr, actionLabel, topic, summary)
+	} else {
+		line = fmt.Sprintf("- %s | %s | %s", dateStr, actionLabel, topic)
+	}
+
+	logRel := relMemDir + "/" + ArchiveLogFilename
+	existingRaw, _, exists, err := sandbox.ReadRegularFile(logRel)
+	if err != nil {
+		return err
+	}
+	var sb strings.Builder
+	if exists && len(strings.TrimSpace(string(existingRaw))) > 0 {
+		sb.WriteString(strings.TrimRight(strings.ReplaceAll(string(existingRaw), "\r\n", "\n"), "\n"))
+		sb.WriteByte('\n')
+	} else {
+		sb.WriteString("# Archived Memory Topics\n\n")
+	}
+	sb.WriteString(line)
+	sb.WriteByte('\n')
+	_, err = sandbox.WriteFileAtomic(logRel, []byte(sb.String()))
+	return err
+}
+
+func archiveTopicInSandboxDir(
+	sandbox *RootSandbox,
+	relMemDir, topic string,
+	expectedRev *string,
+	supersededBy, reason, nowISO string,
+	autoTidy bool,
+) (*parsedTopicFile, error) {
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	supersededBy = strings.TrimSpace(supersededBy)
+	if supersededBy != "" {
+		if err := ValidateTopicName(supersededBy); err != nil {
+			return nil, err
+		}
+		if supersededBy == topic {
+			return nil, errno.ValidationError.WithMessage("superseded_by cannot reference the topic itself.")
+		}
+	}
+
+	activeRel := relMemDir + "/" + topic + ".md"
+	existingRaw, fileUpdatedAt, exists, err := sandbox.ReadRegularFile(activeRel)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, existingRaw, fileUpdatedAt)
+	if pErr != nil {
+		return nil, backupCorruptTopicFile(sandbox, relMemDir, topic, existingRaw, pErr)
+	}
+	if autoTidy && parsed.Maintenance == MaintenanceManual {
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Topic %q has maintenance: manual and cannot be archived by auto tidy.", topic),
+		)
+	}
+	currentRev := ComputeTopicRevision(existingRaw)
+	if expectedRev != nil && strings.TrimSpace(*expectedRev) != "" && strings.TrimSpace(*expectedRev) != currentRev {
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Topic %q revision conflict (expected=%s, current=%s).", topic, strings.TrimSpace(*expectedRev), currentRev),
+		)
+	}
+
+	targetStatus := TopicStatusArchived
+	auditAction := "archived"
+	if supersededBy != "" {
+		targetStatus = TopicStatusSuperseded
+		auditAction = "superseded"
+	}
+
+	rendered, err := renderTopicMarkdown(TopicDraft{
+		Name:         parsed.Name,
+		Description:  parsed.Description,
+		Type:         parsed.Type,
+		Body:         parsed.Body,
+		Maintenance:  parsed.Maintenance,
+		Status:       targetStatus,
+		UpdatedAt:    nowISO,
+		SupersededBy: supersededBy,
+		Source:       parsed.Source,
+		CodeRefs:     parsed.CodeRefs,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	archiveRel := relMemDir + "/archive/" + topic + ".md"
+	updatedAt, err := sandbox.WriteFileAtomic(archiveRel, rendered)
+	if err != nil {
+		return nil, err
+	}
+	if err := sandbox.RemoveRegularFile(activeRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := appendArchiveAuditEntry(sandbox, relMemDir, nowISO, auditAction, topic, parsed.Description, supersededBy, reason); err != nil {
+		return nil, err
+	}
+	return parseTopicMarkdown(topic, rendered, updatedAt)
+}
+
+func restoreArchivedTopicInSandboxDir(
+	sandbox *RootSandbox,
+	relMemDir, topic string,
+	expectedRev *string,
+	nowISO string,
+) (*parsedTopicFile, error) {
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	activeRel := relMemDir + "/" + topic + ".md"
+	_, _, activeExists, err := sandbox.ReadRegularFile(activeRel)
+	if err != nil {
+		return nil, err
+	}
+	if activeExists {
+		return nil, errno.Conflict.WithMessage(
+			fmt.Sprintf("Active memory topic %q already exists; archive or delete it before restoring.", topic),
+		)
+	}
+
+	archiveRel := relMemDir + "/archive/" + topic + ".md"
+	archRaw, fileUpdatedAt, archExists, err := sandbox.ReadRegularFile(archiveRel)
+	if err != nil {
+		return nil, err
+	}
+	if !archExists {
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Archived memory topic %q was not found.", topic))
+	}
+	parsed, pErr := parseTopicMarkdown(topic, archRaw, fileUpdatedAt)
+	if pErr != nil {
+		return nil, backupCorruptTopicFile(sandbox, relMemDir+"/archive", topic, archRaw, pErr)
+	}
+	currentRev := ComputeTopicRevision(archRaw)
+	if expectedRev != nil && strings.TrimSpace(*expectedRev) != "" && strings.TrimSpace(*expectedRev) != currentRev {
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Archived topic %q revision conflict (expected=%s, current=%s).", topic, strings.TrimSpace(*expectedRev), currentRev),
+		)
+	}
+
+	rendered, err := renderTopicMarkdown(TopicDraft{
+		Name:        parsed.Name,
+		Description: parsed.Description,
+		Type:        parsed.Type,
+		Body:        parsed.Body,
+		Maintenance: parsed.Maintenance,
+		Status:      TopicStatusActive,
+		UpdatedAt:   nowISO,
+		Source:      parsed.Source,
+		CodeRefs:    parsed.CodeRefs,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	updatedAt, err := sandbox.WriteFileAtomic(activeRel, rendered)
+	if err != nil {
+		return nil, err
+	}
+	if err := sandbox.RemoveRegularFile(archiveRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := appendArchiveAuditEntry(sandbox, relMemDir, nowISO, "restored", topic, parsed.Description, "", ""); err != nil {
+		return nil, err
+	}
+	return parseTopicMarkdown(topic, rendered, updatedAt)
 }
 
 func countInferredFilesInSandbox(sandbox *RootSandbox, relInferredDir string) (int, error) {

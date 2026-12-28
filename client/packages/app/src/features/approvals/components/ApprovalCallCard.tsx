@@ -9,6 +9,10 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
+  extractMemoryCandidateFromInbox,
+  isMemoryCandidateInboxItem,
+} from '../model/memory-candidate';
+import {
   extractSoulEditProposalFromInbox,
   isSoulEditInboxItem,
 } from '../model/soul-edit';
@@ -23,6 +27,7 @@ import { findApproval, useWatchApprovals } from '../model/use-approvals';
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
 import { LiveDecisionCard } from './decision';
+import { MemoryCandidateCard } from './MemoryCandidateCard';
 import { ResultBlock } from './ResultBlock';
 import { SoulEditProposalCard } from './SoulEditProposalCard';
 import { StatusBadge } from './StatusBadge';
@@ -200,6 +205,14 @@ function Card({
       <SoulEditProposalCard
         proposal={extractSoulEditProposalFromInbox(approval)}
         sessionId={approval.session_id}
+      />
+    );
+  }
+
+  if (isMemoryCandidateInboxItem(approval)) {
+    return (
+      <MemoryCandidateCard
+        candidate={extractMemoryCandidateFromInbox(approval)}
       />
     );
   }

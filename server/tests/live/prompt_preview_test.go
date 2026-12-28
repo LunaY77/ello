@@ -14,7 +14,7 @@ import (
 // TestL1PromptPreviewGlobalRulesAndMemoryIndex boots a real compiled
 // ello-server binary under an isolated ELLO_HOME and verifies:
 //   - GET/PUT /v1/settings/global-rules (empty -> create -> 409 -> update)
-//   - GET/PUT /v1/bots/:bot_id/memory-index (409 conflict + dual-file sync)
+//   - GET /v1/bots/:bot_id/memory-index (read-only derived index, direct PUT rejected)
 //   - GET /v1/bots/:bot_id/prompt-preview & GET /v1/sessions/:sid/prompt-preview
 //     (layers, authoritative ETags, non-zero tokens, zero secret leakage, First Run)
 func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
@@ -70,7 +70,7 @@ func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
 		t.Fatalf("PUT global-rules stale etag = %d, want 409 (%s)", resp.StatusCode, string(body))
 	}
 
-	// 4. Create Bot and update MEMORY.md via /v1/bots/:id/memory-index.
+	// 4. Create Bot and verify read-only /v1/bots/:id/memory-index derived from topic writes.
 	resp, body = doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 		"name":               "LivePromptBot",
 		"role":               "Live Test Engineer",
@@ -102,22 +102,26 @@ func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
 		t.Fatalf("decode memory-index: %v", err)
 	}
 
-	// Wrong ETag -> 409.
+	// Direct PUT /memory-index is removed (read-only derived index).
 	resp, _ = doJSONRequest(ctx, t, http.MethodPut, srv.BaseURL+"/v1/bots/"+botCreated.ID+"/memory-index", srv.APIToken, map[string]any{
-		"content":       "wrong",
-		"expected_etag": "0000000000000000",
-	})
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("PUT memory-index wrong etag = %d, want 409", resp.StatusCode)
-	}
-
-	memBody := "# Durable Memory\n- Live L1 verified.\n"
-	resp, body = doJSONRequest(ctx, t, http.MethodPut, srv.BaseURL+"/v1/bots/"+botCreated.ID+"/memory-index", srv.APIToken, map[string]any{
-		"content":       memBody,
+		"content":       "direct write blocked",
 		"expected_etag": memInit.ETag,
 	})
+	if resp.StatusCode != http.StatusMethodNotAllowed && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("PUT memory-index = %d, want 405/404", resp.StatusCode)
+	}
+
+	resp, body = doJSONRequest(ctx, t, http.MethodPut, srv.BaseURL+"/v1/bots/"+botCreated.ID+"/memory/live-verified", srv.APIToken, map[string]any{
+		"description": "Live L1 verified",
+		"type":        "reference",
+		"body":        "Durable memory verified in isolated ELLO_HOME.",
+	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT memory-index = %d (%s)", resp.StatusCode, string(body))
+		t.Fatalf("PUT memory/live-verified = %d (%s)", resp.StatusCode, string(body))
+	}
+	resp, body = doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/bots/"+botCreated.ID+"/memory-index", srv.APIToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET updated memory-index = %d (%s)", resp.StatusCode, string(body))
 	}
 	var memUpdated struct {
 		ETag string `json:"etag"`
@@ -131,8 +135,8 @@ func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	if string(topRaw) != memBody {
-		t.Fatalf("MEMORY.md mismatch: got=%q want=%q", string(topRaw), memBody)
+	if !strings.Contains(string(topRaw), "live-verified") {
+		t.Fatalf("derived MEMORY.md missing topic link: got=%q", string(topRaw))
 	}
 	if _, statErr := os.Stat(filepath.Join(srv.ElloHome, "bots", botCreated.ID, "memory", "MEMORY.md")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no duplicate memory/MEMORY.md, stat err = %v", statErr)

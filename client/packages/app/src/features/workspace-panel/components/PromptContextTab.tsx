@@ -57,11 +57,11 @@ import { cn } from '@/utils/cn';
 
 const COPIED_RESET_MS = 1_200;
 
-/** `MEMORY.md` 为系统自动维护的记忆索引层，在提示词预览中仅作只读索引展示，引导至 Bot 记忆库编辑具体记忆主题。 */
+/** `MEMORY.md` 为只读派生记忆索引层，在提示词预览中仅作只读展示，引导至 Bot 记忆库编辑具体记忆主题。 */
 function isMemoryIndexLayer(layer: PromptPreviewLayer): boolean {
   return (
-    layer.edit_target === 'bot_memory' ||
     layer.id === 'memory' ||
+    layer.category === 'memory' ||
     layer.label.trim().toUpperCase() === 'MEMORY.MD'
   );
 }
@@ -77,7 +77,7 @@ interface InlineEditState {
 }
 
 export interface PromptContextTabProps {
-  /** 目标 Bot ID（用于写回 `SOUL.md` / `MEMORY.md` 以及无会话时的 Bot 预览）。 */
+  /** 目标 Bot ID（用于写回 `SOUL.md` 以及无会话时的 Bot 预览）。 */
   botId: string | null;
   /** 目标会话 ID；为空时进入 Bot 预览态（对话历史显示 `0`）。 */
   sessionId?: string | null;
@@ -95,8 +95,9 @@ export interface PromptContextTabProps {
  * - 顶部单色四档灰阶总览条（`<28%` 映射最小可视宽，无细分字段时诚实展示，流式期沿用非零快照绝不归零）；
  * - 极简 3 要素折叠层级列表（箭头 + 自然名 + 右对齐等宽 Token；只读层淡灰 `只读`，可编辑层 hover 淡入 `编辑`）；
  * - 展开区无框极淡底面（`bg-surface-expanded`）支持原地阅读、复制与原地编辑；
- * - 编辑前强制回拉权威文档接口（`/soul`、`/memory-index`、`/settings/global-rules`）与最新 ETag，
- *   防止预览截断或围栏文本覆盖磁盘原文；写回处理 `409` 乐观锁冲突并支持 `⌘S/Ctrl+S`、`Esc` 与中文 IME 守卫。
+ * - 编辑前强制回拉权威文档接口（`/soul`、`/settings/global-rules`）与最新 ETag，
+ *   防止预览截断或围栏文本覆盖磁盘原文；`MEMORY.md` 索引层统一只读展示并引导至记忆库编辑专题；
+ *   写回处理 `409` 乐观锁冲突并支持 `⌘S/Ctrl+S`、`Esc` 与中文 IME 守卫。
  */
 export function PromptContextTab({
   botId,
@@ -295,18 +296,6 @@ export function PromptContextTab({
         tasks.push(
           queryClient.invalidateQueries({
             queryKey: queryKeys.botSoul(targetBotId),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.botDetail(targetBotId),
-          }),
-        );
-      } else if (target === 'bot_memory') {
-        tasks.push(
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.botMemoryIndex(targetBotId),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.botMemory(targetBotId),
           }),
           queryClient.invalidateQueries({
             queryKey: queryKeys.botDetail(targetBotId),

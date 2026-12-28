@@ -125,7 +125,7 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 		t.Fatalf("decode created bot: %v (%s)", err, string(raw))
 	}
 
-	// 4. GET & PUT /v1/bots/:bot_id/memory-index with optimistic lock + dual-file sync.
+	// 4. GET read-only derived /v1/bots/:bot_id/memory-index (PUT removed; derived via topic write).
 	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET /v1/bots/:id/memory-index = %d (%s)", code, string(raw))
@@ -139,19 +139,23 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 	}
 
 	if code, _ := doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, map[string]any{
-		"content":       "bad etag",
-		"expected_etag": "0000000000000000",
-	}); code != http.StatusConflict {
-		t.Fatalf("PUT memory-index wrong etag = %d, want 409", code)
+		"content":       "direct write blocked",
+		"expected_etag": memDoc.GetEtag(),
+	}); code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Fatalf("PUT memory-index expected 405/404 on read-only index, got %d", code)
 	}
 
-	newMemory := "# Memory\n- Prefer Go 1.25 os.OpenRoot.\n"
-	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, map[string]any{
-		"content":       newMemory,
-		"expected_etag": memDoc.GetEtag(),
+	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory/open-root-rule", rt.APIToken, map[string]any{
+		"description": "Prefer Go 1.25 os.OpenRoot",
+		"type":        "feedback",
+		"body":        "Always isolate filesystem sandboxes via Go 1.25 os.OpenRoot.",
 	})
 	if code != http.StatusOK {
-		t.Fatalf("PUT memory-index = %d (%s)", code, string(raw))
+		t.Fatalf("PUT /v1/bots/:id/memory/open-root-rule = %d (%s)", code, string(raw))
+	}
+	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/bots/"+createdBot.ID+"/memory-index", rt.APIToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET updated memory-index = %d (%s)", code, string(raw))
 	}
 	var updatedMem botmodel.BotMemoryIndexDocument
 	if err := json.Unmarshal(raw, &updatedMem); err != nil {
@@ -161,8 +165,8 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	if string(topBytes) != newMemory {
-		t.Fatalf("MEMORY.md mismatch: got=%q want=%q", string(topBytes), newMemory)
+	if !strings.Contains(string(topBytes), "open-root-rule") {
+		t.Fatalf("derived MEMORY.md missing topic link: got=%q", string(topBytes))
 	}
 	if _, statErr := os.Stat(filepath.Join(dataDir, "bots", createdBot.ID, "memory", "MEMORY.md")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no duplicate memory/MEMORY.md, stat err = %v", statErr)
@@ -281,7 +285,50 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 		t.Fatalf("expected first_run layer to disappear after assistant message exists")
 	}
 
-	// 7. Unknown session / bot returns 404.
+	// 7. Bind a project and write a project memory topic; verify Home session prompt-preview
+	// injects BOTH Bot MEMORY.md and bound Project MEMORY.md with Editable=false.
+	projID := "proj_01PREVIEW_BOUND"
+	nowISO := rt.DB.NowISO()
+	if err := rt.DB.WriterQuery.Project.WithContext(t.Context()).Create(&model.Project{
+		ID:           projID,
+		Name:         "PreviewBoundRepo",
+		RootPath:     t.TempDir(),
+		DefaultBotID: &createdBot.ID,
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}); err != nil {
+		t.Fatalf("seed bound project: %v", err)
+	}
+	code, raw = doAuthedJSON(t, http.MethodPut, rt.BaseURL+"/v1/projects/"+projID+"/memory/shared-contract", rt.APIToken, map[string]any{
+		"description": "Shared project OpenAPI contract",
+		"type":        "project",
+		"body":        "Always keep /v1/ control plane single-sourced.",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /v1/projects/:id/memory/shared-contract = %d (%s)", code, string(raw))
+	}
+	code, raw = doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/sessions/"+homeSID+"/prompt-preview", rt.APIToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/:sid/prompt-preview (with bound project) = %d (%s)", code, string(raw))
+	}
+	var boundPreview sessionmodel.PromptPreviewView
+	if err := json.Unmarshal(raw, &boundPreview); err != nil {
+		t.Fatalf("decode bound PromptPreviewView: %v", err)
+	}
+	var boundMemLayer *sessionmodel.PromptPreviewLayer
+	for _, l := range boundPreview.GetLayers() {
+		if l.GetCategory() == "memory" {
+			boundMemLayer = l
+			break
+		}
+	}
+	if boundMemLayer == nil || boundMemLayer.GetEditable() ||
+		!strings.Contains(boundMemLayer.GetContent(), "open-root-rule") ||
+		!strings.Contains(boundMemLayer.GetContent(), "shared-contract") {
+		t.Fatalf("expected Home session prompt-preview memory layer (editable=false) to include both bot & bound project MEMORY.md, got: %+v", boundMemLayer)
+	}
+
+	// 8. Unknown session / bot returns 404.
 	if code, _ := doAuthedJSON(t, http.MethodGet, rt.BaseURL+"/v1/sessions/sess_missing/prompt-preview", rt.APIToken, nil); code != http.StatusNotFound {
 		t.Fatalf("GET missing session prompt-preview = %d, want 404", code)
 	}
@@ -296,8 +343,12 @@ func assertEditableETags(
 	wantRules, wantSoul, wantMem string,
 ) {
 	t.Helper()
-	found := make(map[string]string, 3)
+	found := make(map[string]string, 2)
+	var memLayer *sessionmodel.PromptPreviewLayer
 	for _, l := range layers {
+		if l.GetCategory() == "memory" {
+			memLayer = l
+		}
 		if l.GetEditable() {
 			found[l.GetEditTarget()] = l.GetEtag()
 		}
@@ -308,8 +359,8 @@ func assertEditableETags(
 	if found["bot_soul"] != wantSoul {
 		t.Fatalf("bot_soul etag = %q, want %q", found["bot_soul"], wantSoul)
 	}
-	if found["bot_memory"] != wantMem {
-		t.Fatalf("bot_memory etag = %q, want %q", found["bot_memory"], wantMem)
+	if memLayer == nil || memLayer.GetEditable() || memLayer.GetEtag() != wantMem {
+		t.Fatalf("memory preview layer = %+v, want Editable=false and etag=%q", memLayer, wantMem)
 	}
 }
 

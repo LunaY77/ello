@@ -262,6 +262,8 @@ type RunRequest struct {
 	SystemPrompt            string
 	FirstRunPrompt          string
 	HandoffMarkdown         string
+	ContextDeltaMarkdown    string
+	RefreshSystemPrompt     func(ctx context.Context) (systemPrompt string, contextDelta string, err error)
 	PromptSuggestions       bool
 	Inputs                  []scheduler.RunInputItem
 	Boundary                ExecutionBoundary

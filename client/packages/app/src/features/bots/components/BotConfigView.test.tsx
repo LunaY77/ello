@@ -960,4 +960,67 @@ describe('BotConfigView (jsdom component tests)', () => {
       'Beta Unsaved Topic Draft',
     );
   });
+
+  it('keeps archived/superseded topics read-only and supports Cmd/Ctrl+S in project memory editor', () => {
+    const onRestoreTopicNote = vi.fn();
+    const onDeleteTopicNote = vi.fn();
+    const onSaveTopicNote = vi.fn();
+    const onToggleTopicLock = vi.fn();
+    const onSaveProjectMemory = vi.fn();
+
+    render(
+      <ChromeLocaleContext.Provider value="zh-CN">
+        <BotConfigMemorySection
+          facts={STORY_MEMORY_FACTS}
+          topicNotes={[
+            {
+              slug: 'archived-note.md',
+              category: '参考',
+              updatedAt: '2026-12-20',
+              locked: false,
+              status: 'archived',
+              content: '# Archived Snapshot',
+            },
+          ]}
+          projectMemories={[
+            {
+              projectId: 'proj_1',
+              project: 'ello',
+              slug: 'shared-guide.md',
+              updatedAt: '2026-12-20',
+              writable: true,
+              content: '# Shared Guide',
+            },
+          ]}
+          initialSelectedItem="topic:archived-note.md"
+          onRestoreTopicNote={onRestoreTopicNote}
+          onDeleteTopicNote={onDeleteTopicNote}
+          onSaveTopicNote={onSaveTopicNote}
+          onToggleTopicLock={onToggleTopicLock}
+          onSaveProjectMemory={onSaveProjectMemory}
+        />
+      </ChromeLocaleContext.Provider>,
+    );
+
+    // Archived topic shows preview + restore + delete, hiding edit/save/lock controls.
+    expect(screen.getByTestId('topic-restore-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('topic-delete-btn')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('topic-lock-toggle-btn'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('topic-mode-edit')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('topic-save-btn')).not.toBeInTheDocument();
+
+    // Writable project memory supports Cmd+S save shortcut.
+    fireEvent.click(screen.getByTestId('project-memory-item-shared-guide.md'));
+    fireEvent.click(screen.getByTestId('project-memory-mode-edit'));
+    const textarea = screen.getByTestId('project-memory-editor-textarea');
+    fireEvent.change(textarea, { target: { value: '# Shared Guide Updated' } });
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true });
+    expect(onSaveProjectMemory).toHaveBeenCalledWith(
+      'proj_1',
+      'shared-guide.md',
+      '# Shared Guide Updated',
+    );
+  });
 });

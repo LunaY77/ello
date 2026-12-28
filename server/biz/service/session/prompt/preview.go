@@ -74,7 +74,7 @@ func LayerDisplayMeta(cat LayerCategory, fallbackTitle string) (label string, mo
 	case CategorySoul:
 		return "SOUL.md", true, true, "bot_soul"
 	case CategoryMemory:
-		return "MEMORY.md", true, true, "bot_memory"
+		return "MEMORY.md", true, false, ""
 	case CategoryCoreRules:
 		return "行为规范", false, false, ""
 	case CategoryFirstRun:
@@ -111,7 +111,7 @@ func (a *Assembler) AssemblePreview(ctx context.Context, in Input) (PreviewResul
 	}
 
 	botID := strings.TrimSpace(in.BotID)
-	rulesETag, soulETag, memoryETag := a.computeEditableETags(botID)
+	rulesETag, soulETag, memoryETag := a.computePreviewETags(botID, in)
 
 	layers := make([]PreviewLayer, 0, len(assembled.Layers)+1)
 	hasGlobalRules := false
@@ -205,7 +205,7 @@ func insertGlobalRulesLayer(layers []PreviewLayer, item PreviewLayer) []PreviewL
 	return out
 }
 
-func (a *Assembler) computeEditableETags(botID string) (rulesETag, soulETag, memoryETag string) {
+func (a *Assembler) computePreviewETags(botID string, in Input) (rulesETag, soulETag, memoryETag string) {
 	emptyETag := computeStrongETag(nil)
 	rulesETag, soulETag, memoryETag = emptyETag, emptyETag, emptyETag
 	if a == nil || a.elloHome == "" {
@@ -220,12 +220,33 @@ func (a *Assembler) computeEditableETags(botID string) (rulesETag, soulETag, mem
 	if raw, ok := a.readConfinedRawBytes(sb, "RULES.md"); ok {
 		rulesETag = computeStrongETag(raw)
 	}
+	var botMemRaw []byte
 	if safeBot, ok := safeBotSegment(botID); ok {
 		if raw, found := a.readConfinedRawBytes(sb, "bots/"+safeBot+"/SOUL.md"); found {
 			soulETag = computeStrongETag(raw)
 		}
 		if raw, found := a.readConfinedRawBytes(sb, "bots/"+safeBot+"/MEMORY.md"); found {
+			botMemRaw = raw
 			memoryETag = computeStrongETag(raw)
+		}
+	}
+
+	// Incorporate any non-empty bound project MEMORY.md bytes into the read-only
+	// memory layer ETag while preserving exact raw-file ETag parity when unbound.
+	bound := resolveBoundProjects(in)
+	if len(bound) > 0 {
+		h := sha256.New()
+		_, _ = h.Write(botMemRaw)
+		hasProjMem := false
+		for _, bp := range bound {
+			if raw, found := a.readConfinedRawBytes(sb, "projects/"+bp.ID+"/memory/MEMORY.md"); found && len(strings.TrimSpace(string(raw))) > 0 {
+				hasProjMem = true
+				_, _ = h.Write([]byte("\n--project:" + bp.ID + "--\n"))
+				_, _ = h.Write(raw)
+			}
+		}
+		if hasProjMem {
+			memoryETag = hex.EncodeToString(h.Sum(nil))[:16]
 		}
 	}
 	return rulesETag, soulETag, memoryETag

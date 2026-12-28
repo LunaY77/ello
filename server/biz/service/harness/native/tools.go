@@ -318,6 +318,81 @@ type botMemoryBridge struct {
 	svc       *memory.Service
 	botID     string
 	projectID string
+	sessionID string
+	runID     string
+}
+
+func (m *botMemoryBridge) writeCaller() memory.WriteCaller {
+	return memory.WriteCaller{
+		IsAgentRun: true,
+		BotID:      strings.TrimSpace(m.botID),
+		SessionID:  strings.TrimSpace(m.sessionID),
+		RunID:      strings.TrimSpace(m.runID),
+	}
+}
+
+// Search queries Bot or bound Project memory topics through memory.Service.SearchMemory,
+// forwarding IncludeArchive and IncludeSessions options directly to SQLite FTS5.
+func (m *botMemoryBridge) Search(ctx context.Context, input builtin.MemorySearchInput) (builtin.MemorySearchResult, error) {
+	if m.svc == nil || m.botID == "" {
+		return builtin.MemorySearchResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	scope, err := builtin.NormalizeMemoryScope(input.Scope)
+	if err != nil {
+		return builtin.MemorySearchResult{}, err
+	}
+	var projPtr *string
+	if trimmedProj := strings.TrimSpace(m.projectID); trimmedProj != "" {
+		projPtr = &trimmedProj
+	}
+	if scope == builtin.MemoryScopeProject && projPtr == nil {
+		return builtin.MemorySearchResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
+	}
+	res, err := m.svc.SearchMemory(ctx, memory.SearchMemoryInput{
+		Scope:           scope,
+		BotID:           m.botID,
+		ProjectID:       projPtr,
+		Query:           input.Query,
+		Limit:           input.Limit,
+		IncludeArchive:  input.IncludeArchive,
+		IncludeSessions: input.IncludeSessions,
+	})
+	if err != nil {
+		return builtin.MemorySearchResult{}, err
+	}
+	if res == nil {
+		return builtin.MemorySearchResult{Scope: scope}, nil
+	}
+	count := max(len(res.Items), len(res.Hits))
+	hits := make([]builtin.MemorySearchHit, 0, count)
+	for i := range count {
+		var h builtin.MemorySearchHit
+		h.Scope = res.Scope
+		if i < len(res.Items) {
+			it := res.Items[i]
+			h.Topic = it.Topic
+			h.Description = it.Description
+			h.Type = it.Type
+			h.Revision = it.Revision
+			h.Path = it.URI
+			if it.Scope != "" {
+				h.Scope = it.Scope
+			}
+		}
+		if i < len(res.Hits) {
+			sh := res.Hits[i]
+			if sh.Path != "" {
+				h.Path = sh.Path
+			}
+			h.Snippet = sh.Snippet
+			h.Score = sh.Score
+		}
+		hits = append(hits, h)
+	}
+	return builtin.MemorySearchResult{
+		Scope: res.Scope,
+		Hits:  hits,
+	}, nil
 }
 
 // List returns visible Bot memory topic summaries and, when projectID is bound,
@@ -337,7 +412,7 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 			Type:        string(it.Type),
 			Description: it.Description,
 			Revision:    it.Revision,
-			Scope:       "global",
+			Scope:       builtin.MemoryScopeBot,
 			UpdatedAt:   it.UpdatedAt,
 		})
 	}
@@ -349,7 +424,7 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 					Type:        string(it.Type),
 					Description: it.Description,
 					Revision:    it.Revision,
-					Scope:       "project",
+					Scope:       builtin.MemoryScopeProject,
 					UpdatedAt:   it.UpdatedAt,
 				})
 			}
@@ -371,15 +446,15 @@ func (m *botMemoryBridge) Read(ctx context.Context, name string) (builtin.Memory
 		if err != nil {
 			return builtin.MemoryEntry{}, err
 		}
-		return toBuiltinMemoryEntry(detail, "project"), nil
+		return toBuiltinMemoryEntry(detail, builtin.MemoryScopeProject), nil
 	}
 	detail, err := m.svc.GetBotTopic(ctx, m.botID, trimmed)
 	if err == nil && detail != nil {
-		return toBuiltinMemoryEntry(detail, "global"), nil
+		return toBuiltinMemoryEntry(detail, builtin.MemoryScopeBot), nil
 	}
 	if strings.TrimSpace(m.projectID) != "" && errors.Is(err, errno.NotFound) {
 		if projDetail, pErr := m.svc.GetProjectTopic(ctx, m.projectID, trimmed); pErr == nil && projDetail != nil {
-			return toBuiltinMemoryEntry(projDetail, "project"), nil
+			return toBuiltinMemoryEntry(projDetail, builtin.MemoryScopeProject), nil
 		}
 	}
 	return builtin.MemoryEntry{}, err
@@ -410,12 +485,17 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 		Type:             memory.Type(input.Type),
 		Body:             input.Body,
 		ExpectedRevision: expRev,
+		Caller:           m.writeCaller(),
 	}
 	var (
 		detail *memory.TopicDetail
 		err    error
 	)
-	if input.Scope == "project" {
+	scope, sErr := builtin.NormalizeMemoryScope(input.Scope)
+	if sErr != nil {
+		return builtin.MemoryWriteResult{}, sErr
+	}
+	if scope == builtin.MemoryScopeProject {
 		if strings.TrimSpace(m.projectID) == "" {
 			return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
 		}
@@ -427,7 +507,9 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 		return builtin.MemoryWriteResult{}, err
 	}
 	op := "updated"
-	if expRev == nil {
+	if detail.Status == memory.TopicStatusPendingApproval {
+		op = "pending_approval"
+	} else if expRev == nil {
 		op = "created"
 	}
 	return builtin.MemoryWriteResult{
@@ -437,26 +519,32 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 	}, nil
 }
 
-// Delete removes a Bot or project memory topic after optimistic revision verification.
+// Delete removes a Bot or project memory topic after optimistic revision,
+// project write-role, and provenance governance verification.
 func (m *botMemoryBridge) Delete(ctx context.Context, name, expectedRevision string) (builtin.MemoryWriteResult, error) {
 	if m.svc == nil || m.botID == "" {
 		return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
 	}
+	caller := m.writeCaller()
 	trimmed := strings.TrimSpace(name)
 	if topic, hasProjPrefix := strings.CutPrefix(trimmed, "project:"); hasProjPrefix {
 		if strings.TrimSpace(m.projectID) == "" {
 			return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
 		}
 		cleanTopic := strings.TrimSpace(topic)
-		if err := m.svc.DeleteProjectTopic(ctx, m.projectID, cleanTopic, expectedRevision); err != nil {
+		if err := m.svc.DeleteProjectTopicWithCaller(ctx, m.projectID, cleanTopic, expectedRevision, caller); err != nil {
 			return builtin.MemoryWriteResult{}, err
 		}
 		return builtin.MemoryWriteResult{Name: cleanTopic, Operation: "deleted"}, nil
 	}
-	err := m.svc.DeleteBotTopic(ctx, m.botID, trimmed, expectedRevision)
+	err := m.svc.DeleteBotTopicWithCaller(ctx, m.botID, trimmed, expectedRevision, caller)
 	if err != nil && strings.TrimSpace(m.projectID) != "" && errors.Is(err, errno.NotFound) {
-		if pErr := m.svc.DeleteProjectTopic(ctx, m.projectID, trimmed, expectedRevision); pErr == nil {
+		pErr := m.svc.DeleteProjectTopicWithCaller(ctx, m.projectID, trimmed, expectedRevision, caller)
+		if pErr == nil {
 			return builtin.MemoryWriteResult{Name: trimmed, Operation: "deleted"}, nil
+		}
+		if !errors.Is(pErr, errno.NotFound) {
+			return builtin.MemoryWriteResult{}, pErr
 		}
 	}
 	if err != nil {

@@ -234,6 +234,34 @@ type FailResolutionDecision struct {
 	Action string `json:"action"`
 }
 
+// MemoryCandidatePayload is the canonical payload persisted on
+// kind="memory_candidate" inbox approval cards.
+type MemoryCandidatePayload struct {
+	BotID           string   `json:"bot_id"`
+	TopicName       string   `json:"topic_name"`
+	ProposedDiff    string   `json:"proposed_diff"`
+	Scope           string   `json:"scope,omitempty"`
+	ProjectID       *string  `json:"project_id,omitempty"`
+	MemoryType      string   `json:"memory_type,omitempty"`
+	Description     string   `json:"description,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	SourceSessionID *string  `json:"source_session_id,omitempty"`
+	Confidence      *float64 `json:"confidence"`
+}
+
+// MemoryCandidateCommitSpec carries the validated topic parameters committed by
+// MemoryCandidateTxApplier on accept or edit_accept.
+type MemoryCandidateCommitSpec struct {
+	BotID       string
+	Scope       string
+	ProjectID   string
+	TopicName   string
+	MemoryType  string
+	Description string
+	Body        string
+	NowISO      string
+}
+
 // MemoryCandidateResolutionDecision is the typed decision payload for a "memory_candidate" card.
 type MemoryCandidateResolutionDecision struct {
 	Kind       string  `json:"kind"`

@@ -1,9 +1,13 @@
 import {
+  Archive,
   BookOpen,
   FileText,
   Lock,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
+  ShieldAlert,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -38,6 +42,11 @@ import { BotConfigMarkdownView } from './BotConfigMarkdownView';
 import { BotConfigSoulSection } from './BotConfigSoulSection';
 
 import { useChromeI18n } from '@/components/layouts/chrome';
+import {
+  MemoryCandidateCard,
+  formatMemorySourceTrustLabel,
+  type MemoryCandidateData,
+} from '@/features/approvals';
 import type { LocalizedText } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
 
@@ -89,6 +98,7 @@ export interface BotConfigMemorySectionProps {
   readonly onSoulLineCountChange?: (lines: number) => void;
   readonly facts: readonly BotConfigMemoryFact[];
   readonly lastTidiedLabel?: string | LocalizedText;
+  readonly memoryCandidates?: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
   /** 可选初始选中文件键（优先级高于 `initialTab`）。 */
@@ -101,15 +111,27 @@ export interface BotConfigMemorySectionProps {
     index: number,
   ) => void | Promise<void>;
   readonly onTidyMemory?: () => void | Promise<void>;
+  readonly onRebuildMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (
     slug: string,
     nextContent: string,
   ) => void | Promise<void>;
+  readonly onArchiveTopicNote?: (slug: string) => void | Promise<void>;
+  readonly onRestoreTopicNote?: (slug: string) => void | Promise<void>;
   readonly onDeleteTopicNote?: (slug: string) => void | Promise<void>;
   readonly onToggleTopicLock?: (
     slug: string,
     locked: boolean,
+  ) => void | Promise<void>;
+  readonly onSaveProjectMemory?: (
+    projectId: string,
+    slug: string,
+    nextContent: string,
+  ) => void | Promise<void>;
+  readonly onArchiveProjectMemory?: (
+    projectId: string,
+    slug: string,
   ) => void | Promise<void>;
 }
 
@@ -126,6 +148,7 @@ export function BotConfigMemorySection({
   onSoulLineCountChange,
   facts,
   lastTidiedLabel,
+  memoryCandidates = [],
   topicNotes,
   projectMemories,
   initialSelectedItem,
@@ -133,10 +156,15 @@ export function BotConfigMemorySection({
   onForgetFact,
   onRestoreFact,
   onTidyMemory,
+  onRebuildMemory,
   onCreateTopicNote,
   onSaveTopicNote,
+  onArchiveTopicNote,
+  onRestoreTopicNote,
   onDeleteTopicNote,
   onToggleTopicLock,
+  onSaveProjectMemory,
+  onArchiveProjectMemory,
 }: BotConfigMemorySectionProps) {
   const { pick } = useChromeI18n();
   const hasSoul = soulContent !== undefined;
@@ -164,6 +192,10 @@ export function BotConfigMemorySection({
   const [isSavingTopic, setIsSavingTopic] = useState(false);
   const [inFlightTopicKey, setInFlightTopicKey] = useState<string | null>(null);
   const [isTogglingLock, setIsTogglingLock] = useState(false);
+  const [projectMode, setProjectMode] = useState<BotConfigTopicMode>('preview');
+  const [projectDraft, setProjectDraft] = useState('');
+  const [projectBaseline, setProjectBaseline] = useState('');
+  const [isSavingProject, setIsSavingProject] = useState(false);
 
   const mountedRef = useRef(true);
   const topicGutterRef = useRef<HTMLDivElement>(null);
@@ -247,6 +279,20 @@ export function BotConfigMemorySection({
     () => filterTopicNotes(topicNotes, query, pick),
     [topicNotes, query, pick],
   );
+  const activeFilteredTopics = useMemo(
+    () =>
+      filteredTopics.filter(
+        (n) => n.status !== 'archived' && n.status !== 'superseded',
+      ),
+    [filteredTopics],
+  );
+  const archivedFilteredTopics = useMemo(
+    () =>
+      filteredTopics.filter(
+        (n) => n.status === 'archived' || n.status === 'superseded',
+      ),
+    [filteredTopics],
+  );
   const filteredProjectDocs = useMemo(
     () => filterProjectMemories(projectMemories, query, pick),
     [projectMemories, query, pick],
@@ -314,7 +360,61 @@ export function BotConfigMemorySection({
     ? pick(activeTopic.content)
     : '';
   const activeTopicKey = activeTopic?.slug ?? null;
-  const topicDirty = topicDraft !== topicBaseline;
+  const isArchivedTopic =
+    activeTopic?.status === 'archived' || activeTopic?.status === 'superseded';
+  const topicDirty = !isArchivedTopic && topicDraft !== topicBaseline;
+
+  useEffect(() => {
+    if (isArchivedTopic && topicMode !== 'preview') {
+      setTopicMode('preview');
+    }
+  }, [isArchivedTopic, topicMode]);
+
+  const activeProjectResolvedContent = activeProjectDoc
+    ? pick(activeProjectDoc.content)
+    : '';
+  const activeProjectKey = activeProjectDoc
+    ? `${activeProjectDoc.project}/${activeProjectDoc.slug}`
+    : null;
+  const projectDirty = projectDraft !== projectBaseline;
+
+  useEffect(() => {
+    setProjectDraft(activeProjectResolvedContent);
+    setProjectBaseline(activeProjectResolvedContent);
+    setProjectMode('preview');
+  }, [activeProjectKey, activeProjectResolvedContent]);
+
+  const commitProjectSave = () => {
+    if (
+      !activeProjectDoc ||
+      !activeProjectDoc.projectId ||
+      !activeProjectDoc.writable ||
+      !onSaveProjectMemory ||
+      isSavingProject
+    ) {
+      return;
+    }
+    const draftToSave = projectDraft;
+    setIsSavingProject(true);
+    void Promise.resolve(
+      onSaveProjectMemory(
+        activeProjectDoc.projectId,
+        activeProjectDoc.slug,
+        draftToSave,
+      ),
+    )
+      .then(() => {
+        if (mountedRef.current) {
+          setProjectBaseline(draftToSave);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (mountedRef.current) {
+          setIsSavingProject(false);
+        }
+      });
+  };
 
   // 切换主题笔记时立即同步草稿与基线；同一笔记仅当外部内容变化且当前无未保存改动时同步
   useEffect(() => {
@@ -443,7 +543,7 @@ export function BotConfigMemorySection({
     : null;
 
   const commitTopicSave = () => {
-    if (!activeTopic) return;
+    if (!activeTopic || isArchivedTopic) return;
     const draftToSave = topicDraft;
     const saveKey = `${activeTopic.slug}\0${draftToSave}`;
     if (topicSavingRef.current && inFlightTopicKeyRef.current === saveKey) {
@@ -488,7 +588,14 @@ export function BotConfigMemorySection({
   };
 
   const handleToggleLock = () => {
-    if (!activeTopic || !onToggleTopicLock || lockTogglingRef.current) return;
+    if (
+      !activeTopic ||
+      isArchivedTopic ||
+      !onToggleTopicLock ||
+      lockTogglingRef.current
+    ) {
+      return;
+    }
     const pending = onToggleTopicLock(activeTopic.slug, !activeTopic.locked);
     if (pending && typeof pending.then === 'function') {
       lockTogglingRef.current = true;
@@ -517,6 +624,22 @@ export function BotConfigMemorySection({
     ) {
       event.preventDefault();
       commitTopicSave();
+    }
+  };
+
+  const handleProjectEditorKeyDown = (
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (isImeComposingKeyEvent(event)) return;
+    if (
+      !event.repeat &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === 's'
+    ) {
+      event.preventDefault();
+      commitProjectSave();
     }
   };
 
@@ -663,27 +786,28 @@ export function BotConfigMemorySection({
             </div>
           ) : null}
 
-          {/* 分组 2：主题笔记（memory/*.md） */}
-          {filteredTopics.length > 0 ||
+          {/* 分组 2：活跃主题笔记（memory/*.md） */}
+          {activeFilteredTopics.length > 0 ||
           (!normalizedQuery && topicNotes.length === 0) ? (
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between px-2 pb-1 text-2xs font-medium text-muted-foreground">
                 <span className="font-mono">memory/</span>
                 <span className="font-mono tabular-nums">
-                  {filteredTopics.length}
+                  {activeFilteredTopics.length}
                 </span>
               </div>
 
-              {filteredTopics.length === 0 ? (
+              {activeFilteredTopics.length === 0 ? (
                 <div className="px-2 py-2 text-2xs text-muted-foreground">
                   {pick({ zh: '暂无主题笔记', en: 'No topic notes' })}
                 </div>
               ) : (
-                filteredTopics.map((note) => {
+                activeFilteredTopics.map((note) => {
                   const itemKey: BotConfigMemoryItemKey = `topic:${note.slug}`;
                   const selected = resolvedSelection === itemKey;
                   const lines =
                     note.lines ?? countDocumentLines(pick(note.content));
+                  const trust = formatMemorySourceTrustLabel(note.source);
                   return (
                     <button
                       key={note.slug}
@@ -710,6 +834,12 @@ export function BotConfigMemorySection({
                         >
                           {note.slug}
                         </span>
+                        {trust.untrusted ? (
+                          <ShieldAlert
+                            aria-hidden="true"
+                            className="size-3 shrink-0 text-destructive"
+                          />
+                        ) : null}
                         {note.locked ? (
                           <Lock
                             aria-hidden="true"
@@ -730,6 +860,61 @@ export function BotConfigMemorySection({
                   );
                 })
               )}
+            </div>
+          ) : null}
+
+          {/* 分组 2b：归档区（memory/archive/*.md） */}
+          {archivedFilteredTopics.length > 0 ? (
+            <div
+              data-testid="memory-archived-group"
+              className="flex flex-col gap-0.5"
+            >
+              <div className="flex items-center justify-between px-2 pb-1 text-2xs font-medium text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <Archive aria-hidden="true" className="size-3" />
+                  <span>{pick({ zh: '已归档', en: 'Archived' })}</span>
+                </span>
+                <span className="font-mono tabular-nums">
+                  {archivedFilteredTopics.length}
+                </span>
+              </div>
+              {archivedFilteredTopics.map((note) => {
+                const itemKey: BotConfigMemoryItemKey = `topic:${note.slug}`;
+                const selected = resolvedSelection === itemKey;
+                return (
+                  <button
+                    key={note.slug}
+                    type="button"
+                    data-testid={`archived-topic-item-${note.slug}`}
+                    aria-current={selected ? 'true' : undefined}
+                    onClick={() => {
+                      selectFile(itemKey);
+                    }}
+                    className={cn(
+                      'ello-press flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-md)] px-2 py-2 text-left opacity-80 transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      selected
+                        ? 'bg-paper opacity-100 shadow-[var(--shadow-sm)]'
+                        : 'pointer-hover:hover:bg-foreground/[0.045]',
+                    )}
+                  >
+                    <span
+                      title={note.slug}
+                      className="truncate font-mono text-xs text-muted-foreground"
+                    >
+                      {note.slug}
+                    </span>
+                    <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                      <span>
+                        {note.status === 'superseded'
+                          ? pick({ zh: '已替代', en: 'Superseded' })
+                          : pick({ zh: '已归档', en: 'Archived' })}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{pick(note.updatedAt)}</span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           ) : null}
 
@@ -787,6 +972,26 @@ export function BotConfigMemorySection({
 
       {/* 右侧全宽专注阅读与编辑视口 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+        {/* 顶部待审批记忆草稿审批区（memory_candidate） */}
+        {memoryCandidates.length > 0 ? (
+          <div
+            data-testid="memory-candidates-banner"
+            className="flex flex-none flex-col gap-2 border-b border-border-subtle bg-paper-inset/60 px-5 py-3 @[840px]:px-8"
+          >
+            <div className="text-2xs font-medium text-muted-foreground">
+              {pick({
+                zh: `待审批记忆草稿 (${memoryCandidates.length})`,
+                en: `Pending memory candidates (${memoryCandidates.length})`,
+              })}
+            </div>
+            <div className="flex flex-col gap-2">
+              {memoryCandidates.map((cand) => (
+                <MemoryCandidateCard key={cand.inboxItemId} candidate={cand} />
+              ))}
+            </div>
+          </div>
+        ) : null}
+
         {resolvedSelection === 'soul' && soulContent !== undefined ? (
           <BotConfigSoulSection
             content={soulContent}
@@ -820,18 +1025,37 @@ export function BotConfigMemorySection({
                 </span>
               </div>
 
-              {onTidyMemory ? (
-                <button
-                  type="button"
-                  data-testid="memory-tidy-btn"
-                  onClick={() => {
-                    void Promise.resolve(onTidyMemory()).catch(() => undefined);
-                  }}
-                  className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
-                >
-                  {pick({ zh: '整理索引', en: 'Tidy index' })}
-                </button>
-              ) : null}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onRebuildMemory ? (
+                  <button
+                    type="button"
+                    data-testid="memory-rebuild-btn"
+                    onClick={() => {
+                      void Promise.resolve(onRebuildMemory()).catch(
+                        () => undefined,
+                      );
+                    }}
+                    className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                  >
+                    <RefreshCw aria-hidden="true" className="size-3" />
+                    <span>{pick({ zh: '重建索引', en: 'Rebuild index' })}</span>
+                  </button>
+                ) : null}
+                {onTidyMemory ? (
+                  <button
+                    type="button"
+                    data-testid="memory-tidy-btn"
+                    onClick={() => {
+                      void Promise.resolve(onTidyMemory()).catch(
+                        () => undefined,
+                      );
+                    }}
+                    className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                  >
+                    {pick({ zh: '整理索引', en: 'Tidy index' })}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-14 @[840px]:px-8">
@@ -891,30 +1115,105 @@ export function BotConfigMemorySection({
                 <span className="inline-flex h-5 items-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground">
                   {pick(activeTopic.category)}
                 </span>
-                <button
-                  type="button"
-                  data-testid="topic-lock-toggle-btn"
-                  disabled={isTogglingLock}
-                  aria-busy={isTogglingLock || undefined}
-                  onClick={handleToggleLock}
-                  className={cn(
-                    'ello-press inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground',
-                    isTogglingLock
-                      ? 'cursor-not-allowed opacity-60'
-                      : 'cursor-pointer',
-                  )}
-                >
-                  {activeTopic.locked ? (
-                    <Lock aria-hidden="true" className="size-[11px]" />
-                  ) : (
-                    <Unlock aria-hidden="true" className="size-[11px]" />
-                  )}
-                  <span>
-                    {activeTopic.locked
-                      ? pick({ zh: '手动保护', en: 'Locked' })
-                      : pick({ zh: '自动维护', en: 'Auto-managed' })}
+                {activeTopic.status && activeTopic.status !== 'active' ? (
+                  <span
+                    data-testid="topic-status-badge"
+                    className="inline-flex h-5 items-center rounded-[var(--radius-xs)] border border-border bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground"
+                  >
+                    {activeTopic.status === 'superseded'
+                      ? pick({
+                          zh: activeTopic.supersededBy
+                            ? `已替代 → ${activeTopic.supersededBy}`
+                            : '已替代',
+                          en: activeTopic.supersededBy
+                            ? `Superseded → ${activeTopic.supersededBy}`
+                            : 'Superseded',
+                        })
+                      : pick({ zh: '已归档', en: 'Archived' })}
                   </span>
-                </button>
+                ) : null}
+                {(() => {
+                  const trust = formatMemorySourceTrustLabel(
+                    activeTopic.source,
+                  );
+                  return (
+                    <span
+                      data-testid="topic-source-badge"
+                      className={cn(
+                        'inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border px-1.5 text-2xs font-medium',
+                        trust.untrusted
+                          ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                          : 'border-foreground/[0.07] bg-paper-inset text-muted-foreground',
+                      )}
+                    >
+                      {trust.untrusted ? (
+                        <ShieldAlert
+                          aria-hidden="true"
+                          className="size-3 shrink-0"
+                        />
+                      ) : null}
+                      <span>{pick(trust.label)}</span>
+                    </span>
+                  );
+                })()}
+                {!isArchivedTopic ? (
+                  <button
+                    type="button"
+                    data-testid="topic-lock-toggle-btn"
+                    disabled={isTogglingLock}
+                    aria-busy={isTogglingLock || undefined}
+                    onClick={handleToggleLock}
+                    className={cn(
+                      'ello-press inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground',
+                      isTogglingLock
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer',
+                    )}
+                  >
+                    {activeTopic.locked ? (
+                      <Lock aria-hidden="true" className="size-[11px]" />
+                    ) : (
+                      <Unlock aria-hidden="true" className="size-[11px]" />
+                    )}
+                    <span>
+                      {activeTopic.locked
+                        ? pick({ zh: '手动保护', en: 'Locked' })
+                        : pick({ zh: '自动维护', en: 'Auto-managed' })}
+                    </span>
+                  </button>
+                ) : null}
+                {activeTopic.status === 'archived' ||
+                activeTopic.status === 'superseded' ? (
+                  onRestoreTopicNote ? (
+                    <button
+                      type="button"
+                      data-testid="topic-restore-btn"
+                      onClick={() => {
+                        void Promise.resolve(
+                          onRestoreTopicNote(activeTopic.slug),
+                        ).catch(() => undefined);
+                      }}
+                      className="ello-press inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] border border-border bg-paper px-2 text-2xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                    >
+                      <RotateCcw aria-hidden="true" className="size-3" />
+                      <span>{pick({ zh: '恢复', en: 'Restore' })}</span>
+                    </button>
+                  ) : null
+                ) : onArchiveTopicNote ? (
+                  <button
+                    type="button"
+                    data-testid="topic-archive-btn"
+                    onClick={() => {
+                      void Promise.resolve(
+                        onArchiveTopicNote(activeTopic.slug),
+                      ).catch(() => undefined);
+                    }}
+                    className="ello-press inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-2 text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground"
+                  >
+                    <Archive aria-hidden="true" className="size-3" />
+                    <span>{pick({ zh: '归档', en: 'Archive' })}</span>
+                  </button>
+                ) : null}
                 {onDeleteTopicNote ? (
                   <button
                     type="button"
@@ -935,84 +1234,88 @@ export function BotConfigMemorySection({
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                <div
-                  role="radiogroup"
-                  aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
-                  className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={topicMode === 'preview'}
-                    data-testid="topic-mode-preview"
-                    onClick={() => {
-                      setTopicMode('preview');
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      topicMode === 'preview'
-                        ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                        : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
+              {!isArchivedTopic ? (
+                <div className="flex shrink-0 items-center gap-2">
+                  <div
+                    role="radiogroup"
+                    aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
+                    className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
                   >
-                    {pick({ zh: '预览', en: 'Preview' })}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={topicMode === 'edit'}
-                    data-testid="topic-mode-edit"
-                    onClick={() => {
-                      setTopicMode('edit');
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      topicMode === 'edit'
-                        ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                        : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
-                  >
-                    {pick({ zh: '编辑', en: 'Edit' })}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={topicMode === 'preview'}
+                      data-testid="topic-mode-preview"
+                      onClick={() => {
+                        setTopicMode('preview');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        topicMode === 'preview'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '预览', en: 'Preview' })}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={topicMode === 'edit'}
+                      data-testid="topic-mode-edit"
+                      onClick={() => {
+                        setTopicMode('edit');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        topicMode === 'edit'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '编辑', en: 'Edit' })}
+                    </button>
+                  </div>
 
-                {topicMode === 'edit' || topicDirty ? (
-                  <button
-                    type="button"
-                    data-testid="topic-save-btn"
-                    disabled={
-                      isSavingTopic && inFlightTopicKey === currentTopicSaveKey
-                    }
-                    aria-busy={isSavingTopic || undefined}
-                    onClick={commitTopicSave}
-                    className={cn(
-                      'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                      isSavingTopic && inFlightTopicKey === currentTopicSaveKey
-                        ? 'cursor-not-allowed opacity-60'
-                        : 'cursor-pointer',
-                      topicDirty
-                        ? 'bg-primary text-primary-foreground'
-                        : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
-                    )}
-                  >
-                    {topicDirty ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid="topic-dirty-dot"
-                        className="inline-block size-1.5 shrink-0 rounded-full bg-warning-dot"
-                      />
-                    ) : null}
-                    <span>{pick({ zh: '保存', en: 'Save' })}</span>
-                    <span aria-hidden="true" className="font-mono text-2xs">
-                      ⌘S
-                    </span>
-                  </button>
-                ) : null}
-              </div>
+                  {topicMode === 'edit' || topicDirty ? (
+                    <button
+                      type="button"
+                      data-testid="topic-save-btn"
+                      disabled={
+                        isSavingTopic &&
+                        inFlightTopicKey === currentTopicSaveKey
+                      }
+                      aria-busy={isSavingTopic || undefined}
+                      onClick={commitTopicSave}
+                      className={cn(
+                        'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        isSavingTopic &&
+                          inFlightTopicKey === currentTopicSaveKey
+                          ? 'cursor-not-allowed opacity-60'
+                          : 'cursor-pointer',
+                        topicDirty
+                          ? 'bg-primary text-primary-foreground'
+                          : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {topicDirty ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid="topic-dirty-dot"
+                          className="inline-block size-1.5 shrink-0 rounded-full bg-warning-dot"
+                        />
+                      ) : null}
+                      <span>{pick({ zh: '保存', en: 'Save' })}</span>
+                      <span aria-hidden="true" className="font-mono text-2xs">
+                        ⌘S
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
-            {topicMode === 'preview' ? (
+            {isArchivedTopic || topicMode === 'preview' ? (
               <div
                 tabIndex={0}
                 aria-label={pick({
@@ -1075,23 +1378,141 @@ export function BotConfigMemorySection({
                   </strong>
                 </span>
                 <span className="inline-flex h-5 items-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground">
-                  {pick({ zh: '只读共享', en: 'Read-only shared' })}
+                  {activeProjectDoc.writable && onSaveProjectMemory
+                    ? pick({ zh: '共享可写', en: 'Shared (member)' })
+                    : pick({ zh: '只读共享', en: 'Read-only shared' })}
                 </span>
+                {activeProjectDoc.source ? (
+                  <span className="inline-flex h-5 items-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground">
+                    {pick(
+                      formatMemorySourceTrustLabel(activeProjectDoc.source)
+                        .label,
+                    )}
+                  </span>
+                ) : null}
+                {activeProjectDoc.writable &&
+                activeProjectDoc.projectId &&
+                onArchiveProjectMemory ? (
+                  <button
+                    type="button"
+                    data-testid="project-memory-archive-btn"
+                    onClick={() => {
+                      const pid = activeProjectDoc.projectId;
+                      if (!pid) return;
+                      void Promise.resolve(
+                        onArchiveProjectMemory(pid, activeProjectDoc.slug),
+                      ).catch(() => undefined);
+                    }}
+                    className="ello-press inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-2 text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground"
+                  >
+                    <Archive aria-hidden="true" className="size-3" />
+                    <span>{pick({ zh: '归档', en: 'Archive' })}</span>
+                  </button>
+                ) : null}
               </div>
+
+              {activeProjectDoc.writable &&
+              activeProjectDoc.projectId &&
+              onSaveProjectMemory ? (
+                <div className="flex shrink-0 items-center gap-2">
+                  <div
+                    role="radiogroup"
+                    aria-label={pick({
+                      zh: '项目记忆模式',
+                      en: 'Project memory mode',
+                    })}
+                    className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={projectMode === 'preview'}
+                      data-testid="project-memory-mode-preview"
+                      onClick={() => {
+                        setProjectMode('preview');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        projectMode === 'preview'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '预览', en: 'Preview' })}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={projectMode === 'edit'}
+                      data-testid="project-memory-mode-edit"
+                      onClick={() => {
+                        setProjectMode('edit');
+                      }}
+                      className={cn(
+                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        projectMode === 'edit'
+                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: '编辑', en: 'Edit' })}
+                    </button>
+                  </div>
+
+                  {projectMode === 'edit' || projectDirty ? (
+                    <button
+                      type="button"
+                      data-testid="project-memory-save-btn"
+                      disabled={isSavingProject}
+                      onClick={commitProjectSave}
+                      className={cn(
+                        'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        projectDirty
+                          ? 'bg-primary text-primary-foreground'
+                          : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground',
+                      )}
+                    >
+                      <span>{pick({ zh: '保存', en: 'Save' })}</span>
+                      <span aria-hidden="true" className="font-mono text-2xs">
+                        ⌘S
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
-            <div
-              tabIndex={0}
-              aria-label={pick({
-                zh: '项目共享记忆正文',
-                en: 'Project memory content',
-              })}
-              className="min-h-0 flex-1 overflow-y-auto px-5 pt-6 pb-14 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @[840px]:px-9 @[840px]:pt-7"
-            >
-              <BotConfigMarkdownView
-                content={pick(activeProjectDoc.content)}
-                anchorPrefix="proj-sec"
+            {projectMode === 'edit' &&
+            activeProjectDoc.writable &&
+            onSaveProjectMemory ? (
+              <textarea
+                data-testid="project-memory-editor-textarea"
+                aria-label={pick({
+                  zh: '项目共享记忆编辑器',
+                  en: 'Project memory editor',
+                })}
+                value={projectDraft}
+                spellCheck={false}
+                onKeyDown={handleProjectEditorKeyDown}
+                onChange={(event) => {
+                  setProjectDraft(event.target.value);
+                }}
+                className="h-full min-w-0 flex-1 resize-none border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-xs leading-relaxed text-foreground outline-none @[840px]:px-7"
               />
-            </div>
+            ) : (
+              <div
+                tabIndex={0}
+                aria-label={pick({
+                  zh: '项目共享记忆正文',
+                  en: 'Project memory content',
+                })}
+                className="min-h-0 flex-1 overflow-y-auto px-5 pt-6 pb-14 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @[840px]:px-9 @[840px]:pt-7"
+              >
+                <BotConfigMarkdownView
+                  content={projectDraft}
+                  anchorPrefix="proj-sec"
+                />
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">

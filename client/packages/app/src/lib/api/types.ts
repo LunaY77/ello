@@ -342,12 +342,32 @@ export interface DeleteBotOptions {
 
 export type SoulDocument = components['schemas']['SoulDocument'];
 export type SoulPutRequest = components['schemas']['PutBotSoulRequest'];
+export type BotMemoryIndexDocument =
+  components['schemas']['BotMemoryIndexDocument'];
 export type BotMemoryList = components['schemas']['BotMemoryListView'];
 export type ProjectMemoryList = components['schemas']['ProjectMemoryListView'];
 export type MemoryTopicItem = components['schemas']['MemoryTopicItem'];
 export type MemoryTopicDetail = components['schemas']['MemoryTopicDetail'];
 export type MemoryTopicPutRequest =
   components['schemas']['PutBotMemoryTopicRequest'];
+export type MemoryTopicPatchRequest =
+  components['schemas']['PatchBotMemoryTopicRequest'];
+export type MemoryTopicArchiveRequest =
+  components['schemas']['ArchiveBotMemoryTopicRequest'];
+export type MemoryTopicRestoreRequest =
+  components['schemas']['RestoreBotMemoryTopicRequest'];
+export type ProjectMemoryTopicPutRequest =
+  components['schemas']['PutProjectMemoryTopicRequest'];
+export type ProjectMemoryTopicPatchRequest =
+  components['schemas']['PatchProjectMemoryTopicRequest'];
+export type ProjectMemoryTopicArchiveRequest =
+  components['schemas']['ArchiveProjectMemoryTopicRequest'];
+export type MemoryRebuildResponse =
+  components['schemas']['MemoryRebuildResponse'];
+export type PublicMemorySearchRequest =
+  components['schemas']['PublicMemorySearchRequest'];
+export type PublicMemorySearchResponse =
+  components['schemas']['PublicMemorySearchResponse'];
 export type MemoryProblem = components['schemas']['MemoryProblemItem'];
 export type MemoryTidyRun = components['schemas']['MemoryTidyRunView'];
 export type MemoryTidyRunPage = components['schemas']['MemoryTidyRunPage'];

@@ -61,6 +61,7 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 		NewGrepTool(deps.WorkDir),
 		NewBashTool(deps.WorkDir, shells, deps.Redactor, bashOpts...),
 		NewBashOutputTool(shells, deps.Redactor),
+		NewMemorySearchTool(deps.Memory),
 		NewMemoryReadTool(deps.Memory),
 		NewMemoryWriteTool(deps.Memory),
 		NewMemoryDeleteTool(deps.Memory),

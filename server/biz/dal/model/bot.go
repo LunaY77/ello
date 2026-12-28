@@ -41,6 +41,9 @@ type Bot struct {
 	MemTidyConfigJSON     string  `gorm:"column:mem_tidy_config_json;not null;default:'{}'"`
 	NotifyPrefsJSON       string  `gorm:"column:notify_prefs_json;not null;default:'{}'"`
 	SoulRevision          string  `gorm:"column:soul_revision;not null;default:''"`
+	MemoryGeneration      int64   `gorm:"column:memory_generation;not null;default:0"`
+	MemoryTidyLeaseUntil  *string `gorm:"column:memory_tidy_lease_until"`
+	MemoryTidyLeaseOwner  *string `gorm:"column:memory_tidy_lease_owner"`
 	FolderID              *string `gorm:"column:folder_id"`
 	FolderPosition        int64   `gorm:"column:folder_position;not null"`
 	Revision              int64   `gorm:"column:revision;not null;default:1"`
@@ -84,4 +87,83 @@ type MemoryTidyRun struct {
 // TableName returns the SQLite table name for MemoryTidyRun.
 func (MemoryTidyRun) TableName() string {
 	return "memory_tidy_runs"
+}
+
+// MemoryIndexMeta represents a derived summary and trust metadata row in
+// memory_index_meta. The table can be rebuilt deterministically from Markdown
+// source files on disk.
+type MemoryIndexMeta struct {
+	DocKey        string `gorm:"column:doc_key;primaryKey"`
+	ScopeKind     string `gorm:"column:scope_kind;not null"`
+	ScopeID       string `gorm:"column:scope_id;not null"`
+	Topic         string `gorm:"column:topic;not null"`
+	Status        string `gorm:"column:status;not null"`
+	SourceTrust   string `gorm:"column:source_trust;not null"`
+	UpdatedAt     string `gorm:"column:updated_at;not null"`
+	ContentSHA256 string `gorm:"column:content_sha256;not null"`
+	L0Summary     string `gorm:"column:l0_summary;not null"`
+	L1Outline     string `gorm:"column:l1_outline;not null"`
+	CodeRefsJSON  string `gorm:"column:code_refs_json;not null;default:'[]'"`
+	IndexedAt     string `gorm:"column:indexed_at;not null"`
+}
+
+// TableName returns the SQLite table name for MemoryIndexMeta.
+func (MemoryIndexMeta) TableName() string {
+	return "memory_index_meta"
+}
+
+// MemoryChunk represents a code-fence-safe Markdown chunk indexed by
+// memory_chunks_fts.
+type MemoryChunk struct {
+	ID           int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	DocKey       string `gorm:"column:doc_key;not null"`
+	ScopeKind    string `gorm:"column:scope_kind;not null"`
+	ScopeID      string `gorm:"column:scope_id;not null"`
+	Topic        string `gorm:"column:topic;not null"`
+	Status       string `gorm:"column:status;not null"`
+	ChunkIndex   int64  `gorm:"column:chunk_index;not null"`
+	Heading      string `gorm:"column:heading;not null;default:''"`
+	RawText      string `gorm:"column:raw_text;not null"`
+	SearchTokens string `gorm:"column:search_tokens;not null"`
+}
+
+// TableName returns the SQLite table name for MemoryChunk.
+func (MemoryChunk) TableName() string {
+	return "memory_chunks"
+}
+
+// SessionChunk represents a derived transcript turn chunk indexed by
+// session_chunks_fts for Bot-isolated session history search.
+type SessionChunk struct {
+	ID           int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	SessionID    string `gorm:"column:session_id;not null"`
+	BotID        string `gorm:"column:bot_id;not null"`
+	SessionKind  string `gorm:"column:session_kind;not null"`
+	IsAutomation int64  `gorm:"column:is_automation;not null;default:0"`
+	NodeSeq      int64  `gorm:"column:node_seq;not null"`
+	Role         string `gorm:"column:role;not null"`
+	UpdatedAt    string `gorm:"column:updated_at;not null"`
+	RawText      string `gorm:"column:raw_text;not null"`
+	SearchTokens string `gorm:"column:search_tokens;not null"`
+}
+
+// TableName returns the SQLite table name for SessionChunk.
+func (SessionChunk) TableName() string {
+	return "session_chunks"
+}
+
+// MemoryEmbedding reserves optional vector embedding storage keyed by
+// memory_chunks.id.
+type MemoryEmbedding struct {
+	ChunkID          int64  `gorm:"column:chunk_id;primaryKey"`
+	ModelID          string `gorm:"column:model_id;not null"`
+	EmbedFingerprint string `gorm:"column:embed_fingerprint;not null"`
+	Dim              int64  `gorm:"column:dim;not null"`
+	VectorBlob       []byte `gorm:"column:vector_blob;not null"`
+	UpdatedAt        string `gorm:"column:updated_at;not null"`
+}
+
+// TableName returns the SQLite table name for MemoryEmbedding.
+func (MemoryEmbedding) TableName() string {
+	return "memory_embeddings"
 }
