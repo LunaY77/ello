@@ -136,9 +136,10 @@ type ConnectorStatusView struct {
 	Error           *string            `json:"error,omitempty"`
 }
 
-// NormalizedEvent is a canonical event synthesized from verified GitHub webhooks.
-// All external content is explicitly tagged with UntrustedBoundary=true so downstream
-// prompt builders keep user-authored text strictly separated from instructions.
+// NormalizedEvent is a canonical event synthesized from verified GitHub webhooks
+// or watch-pr polling transitions. All external content is explicitly tagged
+// with UntrustedBoundary=true so downstream prompt builders keep user-authored
+// text strictly separated from instructions.
 type NormalizedEvent struct {
 	EventType         string            `json:"event_type"`
 	Host              string            `json:"host"`
@@ -160,6 +161,67 @@ type NormalizedEvent struct {
 	Source            string            `json:"source"`
 	UntrustedBoundary bool              `json:"untrusted_boundary"`
 	Extra             map[string]string `json:"extra,omitempty"`
+	Wakeup            *WakeupContext    `json:"wakeup,omitempty"`
+}
+
+// WakeupContext bundles high-signal pull request status, failing CI check
+// details, and actionable review feedback attached to a NormalizedEvent when
+// waking a target session. All string fields inside WakeupContext originate from
+// external GitHub APIs or webhook payloads and remain strictly inside the
+// untrusted security fence after secret redaction.
+type WakeupContext struct {
+	PR                  WakeupPRSnapshot     `json:"pr"`
+	FailedChecks        []WakeupFailedCheck  `json:"failed_checks,omitempty"`
+	TotalFailedChecks   int                  `json:"total_failed_checks,omitempty"`
+	FailedChecksOmitted int                  `json:"failed_checks_omitted,omitempty"`
+	Reviews             []WakeupReviewDigest `json:"reviews,omitempty"`
+	TotalReviews        int                  `json:"total_reviews,omitempty"`
+	ReviewsOmitted      int                  `json:"reviews_omitted,omitempty"`
+	PartialDegraded     bool                 `json:"partial_degraded,omitempty"`
+	EventHeadSHA        string               `json:"event_head_sha,omitempty"`
+	StaleEventSHA       bool                 `json:"stale_event_sha,omitempty"`
+}
+
+// WakeupPRSnapshot captures pull request coordinates, HEAD SHA, lifecycle state,
+// and mergeability at wakeup time so woken sessions have immediate state context.
+type WakeupPRSnapshot struct {
+	Subject    string `json:"subject"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+	State      string `json:"state"`
+	Mergeable  string `json:"mergeable"`
+	HeadSHA    string `json:"head_sha,omitempty"`
+	BaseBranch string `json:"base_branch,omitempty"`
+}
+
+// WakeupFailedCheck describes one failing, timed-out, cancelled, or
+// action-required GitHub Check Run or Commit Status entry.
+type WakeupFailedCheck struct {
+	Name       string `json:"name"`
+	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"details_url,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+}
+
+// WakeupReviewDigest summarizes one CHANGES_REQUESTED review, inline review
+// comment, or unresolved review thread with optional path:line location.
+type WakeupReviewDigest struct {
+	Author   string `json:"author"`
+	State    string `json:"state"`
+	Location string `json:"location,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Body     string `json:"body,omitempty"`
+}
+
+// EnrichWakeupOptions configures credential resolution when collecting
+// supplemental pull request diagnostics on actionable wakeup events.
+type EnrichWakeupOptions struct {
+	AuthMode       AuthMode
+	AccountBinding *AccountBinding
+	Secrets        core.SecretStore
+	SecretRef      *string
+	AppID          string
+	InstallationID string
 }
 
 // WatchPRInput carries validated parameters for registering a one-shot PR watch.

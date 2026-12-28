@@ -40,9 +40,13 @@ type connectorInboundAutomationBridge struct {
 	closed              bool
 	nextWaiterID        uint64
 	activeCancels       map[uint64]context.CancelFunc
+	watchedRuns         map[string]struct{}
 	wg                  sync.WaitGroup
 	inboundMsgToSession *lru.Cache[string, string]
 	peerBotToSession    *lru.Cache[string, string]
+
+	needsYouMu sync.RWMutex
+	needsYou   *connectorNeedsYouCoordinator
 }
 
 var _ core.InboundSink = (*connectorInboundAutomationBridge)(nil)
@@ -67,9 +71,29 @@ func newConnectorInboundAutomationBridge(
 		authResolver:        authResolver,
 		drain:               drain,
 		activeCancels:       make(map[uint64]context.CancelFunc),
+		watchedRuns:         make(map[string]struct{}),
 		inboundMsgToSession: msgCache,
 		peerBotToSession:    peerCache,
 	}
+}
+
+func (b *connectorInboundAutomationBridge) setNeedsYouCoordinator(c *connectorNeedsYouCoordinator) {
+	if b == nil {
+		return
+	}
+	b.needsYouMu.Lock()
+	b.needsYou = c
+	b.needsYouMu.Unlock()
+}
+
+func (b *connectorInboundAutomationBridge) getNeedsYouCoordinator() *connectorNeedsYouCoordinator {
+	if b == nil {
+		return nil
+	}
+	b.needsYouMu.RLock()
+	c := b.needsYou
+	b.needsYouMu.RUnlock()
+	return c
 }
 
 // Close cancels and waits for any in-flight asynchronous reply deliveries.
@@ -120,14 +144,21 @@ func (b *connectorInboundAutomationBridge) HandleInbound(ctx context.Context, ms
 		}
 	}
 
-	routedBotID, routedSessionID, routed, routeErr := b.routeInboundChatMessage(ctx, msg)
+	routedBotID, routedSessionID, action, routed, routeErr := b.routeInboundChatMessage(ctx, msg)
 	if routeErr != nil {
 		return res, routeErr
 	}
 	if routed {
-		res.Action = "routed_session"
-		res.BotID = &routedBotID
-		res.SessionID = &routedSessionID
+		if action == "" {
+			action = "routed_session"
+		}
+		res.Action = action
+		if routedBotID != "" {
+			res.BotID = &routedBotID
+		}
+		if routedSessionID != "" {
+			res.SessionID = &routedSessionID
+		}
 	}
 	return res, nil
 }
@@ -135,30 +166,30 @@ func (b *connectorInboundAutomationBridge) HandleInbound(ctx context.Context, ms
 func (b *connectorInboundAutomationBridge) routeInboundChatMessage(
 	ctx context.Context,
 	msg core.InboundMessage,
-) (botID, sessionID string, routed bool, err error) {
+) (botID, sessionID, action string, routed bool, err error) {
 	if b.db == nil || b.sessions == nil || b.sessions.Scheduler() == nil || b.connectors == nil {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	if b.drain != nil && b.drain.IsDraining() {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	text := strings.TrimSpace(msg.Text)
 	if text == "" {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 
 	connRow, err := b.db.ReaderQuery.Connector.WithContext(ctx).
 		Where(b.db.ReaderQuery.Connector.ID.Eq(msg.ConnectorID)).
 		First()
 	if err != nil || connRow == nil || connRow.Enabled == 0 || strings.EqualFold(connRow.Kind, "github") {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 
 	aclRows, err := b.db.ReaderQuery.ConnectorBotACL.WithContext(ctx).
 		Where(b.db.ReaderQuery.ConnectorBotACL.ConnectorID.Eq(connRow.ID)).
 		Find()
 	if err != nil || len(aclRows) == 0 {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	allowedIDs := make([]string, len(aclRows))
 	for i, r := range aclRows {
@@ -174,34 +205,52 @@ func (b *connectorInboundAutomationBridge) routeInboundChatMessage(
 		).
 		Find()
 	if err != nil || len(allowedBots) == 0 {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	botsByID := make(map[string]*model.Bot, len(allowedBots))
 	for _, bot := range allowedBots {
 		botsByID[bot.ID] = bot
 	}
 
-	targetBot, quotedSID := b.resolveTargetBotAndQuotedSession(ctx, connRow, msg, allowedBots, botsByID)
-	if targetBot == nil {
-		return "", "", false, nil
-	}
-
 	whitelist, err := b.db.ReaderQuery.ConnectorWhitelist.WithContext(ctx).
 		Where(b.db.ReaderQuery.ConnectorWhitelist.ConnectorID.Eq(connRow.ID)).
 		Find()
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
+	}
+	if !isInboundPeerWhitelisted(msg.PeerID, whitelist) {
+		return "", "", "", false, nil
 	}
 	peerKind := resolveInboundPeerKind(msg, whitelist)
+
+	if needsYou := b.getNeedsYouCoordinator(); needsYou != nil {
+		nyBotID, nySessID, nyAction, handled, nyErr := needsYou.TryHandleInbound(
+			ctx, connRow, msg, allowedBots, botsByID, whitelist, peerKind,
+		)
+		if nyErr != nil {
+			return "", "", "", false, nyErr
+		}
+		if handled {
+			if nyAction == "" {
+				nyAction = needsYouActionResolved
+			}
+			return nyBotID, nySessID, nyAction, true, nil
+		}
+	}
+
+	targetBot, quotedSID := b.resolveTargetBotAndQuotedSession(ctx, connRow, msg, allowedBots, botsByID)
+	if targetBot == nil {
+		return "", "", "", false, nil
+	}
 	if cErr := core.EnforceInboundRoutingCompliance(
 		ctx, targetBot, msg.PeerID, peerKind, json.RawMessage(connRow.ConfigJSON), whitelist, b.authResolver,
 	); cErr != nil {
-		return "", "", false, cErr
+		return "", "", "", false, cErr
 	}
 
 	sessID, err := b.resolveOrCreateConnectorSession(ctx, connRow, msg, targetBot, quotedSID)
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	b.recordSessionMapping(connRow.ID, msg.PeerID, targetBot.ID, msg.MessageID, sessID)
 
@@ -226,11 +275,11 @@ func (b *connectorInboundAutomationBridge) routeInboundChatMessage(
 		if sub != nil {
 			sub.Close()
 		}
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 
 	b.spawnOutboundReplyWaiter(ctx, connRow.ID, msg, peerKind, sessID, subRes, sub)
-	return targetBot.ID, sessID, true, nil
+	return targetBot.ID, sessID, "routed_session", true, nil
 }
 
 func (b *connectorInboundAutomationBridge) spawnOutboundReplyWaiter(
@@ -249,6 +298,11 @@ func (b *connectorInboundAutomationBridge) spawnOutboundReplyWaiter(
 		return
 	}
 	waitCtx, cancelWait := context.WithCancel(context.WithoutCancel(ctx))
+	directRunID := ""
+	isQueued := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
+	if !isQueued && subRes.RunID != nil {
+		directRunID = strings.TrimSpace(*subRes.RunID)
+	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -257,6 +311,17 @@ func (b *connectorInboundAutomationBridge) spawnOutboundReplyWaiter(
 			sub.Close()
 		}
 		return
+	}
+	if directRunID != "" {
+		if _, exists := b.watchedRuns[directRunID]; exists {
+			b.mu.Unlock()
+			cancelWait()
+			if sub != nil {
+				sub.Close()
+			}
+			return
+		}
+		b.watchedRuns[directRunID] = struct{}{}
 	}
 	b.nextWaiterID++
 	waiterID := b.nextWaiterID
@@ -270,6 +335,9 @@ func (b *connectorInboundAutomationBridge) spawnOutboundReplyWaiter(
 			cancelWait()
 			b.mu.Lock()
 			delete(b.activeCancels, waiterID)
+			if directRunID != "" {
+				delete(b.watchedRuns, directRunID)
+			}
 			b.mu.Unlock()
 		}()
 		if sub != nil {

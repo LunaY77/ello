@@ -61,7 +61,7 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 	if trig.overridePrompt != nil && *trig.overridePrompt != "" {
 		promptBase = *trig.overridePrompt
 	}
-	rendered := RenderAutomationPrompt(promptBase, precheckOut, trig.eventName, trig.eventPayload, trig.eventTrust)
+	rendered := RenderAutomationPromptWithRedactor(promptBase, precheckOut, trig.eventName, trig.eventPayload, e.redactor, trig.eventTrust)
 
 	outcome, boundSID, boundRID, execErr := e.invokeAutomationExecutor(ctx, auto, botRow, trig, rendered, precheckOut)
 	if execErr != nil {
@@ -368,7 +368,7 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, 
 		if len(trust) > 0 {
 			verifiedTrust = trust[0]
 		}
-		rendered = RenderAutomationPrompt(wait.PromptNote, nil, evName, outcome, verifiedTrust)
+		rendered = RenderAutomationPromptWithRedactor(wait.PromptNote, nil, evName, outcome, e.redactor, verifiedTrust)
 	}
 	runCtx, cleanup, ok := e.registerAsyncRun(ctx)
 	if !ok {

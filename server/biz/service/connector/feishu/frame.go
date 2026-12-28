@@ -1,11 +1,14 @@
 package feishu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
@@ -28,7 +31,7 @@ type SDKFeishuSocketRunner struct {
 func (r *SDKFeishuSocketRunner) Run(ctx context.Context, params SocketParams) error {
 	eventHandler := dispatcher.NewEventDispatcher(params.VerificationToken, params.EncryptKey).
 		OnP2MessageReceiveV1(func(evCtx context.Context, event *larkim.P2MessageReceiveV1) error {
-			frame, ok := extractFrameFromSDKEvent(event)
+			frame, ok := ExtractFrameFromSDKEvent(event)
 			if !ok || params.OnFrame == nil {
 				return nil
 			}
@@ -74,7 +77,10 @@ func (r *SDKFeishuSocketRunner) Run(ctx context.Context, params SocketParams) er
 	return err
 }
 
-func extractFrameFromSDKEvent(event *larkim.P2MessageReceiveV1) (InboundFrame, bool) {
+// ExtractFrameFromSDKEvent converts an official Lark Go SDK P2MessageReceiveV1
+// event into an InboundFrame, preserving both OpenID-to-name mentions and
+// Feishu text placeholder keys (e.g., "@_user_1" -> "DeployBot").
+func ExtractFrameFromSDKEvent(event *larkim.P2MessageReceiveV1) (InboundFrame, bool) {
 	if event == nil || event.Event == nil || event.Event.Sender == nil || event.Event.Message == nil {
 		return InboundFrame{}, false
 	}
@@ -84,9 +90,22 @@ func extractFrameFromSDKEvent(event *larkim.P2MessageReceiveV1) (InboundFrame, b
 		return InboundFrame{}, false
 	}
 	mentions := make(map[string]string, len(msg.Mentions))
+	mentionKeys := make(map[string]string, len(msg.Mentions))
 	for _, m := range msg.Mentions {
-		if m != nil && m.Id != nil && m.Id.OpenId != nil && m.Name != nil {
-			mentions[*m.Id.OpenId] = *m.Name
+		if m == nil {
+			continue
+		}
+		name := strings.TrimSpace(core.DerefString(m.Name))
+		if name == "" {
+			continue
+		}
+		if m.Id != nil && m.Id.OpenId != nil {
+			if oid := strings.TrimSpace(*m.Id.OpenId); oid != "" {
+				mentions[oid] = name
+			}
+		}
+		if key := strings.TrimSpace(core.DerefString(m.Key)); key != "" {
+			mentionKeys[key] = name
 		}
 	}
 	return InboundFrame{
@@ -98,7 +117,19 @@ func extractFrameFromSDKEvent(event *larkim.P2MessageReceiveV1) (InboundFrame, b
 		ParentID:     core.DerefString(msg.ParentId),
 		Content:      core.DerefString(msg.Content),
 		Mentions:     mentions,
+		MentionKeys:  mentionKeys,
 	}, true
+}
+
+// ParseFeishuReceiveEventJSON parses a raw Feishu Open Platform
+// im.message.receive_v1 event JSON payload into an InboundFrame using the
+// official Lark SDK schema, preserving message.mentions[].key placeholders.
+func ParseFeishuReceiveEventJSON(raw []byte) (InboundFrame, bool) {
+	var ev larkim.P2MessageReceiveV1
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return InboundFrame{}, false
+	}
+	return ExtractFrameFromSDKEvent(&ev)
 }
 
 // ParseFeishuInboundFrame converts a Feishu event frame into a normalized
@@ -121,7 +152,7 @@ func ParseFeishuInboundFrame(connectorID string, frame InboundFrame, now time.Ti
 	} else if peerID == "" {
 		peerID = senderOpenID
 	}
-	text, ok := extractFeishuContentText(msgType, frame.Content, frame.Mentions)
+	text, ok := extractFeishuContentText(msgType, frame.Content, frame.MentionKeys, frame.Mentions)
 	if !ok {
 		return core.InboundMessage{}, false
 	}
@@ -149,7 +180,7 @@ func ParseFeishuInboundFrame(connectorID string, frame InboundFrame, now time.Ti
 	}, true
 }
 
-func extractFeishuContentText(msgType, rawContent string, mentions map[string]string) (string, bool) {
+func extractFeishuContentText(msgType, rawContent string, mentionKeys, mentions map[string]string) (string, bool) {
 	trimmed := strings.TrimSpace(rawContent)
 	if msgType == "text" {
 		if trimmed == "" {
@@ -161,7 +192,7 @@ func extractFeishuContentText(msgType, rawContent string, mentions map[string]st
 		if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
 			return "", false
 		}
-		return payload.Text, true
+		return resolveFeishuTextMentionKeys(payload.Text, mentionKeys, mentions), true
 	}
 	if msgType == "post" {
 		if trimmed == "" {
@@ -170,6 +201,104 @@ func extractFeishuContentText(msgType, rawContent string, mentions map[string]st
 		return extractFeishuPostText(trimmed, mentions)
 	}
 	return fmt.Sprintf("[unsupported message_type: %s]", msgType), true
+}
+
+// resolveFeishuTextMentionKeys replaces Feishu text mention placeholders
+// (e.g. "@_user_1" -> "@DeployBot") in a single left-to-right pass ordered by
+// descending placeholder length with token-boundary verification so "@_user_1"
+// never partially rewrites "@_user_10" and display names containing placeholder
+// text are never double-substituted.
+func resolveFeishuTextMentionKeys(text string, mentionKeys, mentions map[string]string) string {
+	if text == "" || (len(mentionKeys) == 0 && len(mentions) == 0) {
+		return text
+	}
+	type replacementEntry struct {
+		key  string
+		repl string
+	}
+	merged := make(map[string]string, len(mentionKeys)+len(mentions))
+	for k, name := range mentions {
+		cleanKey := strings.TrimSpace(k)
+		cleanName := strings.TrimSpace(name)
+		if strings.HasPrefix(cleanKey, "@") && cleanName != "" {
+			merged[cleanKey] = cleanName
+		}
+	}
+	for k, name := range mentionKeys {
+		cleanKey := strings.TrimSpace(k)
+		cleanName := strings.TrimSpace(name)
+		if cleanKey != "" && cleanName != "" {
+			merged[cleanKey] = cleanName
+		}
+	}
+	if len(merged) == 0 {
+		return text
+	}
+	entries := make([]replacementEntry, 0, len(merged))
+	for k, name := range merged {
+		repl := name
+		if !strings.HasPrefix(repl, "@") {
+			repl = "@" + repl
+		}
+		entries = append(entries, replacementEntry{key: k, repl: repl})
+	}
+	slices.SortFunc(entries, func(a, b replacementEntry) int {
+		if c := cmp.Compare(len(b.key), len(a.key)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.key, b.key)
+	})
+
+	var b strings.Builder
+	lastCopied := 0
+	for i := 0; i < len(text); {
+		matched := false
+		for _, ent := range entries {
+			if !strings.HasPrefix(text[i:], ent.key) {
+				continue
+			}
+			end := i + len(ent.key)
+			if !isFeishuMentionPlaceholderBoundary(ent.key, text, end) {
+				continue
+			}
+			if b.Len() == 0 {
+				b.Grow(len(text) + 32)
+			}
+			b.WriteString(text[lastCopied:i])
+			b.WriteString(ent.repl)
+			i = end
+			lastCopied = end
+			matched = true
+			break
+		}
+		if !matched {
+			_, w := utf8.DecodeRuneInString(text[i:])
+			if w <= 0 {
+				w = 1
+			}
+			i += w
+		}
+	}
+	if lastCopied == 0 {
+		return text
+	}
+	b.WriteString(text[lastCopied:])
+	return b.String()
+}
+
+func isFeishuMentionPlaceholderBoundary(key, text string, end int) bool {
+	if end >= len(text) || len(key) == 0 {
+		return true
+	}
+	lastKeyByte := key[len(key)-1]
+	if !isASCIIWordByte(lastKeyByte) {
+		return true
+	}
+	return !isASCIIWordByte(text[end])
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 type feishuIncomingPostNode struct {

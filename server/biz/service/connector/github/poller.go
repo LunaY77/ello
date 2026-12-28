@@ -335,6 +335,14 @@ func (p *WatchPoller) pollTarget(ctx context.Context, key watchTargetKey, now ti
 	if len(events) == 0 {
 		return snapshotMateriallyChanged(prevSnap, hadPrev, res.Snapshot), nil
 	}
+	events = p.svc.EnrichEventsForWakeup(ctx, events, EnrichWakeupOptions{
+		AuthMode:       p.cfg.AuthMode,
+		AccountBinding: p.cfg.AccountBinding,
+		Secrets:        p.cfg.Secrets,
+		SecretRef:      p.cfg.SecretRef,
+		AppID:          p.cfg.AppID,
+		InstallationID: p.cfg.InstallationID,
+	})
 	if p.cfg.OnEvent != nil {
 		for _, ev := range events {
 			if evErr := p.cfg.OnEvent(ctx, ev); evErr != nil {
