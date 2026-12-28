@@ -47,7 +47,7 @@ function PromptContextTabStoryHost({
     if (longUnbrokenLine) {
       backend.souls[SEED_BOT_IDS.devLead] = [
         '# lead — 工程总控与交付协调者',
-        'Workspace root: /Users/alandchen/Documents/Code/ello/worktrees/288-prompt-context-tab/client/packages/app/src/features/workspace-panel/components/PromptContextTab.tsx',
+        'Workspace root: /workspace/ello/client/packages/app/src/features/workspace-panel/components/PromptContextTab.tsx',
         '',
         '## 协作原则',
         '- 前后端并行前先锁定接口契约，避免返工。',

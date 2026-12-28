@@ -1,7 +1,7 @@
 # 研发流程、代码品质与三层真机验证 SOP
 
 本文档规定 Ello 全仓的受控文件追踪边界、隔离 Worktree 分支与 PR 流程、Go 子包内聚与前端质量红线、测试卫生纪律，以及 L1/L2/L3 三层真实二进制验证与发版终验标准。
-- **适用范围**：全仓 `idl/`、`server/`、`cli/`、`client/`、`integrations/`、`skills/ello/`、`docs/` 与 `.github/workflows/`
+- **适用范围**：全仓 `idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`docs/` 与 `.github/workflows/`
 - **关联文档**：[工程基础](../architecture/engineering.md) · [前端测试与调试手册](frontend-testing-and-debugging.md) · [Go 后端与 CLI 规范](../../server/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](../../DESIGN.md)
 
 ---
@@ -11,8 +11,8 @@
 ### 1.1 受控资产与本地草稿隔离
 
 - **受 Git 追踪的权威资产**：
-  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（覆盖 `go.work`、`idl/**`、`docs/openapi.json`、`server/**`、`cli/**`、`skills/**`、`skills-src/**`、`resources/skills/**`，在 Linux / Windows 双平台运行 `golangci-lint` 2.x、`golangci-lint fmt --diff`、`go test -race`、L1 真机回归及 `bash server/script/check_arch.sh`）；
-  - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills-src/`、`skills/`、`resources/skills/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（34 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
+  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（覆盖 `go.work`、`idl/**`、`docs/openapi.json`、`server/**`、`cli/**`、`skills/**`、`skills-src/**`、`resources/skills/**`，在 Linux / Windows 双平台运行 `golangci-lint` 2.x、`golangci-lint fmt --diff`、`go test -race`、L1 真机回归及 `bash server/script/check_arch.sh`）；
+  - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills-src/`、`skills/`、`resources/skills/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（34 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
 - **严禁提交的本地工作目录（已列入 `.gitignore`）**：
   - `docs/research/`、`docs/.scratch/`、`docs/implementation/`、`design/mockups/`；仓库不设 `adr/` 目录。任何自动化工具或脚本均不得触碰未入库的本地调研目录。
 

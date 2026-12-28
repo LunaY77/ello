@@ -499,7 +499,7 @@ export const WorstCaseNarrow360px: Story = {
           kind: 'tool',
           tool: tool('w-cmd-2', {
             subject:
-              'cat /Users/alandchen/Documents/Code/ello/client/packages/app/src/features/session/components/transcript/ProcessTimeline.tsx',
+              'cat /workspace/ello/client/packages/app/src/features/session/components/transcript/ProcessTimeline.tsx',
             status: 'running',
             exitCode: null,
           }),

@@ -1,6 +1,6 @@
 # Ello 全仓开发约束
 
-本文件定义 Ello 全仓（`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/` 与 `docs/`）的架构边界、编码准则与提交验证门禁。
+本文件定义 Ello 全仓（`idl/`、`server/`、`cli/`、`client/`、`skills/ello/` 与 `docs/`）的架构边界、编码准则与提交验证门禁。
 - **专项规范**：[Go 后端工程规范](server/AGENTS.md) · [独立 Go CLI 规范](cli/AGENTS.md) · [Client 开发规范](client/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](DESIGN.md)
 - **文档与流程**：[全仓文档总导航](docs/README.md) · [研发流程与三层真机验证 SOP](docs/sop/development-and-qa.md)
 
@@ -51,7 +51,7 @@
 
 ## 4. 完成条件（静态门禁与 L1 / L2 / L3 三层真机验证）
 
-- **离线静态与单测门禁**：`make check` 全部通过（`go-check` + `client-check` + `magpie-check`），`bash server/script/check_arch.sh` 零违规，且 `make openapi` 与前端 `gen:api` 零未提交差异。
+- **离线静态与单测门禁**：`make check` 全部通过（`go-check` + `client-check`），`bash server/script/check_arch.sh` 零违规，且 `make openapi` 与前端 `gen:api` 零未提交差异。
 - **三层 Live Test 标准**（所有真实进程测试均在隔离 `ELLO_HOME` 下执行，绝不覆写宿主机 `~/.ello`、`~/.claude`、`~/.codex`，并在 PR 中记录真实输出与精确 PID 清场证明）：
   - **`L1` 无模型双二进制回归**：编译真实 `ello-server` 与 `ello` CLI，运行零 Mock 的真实 HTTP/SSE/CLI 回归（本地与双平台 CI 必跑；前端全栈 Playwright 通过 `./scripts/run-smoke.sh` / `make app-go-e2e` 对接编译版 `ello-server` + 本地 `MockOpenAIServer`）。
   - **`L2` 按需真模型本地实测**：通过 `ELLO_LIVE_LLM=1` 只读复用宿主机凭证运行真实模型链路，改动 Harness / Agent / Runtime / Prompt / 权限时必跑。

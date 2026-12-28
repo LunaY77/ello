@@ -1,6 +1,6 @@
 # 配置加载、错误码规范、全链路脱敏与可观测性
 
-本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` **35 项规范 `domain.reason` 错误码**与顶层扁平 RFC 9457（`application/problem+json`）错误信封、全 HTTP 响应头 `X-Request-ID` / `X-Trace-ID`、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/`、`deploy/` 与 `integrations/magpie/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
+本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` **35 项规范 `domain.reason` 错误码**与顶层扁平 RFC 9457（`application/problem+json`）错误信封、全 HTTP 响应头 `X-Request-ID` / `X-Trace-ID`、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/` 与 `deploy/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
 
 ---
 
@@ -214,8 +214,8 @@ flowchart TD
 - **在线探针**：`GET /v1/observability/status` 实时返回脱敏后的追踪器状态（当前 `exporter`、`content_policy`、已净化的 `langfuse_base_url`，以及 `ExportHealth` 累计的 `exported_spans / failed_exports / dropped_spans / last_error`）；
 - **离线报表导出**：`ello-server telemetry export --format json|jsonl|csv --since 2026-12-01 --until 2026-12-20 --output report.jsonl` 直接以只读方式从 SQLite 导出指定窗口内的脱敏运行与成本明细。
 
-### 4.3 常驻部署模板与外围集成参考
+### 4.3 常驻部署模板与动态模型清单
 
 - **Docker 与本地 Langfuse v4（`deploy/docker/`）**：提供容器化运行镜像构建及仅绑定回环 `127.0.0.1:3000` 的 `compose.langfuse.yaml` 本地观测栈；
 - **macOS `launchd` 与 Linux `systemd`（`deploy/launchd/`、`deploy/systemd/`）**：提供开机自启、崩溃自动拉起与标准日志轮转模板，适用于无人值守主控机（`ello-server serve`）或跨主机执行节点（`ello-node start`）；
-- **Magpie 模型清单联动（`integrations/magpie/`）**：轻量 ESM 集成模块，通过原子更新 `~/.ello/models.json` 与控制面实时同步外部模型路由清单。
+- **动态模型清单热加载（`$ELLO_HOME/models.json`）**：控制面按标准 JSON 清单契约（`default`、`base_url`、`api_key`、`models`）监测常规文件变更并实时热加载外部 OpenAI 兼容网关模型目录。
