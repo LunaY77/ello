@@ -168,8 +168,10 @@ export interface ConnectScreenProps {
   canGoBack?: boolean;
   /** 401「重新配对」时携带原主机书签 ID，配对成功后原地更新该主机位。 */
   replaceProfileId?: string;
-  /** 仅用于测试/Storybook 注入配对链接初始值。 */
+  /** 预填配对链接初始值（供 `ello://pair?...` 协议深链、测试与 Storybook 透传）。 */
   initialPairingUri?: string;
+  /** 递增序号，确保重复点击同一条 `ello://pair` 链接时仍重新预填连接页。 */
+  pairingUriNonce?: number;
   /** 仅用于测试/Storybook 默认展开手动填写面板。 */
   defaultManualOpen?: boolean;
   /** 仅用于测试注入自定义配对换发 fetch。 */
@@ -188,6 +190,7 @@ export function ConnectScreen({
   canGoBack = false,
   replaceProfileId,
   initialPairingUri = '',
+  pairingUriNonce,
   defaultManualOpen = false,
   pairingFetch,
 }: ConnectScreenProps) {
@@ -233,6 +236,15 @@ export function ConnectScreen({
       probeControllerRef.current?.abort();
     };
   }, []);
+
+  // 响应运行时到达的 `ello://pair?...` 协议深链：完整保留 e/c/fp/r/x 参数并即时触发预览核验。
+  useEffect(() => {
+    const nextUri = initialPairingUri.trim();
+    if (!nextUri) return;
+    setPairUri(nextUri);
+    setError(null);
+    setManualOpen(false);
+  }, [initialPairingUri, pairingUriNonce]);
 
   useEffect(() => {
     if (!credentials.localAvailable || !isElectronDesktop()) return;

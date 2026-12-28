@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveCanonicalSettingsTab } from '../model/settings-tabs';
 
@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ApiClient } from '@/lib/api';
+import type { DesktopUpdateStatus, ElloDesktopBridge } from '@/lib/desktop';
 import { SHORTCUTS, shortcutText } from '@/lib/keymap';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
@@ -732,5 +733,80 @@ describe('General, Appearance, Workspaces, Shortcuts & Responsive shell', () => 
       );
     });
     engView.unmount();
+  });
+});
+
+describe('GeneralSection live update status sync and manual update check', () => {
+  afterEach(() => {
+    delete window.elloDesktop;
+  });
+
+  it('subscribes to live update pushes and supports explicit manual update checks in About', async () => {
+    const user = userEvent.setup();
+    const listeners = new Set<(status: DesktopUpdateStatus) => void>();
+    const checkForUpdates = vi.fn<() => Promise<DesktopUpdateStatus>>(() =>
+      Promise.resolve({
+        currentVersion: '0.1.0',
+        latestVersion: '0.1.0',
+        updateAvailable: false,
+        releaseUrl: 'https://github.com/LunaY77/ello/releases/tag/v0.1.0',
+        checkedAt: '2026-12-27T08:00:00.000Z',
+      }),
+    );
+
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'darwin',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      setKeepAwake: vi.fn((enabled: boolean) => Promise.resolve({ enabled })),
+      setQuitHold: vi.fn((enabled: boolean) => Promise.resolve({ enabled })),
+      getUpdateStatus: vi.fn(() =>
+        Promise.resolve({
+          currentVersion: '0.1.0',
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: null,
+          checkedAt: null,
+        }),
+      ),
+      checkForUpdates,
+      onUpdateStatus: vi.fn((cb: (status: DesktopUpdateStatus) => void) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+        };
+      }),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+
+    render(<GeneralSection />);
+    const checkBtn = await screen.findByTestId(
+      'general-about-check-updates-btn',
+    );
+    expect(
+      screen.getByTestId('general-about-current-version'),
+    ).toHaveTextContent('v0.1.0');
+
+    // 手动触发检查 -> 展示「已是最新」
+    await user.click(checkBtn);
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('已是最新')).toBeInTheDocument();
+
+    // 后台推送发现更新 -> 无需重新打开设置页即实时渲染下载入口
+    act(() => {
+      for (const cb of listeners) {
+        cb({
+          currentVersion: '0.1.0',
+          latestVersion: '0.2.0',
+          updateAvailable: true,
+          releaseUrl: 'https://github.com/LunaY77/ello/releases/tag/v0.2.0',
+          checkedAt: '2026-12-27T08:05:00.000Z',
+        });
+      }
+    });
+
+    expect(
+      await screen.findByTestId('general-about-update-link'),
+    ).toHaveTextContent('v0.2.0');
   });
 });

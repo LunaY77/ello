@@ -20,7 +20,11 @@ import {
 } from '../model/credentials';
 
 import { ApiClient, normalizeBaseUrl } from '@/lib/api';
-import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
+import {
+  createProxyFetch,
+  isElectronDesktop,
+  subscribeDesktopDeepLinks,
+} from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { pickText } from '@/lib/i18n';
 import { logger } from '@/lib/logger';
@@ -101,10 +105,18 @@ export function ConnectionProvider({
     token: string;
     epoch: number;
   } | null>(null);
+  const targetRef = useRef(target);
+  targetRef.current = target;
   const [setup, setSetup] = useState<Extract<Boot, { kind: 'setup' }> | null>(
     null,
   );
   const [session, setSession] = useState<ConnectionSession | null>(null);
+  const pairingUriNonceRef = useRef(0);
+  const [pendingRouteDeepLinks, setPendingRouteDeepLinks] = useState<string[]>(
+    [],
+  );
+  const pendingRouteDeepLinksRef = useRef<string[]>([]);
+  pendingRouteDeepLinksRef.current = pendingRouteDeepLinks;
 
   useEffect(() => {
     const prefs = getPrefsState();
@@ -115,7 +127,11 @@ export function ConnectionProvider({
       prefs.connection ??
       (activeProfile ? hostProfileToConnection(activeProfile) : null);
     if (!saved) {
-      setSetup({ kind: 'setup', error: null, previous: null });
+      setSetup((prev) =>
+        prev?.initialPairingUri
+          ? { ...prev, previous: null }
+          : { kind: 'setup', error: null, previous: null },
+      );
       return;
     }
     const resolvedProfileId = resolveProfileIdForConnection(saved);
@@ -134,16 +150,25 @@ export function ConnectionProvider({
         } else if (resolved.kind === 'token') {
           setTarget({ connection: saved, token: resolved.token, epoch: 0 });
         } else {
-          setSetup({ kind: 'setup', error: null, previous: saved });
+          setSetup((prev) =>
+            prev?.initialPairingUri
+              ? { ...prev, previous: saved }
+              : { kind: 'setup', error: null, previous: saved },
+          );
         }
       },
       (error: unknown) => {
         if (cancelled) return;
-        setSetup({
-          kind: 'setup',
-          error: describeError(error, getPrefsState().locale),
-          previous: saved,
-        });
+        const described = describeError(error, getPrefsState().locale);
+        setSetup((prev) =>
+          prev?.initialPairingUri
+            ? { ...prev, previous: saved }
+            : {
+                kind: 'setup',
+                error: described,
+                previous: saved,
+              },
+        );
       },
     );
     return () => {
@@ -334,20 +359,69 @@ export function ConnectionProvider({
   );
 
   const openAddHost = useCallback(
-    (options?: { replaceProfileId?: string }) => {
-      const currentConn = target?.connection ?? getPrefsState().connection;
-      setSetup({
+    (options?: { replaceProfileId?: string; initialPairingUri?: string }) => {
+      const currentTarget = targetRef.current;
+      const currentConn =
+        currentTarget?.connection ?? getPrefsState().connection;
+      const trimmedPairingUri = options?.initialPairingUri?.trim();
+      const nextNonce = trimmedPairingUri
+        ? (pairingUriNonceRef.current += 1)
+        : undefined;
+      setSetup((prev) => ({
         kind: 'setup',
         error: null,
-        previous: currentConn,
-        canGoBack: Boolean(target && !options?.replaceProfileId),
+        previous: currentConn ?? prev?.previous ?? null,
+        canGoBack: Boolean(currentTarget && !options?.replaceProfileId),
         ...(options?.replaceProfileId
           ? { replaceProfileId: options.replaceProfileId }
           : {}),
-      });
+        ...(trimmedPairingUri
+          ? {
+              initialPairingUri: trimmedPairingUri,
+              pairingUriNonce: nextNonce,
+            }
+          : {}),
+      }));
     },
-    [target],
+    [],
   );
+
+  const consumePendingRouteDeepLinks = useCallback((): string[] => {
+    const queued = pendingRouteDeepLinksRef.current;
+    if (queued.length === 0) {
+      return [];
+    }
+    pendingRouteDeepLinksRef.current = [];
+    setPendingRouteDeepLinks([]);
+    return [...queued];
+  }, []);
+
+  // 全生命周期监听桌面主进程转发的 `ello://` 协议深链：
+  // - `ello://pair?...` 在未连接、离线重试、401 吊销与已连接态下均立即打开配对页并完整透传参数；
+  // - 其余路由型深链暂存至有界队列，待连接就绪 `RootRoute` 挂载后统一消费跳转。
+  useEffect(() => {
+    if (!isElectronDesktop()) return undefined;
+    return subscribeDesktopDeepLinks((rawUrl) => {
+      const trimmed = rawUrl.trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return;
+      }
+      if (parsed.protocol !== 'ello:') return;
+      if (parsed.hostname.toLowerCase() === 'pair') {
+        openAddHost({ initialPairingUri: trimmed });
+        return;
+      }
+      setPendingRouteDeepLinks((prev) => {
+        const next =
+          prev.length >= 16 ? [...prev.slice(1), trimmed] : [...prev, trimmed];
+        pendingRouteDeepLinksRef.current = next;
+        return next;
+      });
+    });
+  }, [openAddHost]);
 
   const cancelAddHost = useCallback(() => {
     if (target) {
@@ -440,6 +514,8 @@ export function ConnectionProvider({
       switchProfile,
       openAddHost,
       cancelAddHost,
+      pendingRouteDeepLinks,
+      consumePendingRouteDeepLinks,
       probe,
       disconnect,
     }),
@@ -450,6 +526,8 @@ export function ConnectionProvider({
       switchProfile,
       openAddHost,
       cancelAddHost,
+      pendingRouteDeepLinks,
+      consumePendingRouteDeepLinks,
       probe,
       disconnect,
     ],

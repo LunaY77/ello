@@ -7,7 +7,9 @@ package commands
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
@@ -19,8 +21,12 @@ import (
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
-// Version is overridden via ldflags at release build time.
-var Version = "0.1.0"
+// Build metadata injected at release build time via -ldflags.
+var (
+	Version   = "0.1.0"
+	Commit    = "dev"
+	BuildTime = "unknown"
+)
 
 // ExitError re-exports clictx.ExitError so cli/cmd/ello and callers can inspect
 // semantic exit codes from commands.Execute without changing import paths.
@@ -33,6 +39,7 @@ type GlobalFlags = clictx.GlobalFlags
 // compact deterministic JSON to stdout and flat RFC 9457 ProblemDetail payloads
 // to stderr with global 7-tier semantic exit codes.
 func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
+	cleanupCurrentExecutableOldBackup()
 	root, rt := newRootCmdWithRuntime(out, errOut)
 	if in != nil {
 		root.SetIn(in)
@@ -68,16 +75,24 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *clictx.Runti
 		BaseURL:  clictx.DefaultControlPlaneURL,
 		JSONMode: true,
 	}
-	rt := clictx.NewRuntime(out, errOut, flags, Version)
+	rt := clictx.NewRuntime(out, errOut, flags, Version).WithBuildMeta(Commit, BuildTime)
 
 	root := &cobra.Command{
 		Use:           "ello",
 		Short:         "Ello AX-First control-plane CLI (compact JSON)",
+		Version:       rt.Version(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
 	root.SetErr(errOut)
+	root.SetVersionTemplate(fmt.Sprintf(
+		"ello {{.Version}} (commit %s, built %s, %s/%s)\n",
+		rt.Commit(),
+		rt.BuildTime(),
+		runtime.GOOS,
+		runtime.GOARCH,
+	))
 	root.CompletionOptions.DisableDefaultCmd = true
 
 	pf := root.PersistentFlags()
@@ -97,6 +112,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *clictx.Runti
 	workbench.Register(root, rt)
 	automation.Register(root, rt)
 	system.Register(root, rt)
+	root.AddCommand(newUpgradeCmd(rt))
 
 	enforceStrictSubcommandGroups(root)
 	return root, rt

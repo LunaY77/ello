@@ -88,6 +88,11 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     setLocale: defineInvokeRoute('ello:desktop:set-locale'),
     setUnreadBadge: defineInvokeRoute('ello:desktop:set-unread-badge'),
     setZoomFactor: defineInvokeRoute('ello:desktop:set-zoom-factor'),
+    getUpdateStatus: defineInvokeRoute('ello:desktop:get-update-status'),
+    checkForUpdates: defineInvokeRoute('ello:desktop:check-for-updates'),
+    consumePendingDeepLinks: defineInvokeRoute(
+      'ello:desktop:consume-deep-links',
+    ),
   });
 
 /** 全部受控主进程推送事件 IPC 路由注册表（与 `DesktopEventMap` 编译期双向锁死）。 */
@@ -115,6 +120,8 @@ export const DESKTOP_EVENT_ROUTES: Readonly<DesktopEventMap> =
       'ello:desktop:event:notification-click',
     ),
     eventNavHistory: defineEventRoute('ello:desktop:event:nav-history'),
+    eventDeepLink: defineEventRoute('ello:desktop:event:deep-link'),
+    eventUpdateStatus: defineEventRoute('ello:desktop:event:update-status'),
   });
 
 /** 桌面端主进程、Preload 与渲染器共享的全部 IPC 通道常量（唯一事实源）。 */
@@ -156,6 +163,10 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   setLocale: DESKTOP_INVOKE_ROUTES.setLocale.channel,
   setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
   setZoomFactor: DESKTOP_INVOKE_ROUTES.setZoomFactor.channel,
+  getUpdateStatus: DESKTOP_INVOKE_ROUTES.getUpdateStatus.channel,
+  checkForUpdates: DESKTOP_INVOKE_ROUTES.checkForUpdates.channel,
+  consumePendingDeepLinks:
+    DESKTOP_INVOKE_ROUTES.consumePendingDeepLinks.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
   eventHandoffRequired: DESKTOP_EVENT_ROUTES.eventHandoffRequired.channel,
   eventTabUpdated: DESKTOP_EVENT_ROUTES.eventTabUpdated.channel,
@@ -169,6 +180,8 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   eventProxySse: DESKTOP_EVENT_ROUTES.eventProxySse.channel,
   eventNotificationClick: DESKTOP_EVENT_ROUTES.eventNotificationClick.channel,
   eventNavHistory: DESKTOP_EVENT_ROUTES.eventNavHistory.channel,
+  eventDeepLink: DESKTOP_EVENT_ROUTES.eventDeepLink.channel,
+  eventUpdateStatus: DESKTOP_EVENT_ROUTES.eventUpdateStatus.channel,
 });
 
 /** Electron 桌面渲染进程允许的最小与最大缩放倍率（对应 12–18px 字号区间及适度裕量）。 */
@@ -291,6 +304,9 @@ export function createElloDesktopBridge(
     setThemeSource: (theme) => invoke('setThemeSource', theme),
     setLocale: (locale) => invoke('setLocale', locale),
     setUnreadBadge: (request) => invoke('setUnreadBadge', request),
+    getUpdateStatus: () => invoke('getUpdateStatus'),
+    checkForUpdates: () => invoke('checkForUpdates'),
+    consumePendingDeepLinks: () => invoke('consumePendingDeepLinks'),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>
       subscribe('eventHandoffRequired', listener),
@@ -306,6 +322,8 @@ export function createElloDesktopBridge(
     onNotificationClick: (listener) =>
       subscribe('eventNotificationClick', listener),
     onNavHistory: (listener) => subscribe('eventNavHistory', listener),
+    onDeepLink: (listener) => subscribe('eventDeepLink', listener),
+    onUpdateStatus: (listener) => subscribe('eventUpdateStatus', listener),
   };
 
   return Object.freeze(bridge);

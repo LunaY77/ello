@@ -38,6 +38,57 @@ func execServerCLI(args ...string) (string, error) {
 	return stdout.String(), err
 }
 
+func TestElloServerCLIVersionMetadata(t *testing.T) {
+	meta := buildMeta{
+		Version:   "0.2.0-test",
+		Commit:    "deadbeef",
+		BuildTime: "2026-12-27T00:00:00Z",
+	}
+
+	for _, flagArg := range []string{"--version", "-v"} {
+		var stdout, stderr bytes.Buffer
+		cmd := newCLIWithMeta(meta, &stdout, &stderr)
+		cmd.SetArgs([]string{flagArg})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%s failed: %v (stderr=%s)", flagArg, err, stderr.String())
+		}
+		got := stdout.String()
+		if !strings.Contains(got, "0.2.0-test") || !strings.Contains(got, "deadbeef") || !strings.Contains(got, "2026-12-27T00:00:00Z") {
+			t.Fatalf("unexpected %s output: %q", flagArg, got)
+		}
+	}
+
+	var plainOut, plainErr bytes.Buffer
+	plainCmd := newCLIWithMeta(meta, &plainOut, &plainErr)
+	plainCmd.SetArgs([]string{"version"})
+	if err := plainCmd.Execute(); err != nil {
+		t.Fatalf("version subcommand failed: %v", err)
+	}
+	if !strings.Contains(plainOut.String(), "ello-server 0.2.0-test") || !strings.Contains(plainOut.String(), "deadbeef") {
+		t.Fatalf("unexpected plain version output: %q", plainOut.String())
+	}
+
+	var jsonOut, jsonErr bytes.Buffer
+	jsonCmd := newCLIWithMeta(meta, &jsonOut, &jsonErr)
+	jsonCmd.SetArgs([]string{"version", "--json"})
+	if err := jsonCmd.Execute(); err != nil {
+		t.Fatalf("version --json failed: %v", err)
+	}
+	var parsed versionOutput
+	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode version --json: %v (raw=%s)", err, jsonOut.String())
+	}
+	if !parsed.OK ||
+		parsed.Binary != "ello-server" ||
+		parsed.Version != "0.2.0-test" ||
+		parsed.Commit != "deadbeef" ||
+		parsed.BuildTime != "2026-12-27T00:00:00Z" ||
+		parsed.OS != runtime.GOOS ||
+		parsed.Arch != runtime.GOARCH {
+		t.Fatalf("unexpected version --json payload: %+v", parsed)
+	}
+}
+
 func TestElloServerCLIMigrateAndOfflineDevicesSubcommands(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

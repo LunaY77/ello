@@ -291,6 +291,20 @@ export interface DesktopTitlebarDoubleClickResult {
   action: 'maximize' | 'unmaximize' | 'minimize' | 'none';
 }
 
+/** 桌面端轻量无证书友好的 GitHub Release 版本检测只读快照。 */
+export interface DesktopUpdateStatus {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  checkedAt: string | null;
+}
+
+/** 主进程捕获并严格校验后的 `ello://` 自定义协议深链事件载荷。 */
+export interface DesktopDeepLinkEvent {
+  url: string;
+}
+
 /** 最小 `ipcRenderer` 结构子集，供 Preload 桥接工厂在不依赖 Electron 类型包的条件下使用。 */
 export interface DesktopIpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;

@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { useConnection } from '../model/context';
 import { LocalAddressError, loadToken } from '../model/credentials';
 import {
   b64urlEncodeNoPad,
@@ -809,5 +810,119 @@ describe('ConnectionGate multi-host / pairing / 401 flows', () => {
       source: 'manual',
       baseUrl: pairedLoopbackUrl,
     });
+  });
+
+  it('prefills full ello://pair URI params in disconnected ConnectScreen and queues non-pair route deep links until connected', async () => {
+    const user = userEvent.setup();
+    const endpoint = 'http://100.64.12.8:8765';
+    const encodedEndpoint = b64urlEncodeNoPad(
+      new TextEncoder().encode(endpoint),
+    );
+    const code = generatePairingChallenge();
+    const fp = b64urlEncodeNoPad(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const coldPairUri = `ello://pair?v=1&e=${encodedEndpoint}&c=${code}&fp=${fp}&r=u&x=${exp}`;
+    const routeDeepLink = 'ello://sessions/ses_queued_42';
+
+    const deepLinkListeners = new Set<(payload: { url: string }) => void>();
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'darwin',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(18421)),
+      consumePendingDeepLinks: vi.fn(() =>
+        Promise.resolve([coldPairUri, routeDeepLink]),
+      ),
+      onDeepLink: vi.fn((listener: (payload: { url: string }) => void) => {
+        deepLinkListeners.add(listener);
+        return () => {
+          deepLinkListeners.delete(listener);
+        };
+      }),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+
+    const consumedRoutes: string[] = [];
+    function RouteProbe() {
+      const { pendingRouteDeepLinks, consumePendingRouteDeepLinks } =
+        useConnection();
+      if (pendingRouteDeepLinks?.length && consumePendingRouteDeepLinks) {
+        consumedRoutes.push(...consumePendingRouteDeepLinks());
+      }
+      return <p>主界面</p>;
+    }
+
+    const shell = createTestShell();
+    renderWithProviders(<RouteProbe />, {
+      gate: true,
+      connection: null,
+      shell,
+    });
+
+    // 未连接首次启动态：冷启动 ello://pair?... 完整参数直接预填并渲染配对预览
+    const pairInput = await screen.findByTestId('connect-pair-input');
+    await waitFor(() => {
+      expect(pairInput).toHaveValue(coldPairUri);
+    });
+    expect(screen.getByTestId('connect-pair-preview')).toHaveTextContent(
+      `fp: ${fp}`,
+    );
+    expect(screen.getByTestId('connect-pair-preview')).toHaveTextContent(
+      endpoint,
+    );
+    expect(consumedRoutes).toEqual([]);
+
+    // 连接成功后，未连接期暂存的非 pair 路由型深链被主界面一次性消费
+    await user.click(screen.getByTestId('connect-local-btn'));
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(consumedRoutes).toEqual([routeDeepLink]);
+    });
+  });
+
+  it('opens ConnectScreen with full pairing URI prefilled when ello://pair arrives while already connected', async () => {
+    const endpoint = 'http://100.64.99.2:8765';
+    const encodedEndpoint = b64urlEncodeNoPad(
+      new TextEncoder().encode(endpoint),
+    );
+    const code = generatePairingChallenge();
+    const fp = b64urlEncodeNoPad(new Uint8Array([8, 7, 6, 5, 4, 3, 2, 1]));
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const livePairUri = `ello://pair?v=1&e=${encodedEndpoint}&c=${code}&fp=${fp}&r=u&x=${exp}`;
+
+    const deepLinkListeners = new Set<(payload: { url: string }) => void>();
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'darwin',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(18421)),
+      consumePendingDeepLinks: vi.fn(() => Promise.resolve([])),
+      onDeepLink: vi.fn((listener: (payload: { url: string }) => void) => {
+        deepLinkListeners.add(listener);
+        return () => {
+          deepLinkListeners.delete(listener);
+        };
+      }),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+
+    const shell = createTestShell();
+    renderWithProviders(<Main />, { gate: true, shell });
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+
+    act(() => {
+      for (const listener of deepLinkListeners) {
+        listener({ url: livePairUri });
+      }
+    });
+
+    const pairInput = await screen.findByTestId('connect-pair-input');
+    expect(pairInput).toHaveValue(livePairUri);
+    expect(screen.getByTestId('connect-pair-preview')).toHaveTextContent(
+      `fp: ${fp}`,
+    );
+    expect(screen.getByTestId('connect-pair-preview')).toHaveTextContent(
+      endpoint,
+    );
   });
 });

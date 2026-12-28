@@ -7,6 +7,7 @@ import type {
   ElectronDebugger,
   ElectronDownloadItem,
   ElectronIpcMain,
+  ElectronOpenUrlEvent,
   ElectronPowerSaveBlocker,
   ElectronRectangle,
   ElectronRuntime,
@@ -446,6 +447,7 @@ export interface MockElectronRuntimeHandle {
   trayLocale: DesktopLocale;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
+  browserWindowCreatedCount: number;
   mainWindowBackgroundColor: string;
   mainWindowTitle: string;
   nativeThemeState: {
@@ -460,9 +462,15 @@ export interface MockElectronRuntimeHandle {
     ) => void
   >;
   setSingleInstanceLockResult(acquired: boolean): void;
+  protocolRegistrations: Array<{
+    protocol: string;
+    path?: string;
+    args?: readonly string[];
+  }>;
   triggerBeforeQuit(): { prevented: boolean };
   triggerMainWindowClose(): { prevented: boolean };
-  triggerSecondInstance(): void;
+  triggerSecondInstance(commandLine?: readonly string[]): void;
+  triggerOpenUrl(url: string): { prevented: boolean };
   triggerActivate(): void;
   triggerNavHistoryMenu(direction: 'back' | 'forward'): void;
   triggerWillDownload(
@@ -477,6 +485,7 @@ export function createMockElectronRuntime(options?: {
   userDataDir?: string;
   systemDark?: boolean;
   appLocale?: string;
+  whenReadyPromise?: Promise<void>;
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -518,6 +527,7 @@ export function createMockElectronRuntime(options?: {
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
+  let browserWindowCreatedCount = 0;
   let mainWindowBackgroundColor = '#0a0a0b';
   let mainWindowTitle = 'Ello';
   const systemDark = options?.systemDark ?? true;
@@ -541,8 +551,22 @@ export function createMockElectronRuntime(options?: {
     (event: ElectronBeforeQuitEvent) => void
   >();
   const windowAllClosedListeners = new Set<() => void>();
-  const secondInstanceListeners = new Set<() => void>();
+  const secondInstanceListeners = new Set<
+    (
+      event?: unknown,
+      commandLine?: readonly string[],
+      workingDirectory?: string,
+    ) => void
+  >();
+  const openUrlListeners = new Set<
+    (event: ElectronOpenUrlEvent, url: string) => void
+  >();
   const activateListeners = new Set<() => void>();
+  const protocolRegistrations: Array<{
+    protocol: string;
+    path?: string;
+    args?: readonly string[];
+  }> = [];
 
   const safeStorage: ElectronSafeStorage = {
     isEncryptionAvailable: () => true,
@@ -558,10 +582,11 @@ export function createMockElectronRuntime(options?: {
   };
 
   const app: ElectronApp = {
-    whenReady: () => Promise.resolve(),
+    whenReady: () => options?.whenReadyPromise ?? Promise.resolve(),
     quit: () => {
       quitCalls += 1;
     },
+    getVersion: () => '0.1.0',
     getLocale: () => options?.appLocale ?? 'zh-CN',
     focus: () => {
       appFocusCalls += 1;
@@ -580,13 +605,21 @@ export function createMockElectronRuntime(options?: {
       },
     },
     requestSingleInstanceLock: () => singleInstanceLockResult,
+    setAsDefaultProtocolClient: (protocol, execPath, args) => {
+      protocolRegistrations.push({ protocol, path: execPath, args });
+      return true;
+    },
     getPath: (name) =>
       name === 'userData'
         ? (options?.userDataDir ?? '/tmp/ello-test-userdata')
         : '/tmp/ello-test-home',
     on(
       event:
-        'before-quit' | 'window-all-closed' | 'second-instance' | 'activate',
+        | 'before-quit'
+        | 'window-all-closed'
+        | 'second-instance'
+        | 'open-url'
+        | 'activate',
       listener: (...args: never[]) => void,
     ) {
       if (event === 'before-quit') {
@@ -596,14 +629,28 @@ export function createMockElectronRuntime(options?: {
       } else if (event === 'window-all-closed') {
         windowAllClosedListeners.add(listener);
       } else if (event === 'second-instance') {
-        secondInstanceListeners.add(listener);
+        secondInstanceListeners.add(
+          listener as (
+            event?: unknown,
+            commandLine?: readonly string[],
+            workingDirectory?: string,
+          ) => void,
+        );
+      } else if (event === 'open-url') {
+        openUrlListeners.add(
+          listener as (event: ElectronOpenUrlEvent, url: string) => void,
+        );
       } else {
         activateListeners.add(listener);
       }
     },
     removeListener(
       event:
-        'before-quit' | 'window-all-closed' | 'second-instance' | 'activate',
+        | 'before-quit'
+        | 'window-all-closed'
+        | 'second-instance'
+        | 'open-url'
+        | 'activate',
       listener: (...args: never[]) => void,
     ) {
       if (event === 'before-quit') {
@@ -613,7 +660,17 @@ export function createMockElectronRuntime(options?: {
       } else if (event === 'window-all-closed') {
         windowAllClosedListeners.delete(listener);
       } else if (event === 'second-instance') {
-        secondInstanceListeners.delete(listener);
+        secondInstanceListeners.delete(
+          listener as (
+            event?: unknown,
+            commandLine?: readonly string[],
+            workingDirectory?: string,
+          ) => void,
+        );
+      } else if (event === 'open-url') {
+        openUrlListeners.delete(
+          listener as (event: ElectronOpenUrlEvent, url: string) => void,
+        );
       } else {
         activateListeners.delete(listener);
       }
@@ -696,6 +753,7 @@ export function createMockElectronRuntime(options?: {
       },
     },
     createBrowserWindow: (winOpts) => {
+      browserWindowCreatedCount += 1;
       const wc = createMockWebContents();
       mainWebContents = wc;
       mainWindowVisible = true;
@@ -830,6 +888,7 @@ export function createMockElectronRuntime(options?: {
     openedExternalUrls,
     shownFolders,
     shownNotifications,
+    protocolRegistrations,
     get trayCreatedCount() {
       return trayCreatedCount;
     },
@@ -867,6 +926,9 @@ export function createMockElectronRuntime(options?: {
     get mainWindowFocusCount() {
       return mainWindowFocusCount;
     },
+    get browserWindowCreatedCount() {
+      return browserWindowCreatedCount;
+    },
     get mainWindowBackgroundColor() {
       return mainWindowBackgroundColor;
     },
@@ -901,10 +963,22 @@ export function createMockElectronRuntime(options?: {
       }
       return { prevented };
     },
-    triggerSecondInstance: () => {
+    triggerSecondInstance: (commandLine?: readonly string[]) => {
       for (const listener of secondInstanceListeners) {
-        listener();
+        listener({}, commandLine, '/tmp');
       }
+    },
+    triggerOpenUrl: (url: string) => {
+      let prevented = false;
+      const event: ElectronOpenUrlEvent = {
+        preventDefault: () => {
+          prevented = true;
+        },
+      };
+      for (const listener of openUrlListeners) {
+        listener(event, url);
+      }
+      return { prevented };
     },
     triggerActivate: () => {
       for (const listener of activateListeners) {

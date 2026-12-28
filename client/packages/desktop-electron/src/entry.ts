@@ -1,12 +1,11 @@
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadElectronRuntime } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
 import { isManagedServerDisabledByEnv } from './managed-server.js';
-
-const DEFAULT_DEV_APP_URL = 'http://127.0.0.1:5173';
+import { resolveDesktopEntryTarget } from './protocol-url.js';
+import { isUpdateCheckDisabledByEnv } from './update-checker.js';
 
 /**
  * 解析并启动真实 Electron 桌面主进程（编译产物 `dist/entry.js`，对应 `package.json#main`）。
@@ -19,30 +18,26 @@ async function bootstrap(): Promise<void> {
     .resourcesPath;
   const preloadPath = path.join(currentDir, 'preload-entry.cjs');
 
-  const envAppUrl = process.env.ELLO_DESKTOP_APP_URL?.trim();
-  const envDistHtml = process.env.ELLO_DESKTOP_DIST_HTML?.trim();
-  const bundledDistHtml = path.resolve(currentDir, '../../app/dist/index.html');
-
-  const appUrl = envAppUrl
-    ? envAppUrl
-    : !envDistHtml && !existsSync(bundledDistHtml)
-      ? DEFAULT_DEV_APP_URL
-      : undefined;
-  const distHtmlPath = envDistHtml
-    ? envDistHtml
-    : !appUrl && existsSync(bundledDistHtml)
-      ? bundledDistHtml
-      : undefined;
+  const runtime = loadElectronRuntime();
+  const { appUrl, distHtmlPath } = resolveDesktopEntryTarget({
+    currentDir,
+    packageRoot,
+    resourcesPath,
+    isPackaged: Boolean(runtime.app.isPackaged),
+    env: process.env,
+  });
 
   const enableTray = process.env.ELLO_DESKTOP_DISABLE_TRAY !== '1';
   const enableSingleInstanceLock =
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
+  const enableProtocolClient =
+    process.env.ELLO_DESKTOP_DISABLE_PROTOCOL_CLIENT !== '1';
+  const enableUpdateCheck = !isUpdateCheckDisabledByEnv(process.env);
   const prewarmBrowserPool = process.env.ELLO_DESKTOP_DISABLE_PREWARM !== '1';
   const manageLocalServer = !isManagedServerDisabledByEnv(process.env);
   const autoConnectLocalHostBridge =
     process.env.ELLO_DESKTOP_DISABLE_HOST_BRIDGE !== '1';
 
-  const runtime = loadElectronRuntime();
   const desktopApp = createElloDesktopApp({
     appUrl,
     distHtmlPath,
@@ -52,6 +47,9 @@ async function bootstrap(): Promise<void> {
     autoConnectLocalHostBridge,
     enableTray,
     enableSingleInstanceLock,
+    enableProtocolClient,
+    enableUpdateCheck,
+    initialArgv: process.argv,
     prewarmBrowserPool,
     manageLocalServer,
     resourcesPath,

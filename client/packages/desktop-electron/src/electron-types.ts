@@ -322,30 +322,63 @@ export interface ElectronBeforeQuitEvent {
   preventDefault(): void;
 }
 
+/** Electron `open-url` 事件接口（macOS 自定义协议唤起）。 */
+export interface ElectronOpenUrlEvent {
+  preventDefault(): void;
+}
+
 /** Electron `app` 最小受控接口。 */
 export interface ElectronApp {
+  readonly isPackaged?: boolean;
   whenReady(): Promise<void>;
   quit(): void;
+  getVersion?(): string;
   getLocale?(): string;
   focus?(options?: { steal?: boolean }): void;
   setBadgeCount?(count?: number): boolean;
   dock?: ElectronDock;
   requestSingleInstanceLock?(): boolean;
+  setAsDefaultProtocolClient?(
+    protocol: string,
+    path?: string,
+    args?: readonly string[],
+  ): boolean;
   getPath?(name: 'userData' | 'home'): string;
   on(
     event: 'before-quit',
     listener: (event: ElectronBeforeQuitEvent) => void,
   ): void;
   on(
-    event: 'window-all-closed' | 'second-instance' | 'activate',
-    listener: () => void,
+    event: 'open-url',
+    listener: (event: ElectronOpenUrlEvent, url: string) => void,
   ): void;
+  on(
+    event: 'second-instance',
+    listener: (
+      event?: unknown,
+      commandLine?: readonly string[],
+      workingDirectory?: string,
+    ) => void,
+  ): void;
+  on(event: 'window-all-closed' | 'activate', listener: () => void): void;
   removeListener(
     event: 'before-quit',
     listener: (event: ElectronBeforeQuitEvent) => void,
   ): void;
   removeListener(
-    event: 'window-all-closed' | 'second-instance' | 'activate',
+    event: 'open-url',
+    listener: (event: ElectronOpenUrlEvent, url: string) => void,
+  ): void;
+  removeListener(
+    event: 'second-instance',
+    listener: (
+      event?: unknown,
+      commandLine?: readonly string[],
+      workingDirectory?: string,
+    ) => void,
+  ): void;
+  removeListener(
+    event: 'window-all-closed' | 'activate',
     listener: () => void,
   ): void;
 }
