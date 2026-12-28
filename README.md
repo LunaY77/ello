@@ -42,13 +42,12 @@ ello/
 ├── skills-src/     # 唯一手写技能真源（存根共享块、主指南、排障指南与 7 篇按需主题参考册）
 ├── skills/         # 由 skillgen 生成的极简官方技能存根（ello 与 ello-help，与 server/.../bundled/ 字节同步）
 ├── resources/      # 只增不减官方技能发布指纹清单（resources/skills/released-digests.json）
-├── integrations/   # 外围集成（如 Magpie 本地模型网关插件）
 ├── deploy/         # Docker（含本地 Langfuse v4 Compose）、macOS launchd 与 Linux systemd 部署模板
 ├── scripts/        # 编译版 Go 全栈冒烟、Electron 40 冒烟、真模型实测与 worktree 辅助脚本
 ├── docs/           # 33 篇横纵双轨文档（纵向 docs/product/01..13 + 横向 19 篇基础设施）与 openapi.json
 ├── DESIGN.md       # 桌面端底板纸面视觉规范、Light/Dark 语义 Token、动效曲线与静态门禁
 ├── AGENTS.md       # 全仓架构边界、编码纪律与三层真机验证门禁
-└── Makefile        # 顶层统一编排 Go、Client 与 Magpie 构建及检查任务
+└── Makefile        # 顶层统一编排 Go 与 Client 构建及检查任务
 ```
 
 ## 环境要求
@@ -84,7 +83,7 @@ pnpm --dir client --filter @ello/app dev
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `make check` | 全仓离线静态与单测门禁（`go-check` + `client-check` + `magpie-check`） |
+| `make check` | 全仓离线静态与单测门禁（`go-check` + `client-check`） |
 | `make build` | 执行 `bash server/script/build.sh` 编译 `ello-server`、`ello`、`ello-node` 三二进制 |
 | `make openapi` | 执行 `bash server/script/gen_idl.sh` 生成 Go DI 路由/DTO、`docs/openapi.json` 与 `cli/internal/api` |
 | `make storybook-check` | 构建 Storybook 10 并自动巡检全部 85 份 Story 在 Light/Dark 双主题下的渲染与 `axe-core` 无障碍合规 |

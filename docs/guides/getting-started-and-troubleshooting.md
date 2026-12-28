@@ -90,7 +90,7 @@ pnpm --dir client --filter @ello/app dev
 
 | 引擎 ID | 运行形态与本机命令 | 凭据与环境要求 | 关键协议与运行约束 |
 | :--- | :--- | :--- | :--- |
-| `native` | `ello-server` 进程内 `server/pkg/agent/` | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 或 `$ELLO_HOME/models.json` | 官方一等 Go SDK 直连，支持配合 `integrations/magpie` 本地网关切换模型 |
+| `native` | `ello-server` 进程内 `server/pkg/agent/` | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 或 `$ELLO_HOME/models.json` | 官方一等 Go SDK 直连，支持通过 `$ELLO_HOME/models.json` 标准 JSON 清单热加载外部 OpenAI 兼容网关模型 |
 | `claude` | 本机 `claude` CLI 子进程 | 本机已完成 `claude` 登录或环境变量注入 | 双向 `stream-json` 管道，支持运行中转向、工具审批回调与线程续接 |
 | `codex` | 本机 `codex app-server` 子进程 | 本机已完成 `codex` 登录或 `OPENAI_API_KEY` | 标准输入输出 JSON-RPC 2.0 长会话协议（无 `codex exec` 降级分支），支持 `thread/rollback` |
 | `agy` | 本机 `agy acp` 子进程 | 设置页 Google OAuth 登录或本机 `agy` 凭据 | ACP JSON-RPC 协议，内置代理环境变量清洗与 `403 harness.policy_violation` 合规熔断保护 |

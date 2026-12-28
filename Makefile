@@ -1,9 +1,6 @@
-.PHONY: check go-check client-check storybook-check magpie-check openapi build app-go-e2e app-desktop langfuse-up langfuse-down
+.PHONY: check go-check client-check storybook-check openapi build app-go-e2e app-desktop langfuse-up langfuse-down
 
-check: go-check client-check magpie-check
-
-magpie-check:
-	cd integrations/magpie && node --test
+check: go-check client-check
 
 # Go 控制面与独立 CLI 检查：边界门禁、双模块 lint、格式化检查与全量单测
 go-check:

@@ -23,7 +23,6 @@ jobs:
       openapi_contract: ${{ steps.filter.outputs.openapi_contract }}
       client_app: ${{ steps.filter.outputs.client_app }}
       client_desktop: ${{ steps.filter.outputs.client_desktop }}
-      magpie: ${{ steps.filter.outputs.magpie }}
       storybook: ${{ steps.filter.outputs.storybook }}
       e2e: ${{ steps.filter.outputs.e2e }}
       go_e2e: ${{ steps.filter.outputs.go_e2e }}
@@ -62,7 +61,6 @@ jobs:
             openapi_contract: true,
             client_app: true,
             client_desktop: true,
-            magpie: true,
             storybook: true,
             e2e: true,
             go_e2e: true,
@@ -158,7 +156,6 @@ jobs:
                 f.startsWith('client/packages/desktop-contract/') ||
                 clientRootManifests.has(f),
             ),
-            magpie: files.some((f) => f.startsWith('integrations/magpie/')),
             storybook: files.some(
               (f) =>
                 f.startsWith('client/packages/app/.storybook/') ||
@@ -189,15 +186,14 @@ jobs:
           NODE
 
   client:
-    name: Client (typecheck, lint, test, build, magpie)
+    name: Client (typecheck, lint, test, build)
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
       needs.changes.outputs.client_app == 'true' ||
       needs.changes.outputs.client_desktop == 'true' ||
       needs.changes.outputs.openapi_contract == 'true' ||
-      needs.changes.outputs.e2e == 'true' ||
-      needs.changes.outputs.magpie == 'true'
+      needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -235,8 +231,7 @@ jobs:
           needs.changes.outputs.ci == 'true' ||
           needs.changes.outputs.client_app == 'true' ||
           needs.changes.outputs.client_desktop == 'true' ||
-          needs.changes.outputs.e2e == 'true' ||
-          needs.changes.outputs.magpie == 'true'
+          needs.changes.outputs.e2e == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -253,8 +248,7 @@ jobs:
             ${{ needs.changes.outputs.ci == 'true' ||
             needs.changes.outputs.client_app == 'true' ||
             needs.changes.outputs.client_desktop == 'true' ||
-            needs.changes.outputs.e2e == 'true' ||
-            needs.changes.outputs.magpie == 'true' }}
+            needs.changes.outputs.e2e == 'true' }}
         run: |
           set -euo pipefail
           LOG_DIR="${RUNNER_TEMP}/client-checks"
@@ -301,8 +295,7 @@ jobs:
         if: >-
           needs.changes.outputs.ci == 'true' ||
           needs.changes.outputs.client_app == 'true' ||
-          needs.changes.outputs.client_desktop == 'true' ||
-          needs.changes.outputs.magpie == 'true'
+          needs.changes.outputs.client_desktop == 'true'
         run: |
           pnpm --dir client --filter @ello/desktop-contract test
           pnpm --dir client --filter @ello/desktop-electron test
@@ -348,28 +341,18 @@ jobs:
         if: >-
           needs.changes.outputs.ci == 'true' ||
           needs.changes.outputs.client_app == 'true' ||
-          needs.changes.outputs.client_desktop == 'true' ||
-          needs.changes.outputs.magpie == 'true'
+          needs.changes.outputs.client_desktop == 'true'
         run: |
           pnpm --dir client --filter @ello/desktop-electron build:only
           pnpm --dir client --filter @ello/app build:vite
 
-      - name: Run Magpie integration tests
-        if: >-
-          needs.changes.outputs.ci == 'true' ||
-          needs.changes.outputs.client_app == 'true' ||
-          needs.changes.outputs.client_desktop == 'true' ||
-          needs.changes.outputs.magpie == 'true'
-        run: make magpie-check
-
   windows-client:
-    name: Windows Client (typecheck, lint, test, build, magpie)
+    name: Windows Client (typecheck, lint, test, build)
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
       needs.changes.outputs.client_app == 'true' ||
-      needs.changes.outputs.client_desktop == 'true' ||
-      needs.changes.outputs.magpie == 'true'
+      needs.changes.outputs.client_desktop == 'true'
     runs-on: windows-latest
     steps:
       - name: Preserve LF line endings on Windows checkout
@@ -413,10 +396,6 @@ jobs:
         run: |
           pnpm --dir client -r test
           pnpm --dir client --filter @ello/app build:vite
-
-      - name: Run Magpie integration tests
-        working-directory: integrations/magpie
-        run: node --test
 
   storybook:
     name: Storybook (build, light/dark, axe)

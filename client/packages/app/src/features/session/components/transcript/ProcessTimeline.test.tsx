@@ -929,7 +929,7 @@ describe('ProcessTimeline (States A–D)', () => {
 
   it('constrains @container tool row wrappers and process-timeline.css rail/batch/row rules to prevent right-edge overflow on long commands', () => {
     const longCommand =
-      'cd /Users/alandchen/Documents/Code/ello/ello && grep -rn "offer" docs idl cli server/biz client/packages/app/src 2>/dev/null | grep -v node_modules | head -80';
+      'cd /workspace/ello && grep -rn "offer" docs idl cli server/biz client/packages/app/src 2>/dev/null | grep -v node_modules | head -80';
     const model = buildTimelineModel(
       [
         {

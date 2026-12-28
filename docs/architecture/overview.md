@@ -69,9 +69,9 @@ flowchart TB
         NodeAgent["ello-node\n(零 SQLite / 零 Hertz / 零 biz/dal · FS / Proc / PTY)"]
     end
 
-    subgraph External["外部渠道与外围组件"]
+    subgraph External["外部渠道与动态模型清单"]
         Channels["外部连接器\n(飞书长连接 / GitHub Webhook & ETag 轮询)"]
-        Magpie["integrations/magpie\n(models.json 清单联动)"]
+        ModelsManifest["$ELLO_HOME/models.json\n(标准 JSON 模型清单)"]
     end
 
     Server -->|"监听就绪原子写入"| ServerJSON
@@ -84,7 +84,7 @@ flowchart TB
     Harnesses -.->|"子进程最小环境注入调用"| ElloCLI
     NodeAgent <-->|"WS /v1/hosts/bridge (JSON-RPC 2.0)"| PublicHertz
     Channels <-->|"Connector Adapter / Outbox"| Services
-    Magpie -.->|"热更新 models.json"| AppRoot
+    ModelsManifest -.->|"热加载 models.json"| AppRoot
 ```
 
 ### 2.2 统一默认端口、数据目录与桌面自动托管机制
@@ -163,7 +163,7 @@ erDiagram
 ├── api.token                                  # 本机管理员 Bearer Token（0600 原子写入）
 ├── connector.key                              # 连接器凭据本地 AES-256-GCM 主密钥（0600 原子写入）
 ├── server_identity.json                       # 控制面实例 Ed25519 密钥对与配对身份（0600）
-├── models.json                                # 动态模型清单（可供 Magpie 插件联动更新）
+├── models.json                                # 动态模型清单（标准 JSON 契约，支持文件变更热加载）
 ├── run/
 │   └── server.json                            # 活跃守护进程发现文件（{url, pid, started_at}，0600）
 ├── skills/

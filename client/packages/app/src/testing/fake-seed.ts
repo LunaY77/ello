@@ -668,7 +668,7 @@ export function createDefaultProjects(stamp: string): Project[] {
       git_provider: 'github',
       default_bot_id: SEED_BOT_IDS.devLead,
       default_branch: 'master',
-      nested_repos: ['ello-bench', 'integrations/magpie'],
+      nested_repos: ['ello-bench', 'packages/sdk'],
       archived_at: null,
       revision: 1,
       created_at: stamp,
