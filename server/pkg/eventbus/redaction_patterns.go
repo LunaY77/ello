@@ -77,6 +77,7 @@ var (
 	apiKeyPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`\bello_dev_[A-Za-z0-9._-]{8,}\b`),
 		regexp.MustCompile(`\bert_[A-Za-z0-9._-]{16,}\b`),
+		regexp.MustCompile(`\bept_[A-Za-z0-9._-]{16,}\b`),
 		regexp.MustCompile(`\b(?:pk|sk)-lf-[A-Za-z0-9._-]{8,}\b`),
 		regexp.MustCompile(`\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{20,}\b`),
 		regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}\b`),

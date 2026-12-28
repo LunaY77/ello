@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,16 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/pairing"
 )
 
 func installOfflineGHStub(t *testing.T, root string) {
@@ -116,14 +118,14 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 	return rt, tmp, cleanup
 }
 
-// TestAssembledServerWithLiveElloNodeEndToEnd exercises the full execution-node
-// lifecycle against a real assembled ello-server: Ed25519 pairing exchange,
-// reverse WebSocket registration on /v1/hosts/bridge, GET /v1/hosts visibility
-// and RBAC enforcement, remote host.exec execution, 50 MiB artifact upload, and
-// immediate WebSocket 4401 kick upon device revocation.
-func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
+// TestAssembledServerHostBridgeLifecycleAndRevocation exercises the full
+// HostBridge lifecycle against a real assembled ello-server: Ed25519 pairing
+// exchange, WebSocket registration on /v1/hosts/bridge, GET /v1/hosts visibility
+// and RBAC enforcement, artifact upload, and immediate WebSocket 4401 kick upon
+// device revocation.
+func TestAssembledServerHostBridgeLifecycleAndRevocation(t *testing.T) {
 	ctx := context.Background()
-	rt, tmp, cleanup := startAssembledTestServer(t)
+	rt, _, cleanup := startAssembledTestServer(t)
 	defer cleanup()
 
 	// 1. Create an execution_node pairing code via public control-plane HTTP.
@@ -151,70 +153,96 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 		t.Fatalf("decode pairing code response: %v (%s)", err, string(pairBody))
 	}
 
-	// 2. Join via real ello-node Ed25519 challenge-signature verification.
-	nodeCfgPath := filepath.Join(tmp, "node-e2e.json")
-	nodeCfg, err := node.JoinNode(ctx, node.JoinNodeOptions{
-		PairingURI:   sessionOut.URI,
-		ConfigPath:   nodeCfgPath,
-		HostID:       "node-e2e-1",
-		DeviceName:   "E2E Execution Node",
-		Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell, protocol.CapabilityLocalFS},
-	})
+	// 2. Exchange pairing code and verify server Ed25519 challenge signature.
+	parsedURI, err := pairing.ParseURI(sessionOut.URI)
 	if err != nil {
-		t.Fatalf("hbsvc.JoinNode: %v", err)
+		t.Fatalf("ParseURI: %v", err)
 	}
-	if nodeCfg.DeviceID == "" || nodeCfg.DeviceToken == "" {
-		t.Fatalf("expected valid paired device credentials, got %+v", nodeCfg)
+	challenge := pairing.B64URLEncodeNoPad([]byte("host-e2e-chal-01"))
+	exBody := fmt.Sprintf(
+		`{"code":%q,"challenge":%q,"device_name":"E2E Host","platform":"macos","host_id":"host-e2e-1"}`,
+		parsedURI.Code,
+		challenge,
+	)
+	exResp, err := http.Post(rt.BaseURL+"/v1/pairing/exchange", "application/json", strings.NewReader(exBody))
+	if err != nil {
+		t.Fatalf("POST /v1/pairing/exchange: %v", err)
+	}
+	exRaw, _ := io.ReadAll(exResp.Body)
+	_ = exResp.Body.Close()
+	if exResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/pairing/exchange = %d %s", exResp.StatusCode, string(exRaw))
+	}
+	var exchanged struct {
+		DeviceID           string `json:"device_id"`
+		DeviceToken        string `json:"device_token"`
+		ServerID           string `json:"server_id"`
+		ServerPublicKey    string `json:"server_public_key"`
+		ChallengeSignature string `json:"challenge_signature"`
+	}
+	if err := json.Unmarshal(exRaw, &exchanged); err != nil || exchanged.DeviceID == "" || exchanged.DeviceToken == "" {
+		t.Fatalf("decode exchange: %v (%s)", err, string(exRaw))
+	}
+	if !pairing.VerifyExchangeSignature(
+		exchanged.ServerPublicKey,
+		parsedURI.Fingerprint,
+		challenge,
+		exchanged.ServerID,
+		exchanged.DeviceID,
+		pairing.ComputeCodeHash(parsedURI.Code),
+		exchanged.ChallengeSignature,
+	) {
+		t.Fatal("VerifyExchangeSignature rejected valid exchange response")
 	}
 
-	// 3. Start real NodeAgent connecting over live WS /v1/hosts/bridge.
-	nodeWorkDir := filepath.Join(tmp, "node-workspace")
-	if err := os.MkdirAll(nodeWorkDir, 0o755); err != nil {
-		t.Fatalf("mkdir node-workspace: %v", err)
+	// 3. Connect over live WS /v1/hosts/bridge and register host-e2e-1.
+	wsURL := "ws://" + strings.TrimPrefix(rt.BaseURL, "http://") + "/v1/hosts/bridge"
+	wsHeaders := http.Header{"Authorization": []string{"Bearer " + exchanged.DeviceToken}}
+	wsConn, wsResp, err := websocket.DefaultDialer.DialContext(ctx, wsURL, wsHeaders)
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
 	}
-	agent := node.NewNodeAgent(node.AgentOptions{
-		Config:            nodeCfg,
-		WorkspaceRoot:     nodeWorkDir,
-		LedgerPath:        filepath.Join(tmp, "node-ledger.json"),
-		HeartbeatInterval: 200 * time.Millisecond,
-		ReconnectBase:     50 * time.Millisecond,
-		ReconnectMax:      200 * time.Millisecond,
+	if err != nil {
+		t.Fatalf("dial %s: %v", wsURL, err)
+	}
+	defer func() { _ = wsConn.Close() }()
+
+	regParams, _ := json.Marshal(protocol.RegisterParams{
+		HostID:       "host-e2e-1",
+		DisplayName:  "E2E Host",
+		Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser, protocol.CapabilityLocalFS},
+		NodeKind:     protocol.NodeKindDesktop,
+		Transport:    protocol.TransportDirect,
 	})
-	nodeCtx, cancelNode := context.WithCancel(ctx)
-	nodeDone := make(chan struct{})
-	go func() {
-		defer close(nodeDone)
-		_, _ = agent.Run(nodeCtx)
-	}()
-	defer func() {
-		cancelNode()
-		<-nodeDone
-	}()
-
-	// Wait for node-e2e-1 to appear online in GET /v1/hosts.
-	waitOnline := time.Now().Add(5 * time.Second)
-	foundOnline := false
-	for time.Now().Before(waitOnline) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/v1/hosts", nil)
-		req.Header.Set("Authorization", "Bearer "+rt.APIToken)
-		resp, gErr := http.DefaultClient.Do(req)
-		if gErr == nil {
-			raw, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK && strings.Contains(string(raw), `"host_id":"node-e2e-1"`) {
-				foundOnline = true
-				break
-			}
-		}
-		runtime.Gosched()
+	if err := wsConn.WriteJSON(protocol.RPCFrame{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`"reg-1"`),
+		Method:  "host.register",
+		Params:  regParams,
+	}); err != nil {
+		t.Fatalf("WriteJSON host.register: %v", err)
 	}
-	if !foundOnline {
-		t.Fatal("timed out waiting for live ello-node to register on GET /v1/hosts")
+	var regFrame protocol.RPCFrame
+	if err := wsConn.ReadJSON(&regFrame); err != nil || regFrame.Error != nil {
+		t.Fatalf("ReadJSON host.register: err=%v rpcErr=%v", err, regFrame.Error)
+	}
+
+	// Verify host-e2e-1 appears online in GET /v1/hosts.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/v1/hosts", nil)
+	req.Header.Set("Authorization", "Bearer "+rt.APIToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /v1/hosts: %v", err)
+	}
+	rawHosts, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(rawHosts), `"host_id":"host-e2e-1"`) {
+		t.Fatalf("expected host-e2e-1 online in GET /v1/hosts, status=%d body=%s", resp.StatusCode, string(rawHosts))
 	}
 
 	// Execution node role must be denied 403 on control-plane GET /v1/hosts.
 	nodeListReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/v1/hosts", nil)
-	nodeListReq.Header.Set("Authorization", "Bearer "+nodeCfg.DeviceToken)
+	nodeListReq.Header.Set("Authorization", "Bearer "+exchanged.DeviceToken)
 	nodeListResp, err := http.DefaultClient.Do(nodeListReq)
 	if err != nil {
 		t.Fatalf("node GET /v1/hosts: %v", err)
@@ -224,38 +252,19 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 		t.Fatalf("execution_node GET /v1/hosts = %d, want 403", nodeListResp.StatusCode)
 	}
 
-	// 4. Execute a real remote local_fs read through assembled rt.HostBridge.
-	if err := os.WriteFile(filepath.Join(nodeWorkDir, "probe.txt"), []byte("NODE_E2E_EXEC_OK\n"), 0o600); err != nil {
-		t.Fatalf("write probe.txt: %v", err)
-	}
-	outcome, err := rt.HostBridge.ExecOnHost(ctx, hub.ExecRequest{
-		HostID:     "node-e2e-1",
-		Capability: protocol.CapabilityLocalFS,
-		Action:     "read",
-		Cwd:        nodeWorkDir,
-		Args:       protocol.ExecArgs{Path: "probe.txt"},
-		Timeout:    10 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("ExecOnHost: %v", err)
-	}
-	if outcome.Status != protocol.ExecStatusOK || len(outcome.Artifacts) == 0 || !strings.Contains(string(outcome.Result), `"size_bytes":17`) {
-		t.Fatalf("unexpected remote exec outcome: status=%s artifacts=%d result=%s", outcome.Status, len(outcome.Artifacts), string(outcome.Result))
-	}
-
-	// 5. Upload an artifact as the paired execution_node on POST /v1/hosts/:host_id/artifacts.
-	artPayload := []byte("assembled-node-artifact-content")
+	// 4. Upload an artifact on POST /v1/hosts/:host_id/artifacts.
+	artPayload := []byte("assembled-host-artifact-content")
 	artReq, _ := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		rt.BaseURL+"/v1/hosts/node-e2e-1/artifacts",
+		rt.BaseURL+"/v1/hosts/host-e2e-1/artifacts",
 		bytes.NewReader(artPayload),
 	)
-	artReq.Header.Set("Authorization", "Bearer "+nodeCfg.DeviceToken)
+	artReq.Header.Set("Authorization", "Bearer "+exchanged.DeviceToken)
 	artReq.Header.Set("Content-Type", "application/octet-stream")
 	artResp, err := http.DefaultClient.Do(artReq)
 	if err != nil {
-		t.Fatalf("POST /v1/hosts/node-e2e-1/artifacts: %v", err)
+		t.Fatalf("POST /v1/hosts/host-e2e-1/artifacts: %v", err)
 	}
 	artBody, _ := io.ReadAll(artResp.Body)
 	_ = artResp.Body.Close()
@@ -263,25 +272,23 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 		t.Fatalf("artifact upload = %d %s, want 201", artResp.StatusCode, string(artBody))
 	}
 
-	// 6. Revoke the paired device via DELETE /v1/devices/:id -> verify immediate WS 4401 kick.
-	revReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, rt.BaseURL+"/v1/devices/"+nodeCfg.DeviceID, nil)
+	// 5. Revoke the paired device via DELETE /v1/devices/:id -> verify immediate WS 4401 kick.
+	revReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, rt.BaseURL+"/v1/devices/"+exchanged.DeviceID, nil)
 	revReq.Header.Set("Authorization", "Bearer "+rt.APIToken)
 	revResp, err := http.DefaultClient.Do(revReq)
 	if err != nil {
-		t.Fatalf("DELETE /v1/devices/%s: %v", nodeCfg.DeviceID, err)
+		t.Fatalf("DELETE /v1/devices/%s: %v", exchanged.DeviceID, err)
 	}
 	_ = revResp.Body.Close()
 	if revResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/devices = %d, want 204", revResp.StatusCode)
 	}
 
-	select {
-	case <-nodeDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for NodeAgent to stop after 4401 device revocation")
-	}
-	if !agent.IsRevoked() {
-		t.Fatal("expected NodeAgent.IsRevoked() == true after 4401 revocation")
+	_ = wsConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, readErr := wsConn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(readErr, &closeErr) || closeErr.Code != 4401 {
+		t.Fatalf("expected WS 4401 close frame after device revocation, got %v", readErr)
 	}
 }
 

@@ -520,6 +520,7 @@ func TestFullRuntimeAssemblyUnifiedOpenAPIContract(t *testing.T) {
 		"POST /v1/events/cancel":       {},
 		"GET /v1/ws":                   {},
 		"GET /v1/hosts/bridge":         {},
+		"GET /v1/peers/tunnel":         {},
 		"GET /v1/terminals/{param}/ws": {},
 	}
 	for rtRoute := range runtimeOnlyRoutes {

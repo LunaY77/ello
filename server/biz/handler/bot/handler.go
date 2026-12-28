@@ -30,6 +30,13 @@ type OfferResolver interface {
 	ResolveBotOfferByID(ctx context.Context, offerID string, req sessionsvc.ResolveBotOfferRequest) (*sessionsvc.ResolveBotOfferResponse, error)
 }
 
+// PeerAskResolver delegates kind="peer_ask" Inbox card resolution to the peer
+// federation service so approved cross-peer questions and delegations execute
+// immediately (and optional permanent allowances persist atomically).
+type PeerAskResolver interface {
+	ResolvePeerAskInbox(ctx context.Context, itemID string, in inbox.ResolveInput) (*inbox.ResolutionResult, error)
+}
+
 // OfferLifecycle defines the session-backed Bot creation offer creation,
 // query, and cancellation port consumed by /v1/bots/offer* handlers.
 type OfferLifecycle interface {
@@ -103,6 +110,14 @@ func WithSecretRedactor(r *eventbus.SecretRedactor) Option {
 	}
 }
 
+// WithPeerAskResolver injects a PeerAskResolver so POST /v1/inbox/:item_id/resolve
+// handles kind="peer_ask" cross-peer approval cards.
+func WithPeerAskResolver(resolver PeerAskResolver) Option {
+	return func(h *Handler) {
+		h.peerAsks = resolver
+	}
+}
+
 // Handler wires Bot, Folder, Memory, WorkItem (+Range), Inbox, Ask, SOUL
 // proposal, and Bot Offer endpoints to their domain services via explicit
 // constructor injection.
@@ -115,9 +130,17 @@ type Handler struct {
 	waiters           *inbox.AskWaiterRegistry
 	botOffers         OfferResolver
 	botOfferLifecycle OfferLifecycle
+	peerAsks          PeerAskResolver
 	slots             SlotReleaser
 	projectVisibility ProjectVisibilityChecker
 	redactor          *eventbus.SecretRedactor
+}
+
+// SetPeerAskResolver attaches an optional PeerAskResolver for kind="peer_ask" cards.
+func (h *Handler) SetPeerAskResolver(resolver PeerAskResolver) {
+	if h != nil {
+		h.peerAsks = resolver
+	}
 }
 
 // SetBotOfferResolver attaches an optional OfferResolver so

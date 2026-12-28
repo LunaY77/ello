@@ -43,7 +43,12 @@ var (
 	MemoryTidyRun        *memoryTidyRun
 	OutboxItem           *outboxItem
 	PairedDevice         *pairedDevice
+	PairedServer         *pairedServer
 	PairingSession       *pairingSession
+	PeerAllowance        *peerAllowance
+	PeerLink             *peerLink
+	PeerMutationReceipt  *peerMutationReceipt
+	PeerOutbox           *peerOutbox
 	Project              *project
 	RetiredWorktreeName  *retiredWorktreeName
 	Run                  *run
@@ -88,7 +93,12 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	MemoryTidyRun = &Q.MemoryTidyRun
 	OutboxItem = &Q.OutboxItem
 	PairedDevice = &Q.PairedDevice
+	PairedServer = &Q.PairedServer
 	PairingSession = &Q.PairingSession
+	PeerAllowance = &Q.PeerAllowance
+	PeerLink = &Q.PeerLink
+	PeerMutationReceipt = &Q.PeerMutationReceipt
+	PeerOutbox = &Q.PeerOutbox
 	Project = &Q.Project
 	RetiredWorktreeName = &Q.RetiredWorktreeName
 	Run = &Q.Run
@@ -134,7 +144,12 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		MemoryTidyRun:        newMemoryTidyRun(db, opts...),
 		OutboxItem:           newOutboxItem(db, opts...),
 		PairedDevice:         newPairedDevice(db, opts...),
+		PairedServer:         newPairedServer(db, opts...),
 		PairingSession:       newPairingSession(db, opts...),
+		PeerAllowance:        newPeerAllowance(db, opts...),
+		PeerLink:             newPeerLink(db, opts...),
+		PeerMutationReceipt:  newPeerMutationReceipt(db, opts...),
+		PeerOutbox:           newPeerOutbox(db, opts...),
 		Project:              newProject(db, opts...),
 		RetiredWorktreeName:  newRetiredWorktreeName(db, opts...),
 		Run:                  newRun(db, opts...),
@@ -181,7 +196,12 @@ type Query struct {
 	MemoryTidyRun        memoryTidyRun
 	OutboxItem           outboxItem
 	PairedDevice         pairedDevice
+	PairedServer         pairedServer
 	PairingSession       pairingSession
+	PeerAllowance        peerAllowance
+	PeerLink             peerLink
+	PeerMutationReceipt  peerMutationReceipt
+	PeerOutbox           peerOutbox
 	Project              project
 	RetiredWorktreeName  retiredWorktreeName
 	Run                  run
@@ -231,7 +251,12 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		MemoryTidyRun:        q.MemoryTidyRun.clone(db),
 		OutboxItem:           q.OutboxItem.clone(db),
 		PairedDevice:         q.PairedDevice.clone(db),
+		PairedServer:         q.PairedServer.clone(db),
 		PairingSession:       q.PairingSession.clone(db),
+		PeerAllowance:        q.PeerAllowance.clone(db),
+		PeerLink:             q.PeerLink.clone(db),
+		PeerMutationReceipt:  q.PeerMutationReceipt.clone(db),
+		PeerOutbox:           q.PeerOutbox.clone(db),
 		Project:              q.Project.clone(db),
 		RetiredWorktreeName:  q.RetiredWorktreeName.clone(db),
 		Run:                  q.Run.clone(db),
@@ -286,7 +311,12 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		MemoryTidyRun:        q.MemoryTidyRun.replaceDB(db),
 		OutboxItem:           q.OutboxItem.replaceDB(db),
 		PairedDevice:         q.PairedDevice.replaceDB(db),
+		PairedServer:         q.PairedServer.replaceDB(db),
 		PairingSession:       q.PairingSession.replaceDB(db),
+		PeerAllowance:        q.PeerAllowance.replaceDB(db),
+		PeerLink:             q.PeerLink.replaceDB(db),
+		PeerMutationReceipt:  q.PeerMutationReceipt.replaceDB(db),
+		PeerOutbox:           q.PeerOutbox.replaceDB(db),
 		Project:              q.Project.replaceDB(db),
 		RetiredWorktreeName:  q.RetiredWorktreeName.replaceDB(db),
 		Run:                  q.Run.replaceDB(db),
@@ -331,7 +361,12 @@ type queryCtx struct {
 	MemoryTidyRun        IMemoryTidyRunDo
 	OutboxItem           IOutboxItemDo
 	PairedDevice         IPairedDeviceDo
+	PairedServer         IPairedServerDo
 	PairingSession       IPairingSessionDo
+	PeerAllowance        IPeerAllowanceDo
+	PeerLink             IPeerLinkDo
+	PeerMutationReceipt  IPeerMutationReceiptDo
+	PeerOutbox           IPeerOutboxDo
 	Project              IProjectDo
 	RetiredWorktreeName  IRetiredWorktreeNameDo
 	Run                  IRunDo
@@ -376,7 +411,12 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		MemoryTidyRun:        q.MemoryTidyRun.WithContext(ctx),
 		OutboxItem:           q.OutboxItem.WithContext(ctx),
 		PairedDevice:         q.PairedDevice.WithContext(ctx),
+		PairedServer:         q.PairedServer.WithContext(ctx),
 		PairingSession:       q.PairingSession.WithContext(ctx),
+		PeerAllowance:        q.PeerAllowance.WithContext(ctx),
+		PeerLink:             q.PeerLink.WithContext(ctx),
+		PeerMutationReceipt:  q.PeerMutationReceipt.WithContext(ctx),
+		PeerOutbox:           q.PeerOutbox.WithContext(ctx),
 		Project:              q.Project.WithContext(ctx),
 		RetiredWorktreeName:  q.RetiredWorktreeName.WithContext(ctx),
 		Run:                  q.Run.WithContext(ctx),

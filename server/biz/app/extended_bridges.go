@@ -20,10 +20,9 @@ import (
 )
 
 // hostBridgeEventPublisher routes ephemeral host lifecycle updates onto the
-// Global SSE bus and streaming remote execution chunks onto the Session SSE bus.
+// Global SSE bus.
 type hostBridgeEventPublisher struct {
-	hub     *realtime.Hub
-	sessBus *sse.EventBus
+	hub *realtime.Hub
 }
 
 var _ hbhub.EventPublisher = (*hostBridgeEventPublisher)(nil)
@@ -40,21 +39,6 @@ func (p *hostBridgeEventPublisher) PublishHostDelta(op string, info protocol.Hos
 		scope["device_id"] = info.DeviceID
 	}
 	_ = p.hub.Bus().PublishNamed("host_bridge.changed", "host_bridge", info.HostID, op, &rev, payload, scope, 0)
-}
-
-// PublishToolDelta forwards a redacted remote execution chunk onto Session SSE.
-func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbhub.ToolDeltaEvent) {
-	if p == nil || p.sessBus == nil || p.sessBus.IsClosed() || strings.TrimSpace(ev.SessionID) == "" {
-		return
-	}
-	var runPtr *string
-	if trimmed := strings.TrimSpace(ev.RunID); trimmed != "" {
-		runPtr = &trimmed
-	}
-	_, _ = p.sessBus.Publish(
-		ev.SessionID, sse.EventToolDelta, sse.NormalizeHarnessID(ev.Harness), runPtr,
-		ev,
-	)
 }
 
 // browserRealtimeBridge publishes strongly-typed browser events onto

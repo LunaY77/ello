@@ -7,9 +7,11 @@ Manage Bot definitions, `SOUL.md` personas, and session lifecycles across host s
 ```sh
 ello whoami
 ello bot list --limit 50 --fields id,name,role,default_harness_id
+ello bot list --all-peers
 ```
 
-- Always run `ello bot list` before delegating or claiming a peer Bot does not exist.
+- Always run `ello bot list` (or `--all-peers` for paired servers with `freshness` metadata) before delegating or claiming a peer Bot does not exist.
+- Alias `ello bots` works identically to `ello bot`.
 - Bot display names are plain strings without a leading `@` prefix.
 - Default `--limit` is `50` (max `200`). Use `--folder-id <id>` and `--cursor <c>` to paginate.
 

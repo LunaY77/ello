@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	validApprovalKinds  = []string{"bot_offer", "choice_ask", "soul_edit", "tool_approval"}
+	validApprovalKinds  = []string{"bot_offer", "choice_ask", "soul_edit", "tool_approval", "peer_ask"}
 	validApprovalStates = []string{"pending", "resolved", "approved", "rejected", "cancelled", "ignored", "superseded", "expired", "all"}
 )
 
@@ -49,6 +49,7 @@ func newApprovalsCmd(rt *clictx.Runtime) *cobra.Command {
 	approvalsCmd.AddCommand(
 		newApprovalsListCmd(rt),
 		newApprovalsShowCmd(rt),
+		newApprovalsResolveCmd(rt),
 		newApprovalsCancelCmd(rt),
 	)
 	return approvalsCmd
@@ -113,6 +114,8 @@ func listApprovalsViaPublicInbox(
 		req.Kind = "soul_edit"
 	case "bot_offer":
 		req.Kind = "bot_offer"
+	case "peer_ask":
+		req.Kind = "peer_ask"
 	case "tool_approval":
 		// Tool approvals cover cmd, browser_write, and computer_foreground;
 		// fetch unfiltered and filter locally so none are dropped.
@@ -188,7 +191,7 @@ func listApprovalsViaAgentScope(
 	}
 
 	opts := clictx.ResultOptions{NextCursor: nextCursor}
-	if normKind == "soul_edit" || normKind == "tool_approval" {
+	if normKind == "soul_edit" || normKind == "tool_approval" || normKind == "peer_ask" {
 		opts.Guidance = fmt.Sprintf(
 			"Kind %q is only queryable in standalone host mode; inside an Agent Run, 'ello approvals list' only supports 'choice_ask' and 'bot_offer'.",
 			normKind,
@@ -261,6 +264,71 @@ func showApprovalViaAgentScope(cmd *cobra.Command, rt *clictx.Runtime, approvalI
 		hint,
 		map[string]any{"entity": "approval", "approval_id": approvalID},
 	)
+}
+
+func newApprovalsResolveCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		decision      string
+		rememberScope string
+		note          string
+	)
+	const hint = "ello approvals resolve <approval_id> --decision <allow|allow_once|always_allow|deny> [--remember-scope once|always] [--note '...'] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "resolve <approval_id>",
+		Short: "Approve or deny a pending inbox card such as peer_ask (host-only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
+			approvalID := strings.TrimSpace(args[0])
+			cleanDec := strings.ToLower(strings.TrimSpace(decision))
+			cleanScope := strings.ToLower(strings.TrimSpace(rememberScope))
+			if err := clictx.Check(
+				clictx.ResourceID("approval_id", approvalID),
+				clictx.RequiredOneOf("--decision", cleanDec, []string{"allow", "allow_once", "always_allow", "deny"}),
+				clictx.OneOf("--remember-scope", cleanScope, []string{"once", "always"}),
+				clictx.TextInput("--note", note),
+			); err != nil {
+				return err
+			}
+			dryBody := map[string]any{
+				"decision":    cleanDec,
+				"decided_via": "cli",
+			}
+			if cleanScope != "" {
+				dryBody["remember_scope"] = cleanScope
+			}
+			if strings.TrimSpace(note) != "" {
+				dryBody["note"] = strings.TrimSpace(note)
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method:      http.MethodPost,
+				Path:        "/v1/inbox/" + approvalID + "/resolve",
+				Body:        dryBody,
+				HostOnlyCmd: "ello approvals resolve",
+			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
+				item, err := client.GetInboxItem(cmd.Context(), &api.GetInboxItemRequest{ItemId: approvalID})
+				if err != nil {
+					return nil, err
+				}
+				req := &api.ResolveInboxItemRequest{
+					ItemId:        approvalID,
+					Kind:          item.Kind,
+					Decision:      api.Ptr(cleanDec),
+					RememberScope: api.NonEmptyPtr(cleanScope),
+					DecidedVia:    api.Ptr("cli"),
+					Note:          api.NonEmptyPtr(note),
+				}
+				if item.Kind == "cmd" || item.Kind == "browser_write" || item.Kind == "computer_foreground" {
+					req.ExpectedArgsHash = api.NonEmptyPtr(api.DerefStr(item.ArgsHash))
+				}
+				idemKey := fmt.Sprintf("cli-resolve-%s-%d", approvalID, time.Now().UnixNano())
+				return client.WithIdempotencyKey(idemKey).ResolveInboxItem(cmd.Context(), req)
+			})
+		}),
+	}
+	cmd.Flags().StringVar(&decision, "decision", "", "Resolution decision: allow|allow_once|always_allow|deny (required)")
+	cmd.Flags().StringVar(&rememberScope, "remember-scope", "", "Optional persistence scope: once|always")
+	cmd.Flags().StringVar(&note, "note", "", "Optional operator note")
+	return cmd
 }
 
 func newApprovalsCancelCmd(rt *clictx.Runtime) *cobra.Command {

@@ -48,8 +48,23 @@ func (r *Runtime) ExecMutation(
 	if spec.HostOnlyCmd != "" && r.IsHostRestricted(cmd) {
 		return r.FailHostOnly(spec.HostOnlyCmd, hint)
 	}
+	targetPeer := r.TargetPeer()
+	if targetPeer != "" {
+		if err := ValidateNoControlChars(targetPeer, "--target"); err != nil {
+			return r.FailValidation(err.Error(), hint)
+		}
+		if r.IsHostRestricted(cmd) {
+			return r.FailAgentTargetPeer(targetPeer, hint)
+		}
+	}
 
 	hdrs := mergeIdempotencyHeader(spec.Headers, spec.IdempotencyKey)
+	if targetPeer != "" {
+		if hdrs == nil {
+			hdrs = map[string]string{}
+		}
+		hdrs[TargetPeerHeader] = targetPeer
+	}
 	if r.IsDryRun() {
 		return r.EmitDryRun(cmd, spec.Method, spec.Path, spec.Query, hdrs, spec.Body)
 	}

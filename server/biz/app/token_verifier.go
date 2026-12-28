@@ -9,16 +9,26 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// compositeTokenVerifier unifies DeviceAuthService (local api.token and paired
-// ello_dev_* tokens) with RunTokenStore (loopback-only single-run ert_* tokens)
-// behind middleware.TokenVerifier so /v1/* serves humans, UI clients,
-// execution nodes, and scoped agent runs over a single listener.
-type compositeTokenVerifier struct {
-	devices   middleware.TokenVerifier
-	runTokens *RunTokenStore
+// RunTokenVerifier abstracts single-run agent credential verification and
+// terminal-run revocation behind a narrow seam so local RunTokenStore or
+// remote cloud token introspectors plug into compositeTokenVerifier cleanly.
+type RunTokenVerifier interface {
+	VerifyRunToken(ctx context.Context, rawToken string) (*workitem.InternalCallerScope, error)
+	RevokeByRun(runID string)
 }
 
-func newCompositeTokenVerifier(devices middleware.TokenVerifier, runTokens *RunTokenStore) middleware.TokenVerifier {
+var _ RunTokenVerifier = (*RunTokenStore)(nil)
+
+// compositeTokenVerifier unifies DeviceAuthService (local api.token and paired
+// ello_dev_* tokens) with RunTokenVerifier (loopback-only single-run ert_* tokens)
+// behind middleware.TokenVerifier so /v1/* serves humans, UI clients,
+// and scoped agent runs over a single listener.
+type compositeTokenVerifier struct {
+	devices   middleware.TokenVerifier
+	runTokens RunTokenVerifier
+}
+
+func newCompositeTokenVerifier(devices middleware.TokenVerifier, runTokens RunTokenVerifier) middleware.TokenVerifier {
 	if runTokens == nil {
 		return devices
 	}

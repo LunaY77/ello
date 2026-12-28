@@ -99,6 +99,11 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 		return
 	}
 	if a.domains != nil {
+		if a.domains.peerSvc != nil {
+			if err := a.domains.peerSvc.Start(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("peer federation service startup error", "err", err)
+			}
+		}
 		if a.domains.connectorMgr != nil {
 			a.domains.connectorMgr.StartEnabled(ctx)
 		}

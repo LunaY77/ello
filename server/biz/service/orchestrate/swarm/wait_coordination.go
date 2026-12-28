@@ -298,6 +298,12 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.DelegationTask
 		pendingApprovals:      make(map[string][]PendingApprovalSummary),
 		sessionLastActivity:   make(map[string]string),
 		coordinatorWakes:      make(map[string]*CoordinatorWakeView),
+		peerLinks:             make(map[string]*model.PeerLink),
+		peerNames:             make(map[string]string),
+	}
+	taskIDs := make([]string, len(rows))
+	for i, r := range rows {
+		taskIDs[i] = r.ID
 	}
 	missingOriginSIDs := make([]string, 0)
 	botIDSet := make(map[string]struct{})
@@ -370,6 +376,27 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.DelegationTask
 	if err := s.hydrateCoordinatorWakes(ctx, rows, &maps); err != nil {
 		return nil, err
 	}
+	if len(taskIDs) > 0 {
+		pl := s.db.ReaderQuery.PeerLink
+		if links, lErr := pl.WithContext(ctx).
+			Where(pl.Direction.Eq("outbound"), pl.Kind.Eq("delegate"), pl.LocalRefID.In(taskIDs...)).
+			Find(); lErr == nil && len(links) > 0 {
+			peerIDSet := make(map[string]struct{}, len(links))
+			for _, l := range links {
+				maps.peerLinks[l.LocalRefID] = l
+				peerIDSet[l.PeerID] = struct{}{}
+			}
+			ps := s.db.ReaderQuery.PairedServer
+			if peers, pErr := ps.WithContext(ctx).
+				Select(ps.ID, ps.Name).
+				Where(ps.ID.In(mapKeys(peerIDSet)...)).
+				Find(); pErr == nil {
+				for _, pr := range peers {
+					maps.peerNames[pr.ID] = pr.Name
+				}
+			}
+		}
+	}
 	views := make([]TaskView, len(rows))
 	for i, row := range rows {
 		originID, originName, assignedName, wtBranch := maps.resolve(row)
@@ -384,7 +411,25 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.DelegationTask
 		if coordWake == nil {
 			coordWake = &CoordinatorWakeView{State: "none"}
 		}
-		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, dispProgress, maps.resolveRuntime(row), coordWake)
+		link := maps.peerLinks[row.ID]
+		if assignedName == nil && link != nil && strings.TrimSpace(link.RemoteBotRef) != "" {
+			rb := strings.TrimSpace(link.RemoteBotRef)
+			assignedName = &rb
+		}
+		tv := rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, dispProgress, maps.resolveRuntime(row), coordWake)
+		if link != nil {
+			pid := link.PeerID
+			tv.PeerID = &pid
+			if pname := maps.peerNames[link.PeerID]; pname != "" {
+				pn := pname
+				tv.PeerName = &pn
+			}
+			fr := link.Freshness
+			tv.Freshness = &fr
+			tv.StopOwed = link.StopOwed != 0
+			tv.ReconnectDeadlineAt = link.ReconnectDeadlineAt
+		}
+		views[i] = tv
 	}
 	return views, nil
 }

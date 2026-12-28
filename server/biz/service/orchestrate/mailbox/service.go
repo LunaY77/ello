@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -107,6 +108,14 @@ func WithMailboxEventWaits(ew ports.EventWaitResolver) Option {
 	}
 }
 
+// PeerMailSyncHook atomically records reverse peer.mail.reply items in
+// peer_outbox inside persistReplyAndConsumeOriginal's WriteTx when a local Bot
+// replies to an inbound federated message.
+type PeerMailSyncHook interface {
+	NotifyReplyPersistedInTx(ctx context.Context, tx *query.Query, origMsg *model.BotMessage, replyMsg *model.BotMessage, nowISO string) (peerID string, err error)
+	TriggerOutboxDrain(ctx context.Context, peerID string)
+}
+
 // Service implements pure point-to-point Bot-to-Bot messaging, physical
 // non-wake status interception, race-free blocking Ask/Reply with early-exit on
 // target run termination, pull-only Inbox preview, and event_waits integration.
@@ -126,9 +135,43 @@ type Service struct {
 	activityMu sync.RWMutex
 	activity   sessjournal.ActivityPublisher
 
+	peerSyncMu sync.RWMutex
+	peerSync   PeerMailSyncHook
+
 	waitMu      mailboxWaitState
 	batchMu     sync.Mutex
 	batchCycles map[string]*deliveryBatchCycle
+}
+
+// SetPeerSyncHook registers the cross-peer reverse mail reply hook.
+func (s *Service) SetPeerSyncHook(hook PeerMailSyncHook) {
+	if s == nil {
+		return
+	}
+	s.peerSyncMu.Lock()
+	s.peerSync = hook
+	s.peerSyncMu.Unlock()
+}
+
+func (s *Service) peerSyncHook() PeerMailSyncHook {
+	if s == nil {
+		return nil
+	}
+	s.peerSyncMu.RLock()
+	h := s.peerSync
+	s.peerSyncMu.RUnlock()
+	return h
+}
+
+// DeliverExternalMessage delivers an externally imported BotMessage (such as an
+// inbound cross-peer message or cross-peer reply) through the session scheduler.
+func (s *Service) DeliverExternalMessage(ctx context.Context, row *model.BotMessage) (*string, *string, *string, *model.BotMessage) {
+	return s.deliverViaScheduler(ctx, row)
+}
+
+// FormatMessageView converts a BotMessage row into a redacted BotMessageView.
+func (s *Service) FormatMessageView(row *model.BotMessage) BotMessageView {
+	return rowToBotMessageView(row, s.redactor)
 }
 
 // SetActivityPublisher attaches or replaces the session.activity publisher.

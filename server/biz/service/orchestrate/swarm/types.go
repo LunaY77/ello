@@ -18,11 +18,13 @@
 package swarm
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -146,6 +148,11 @@ type TaskView struct {
 	ActiveRunStatus      *string                  `json:"active_run_status,omitempty"`
 	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
 	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
+	PeerID               *string                  `json:"peer_id,omitempty"`
+	PeerName             *string                  `json:"peer_name,omitempty"`
+	Freshness            *string                  `json:"freshness,omitempty"`
+	StopOwed             bool                     `json:"stop_owed,omitempty"`
+	ReconnectDeadlineAt  *string                  `json:"reconnect_deadline_at,omitempty"`
 }
 
 // DispatchView is the read-only projection of a delegation_dispatches record.
@@ -190,6 +197,9 @@ type SpawnTaskInput struct {
 	Traceparent          *string
 	Tracestate           *string
 	DispatchRun          bool
+	// OnPersistedTx runs inside the same WriteTx that persists the task and
+	// dispatch, before any scheduler Run is started.
+	OnPersistedTx func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error
 }
 
 // SpawnBatchInput captures parameters for starting a batch of delegation tasks.
@@ -236,6 +246,9 @@ type FollowupTaskInput struct {
 	Traceparent     *string
 	Tracestate      *string
 	DispatchRun     bool
+	// OnPersistedTx runs inside the same WriteTx that persists the followup
+	// dispatch, before any scheduler Run is started.
+	OnPersistedTx func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error
 }
 
 // ReassignTaskInput captures parameters for reassigning a task (compatibility
@@ -424,6 +437,8 @@ type taskHydrationMaps struct {
 	pendingApprovals      map[string][]PendingApprovalSummary
 	sessionLastActivity   map[string]string
 	coordinatorWakes      map[string]*CoordinatorWakeView
+	peerLinks             map[string]*model.PeerLink
+	peerNames             map[string]string
 }
 
 func (m taskHydrationMaps) resolve(row *model.DelegationTask) (originBotID, originName, assignedName, wtBranch *string) {

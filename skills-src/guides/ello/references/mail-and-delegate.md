@@ -86,3 +86,26 @@ ello delegate cancel del_01ABC --reason 'Superseded by new plan'
 
 - **Fencing guardrail**: If `ello delegate done` fails with exit `5` (`common.conflict`), a newer dispatch has already replaced yours — stop immediately and do not retry.
 - **Anti-polling rule**: Never loop `ello delegate status` with `sleep`. Use `ello delegate wait <delegation_id>` for hot-path waiting, or pass `--wait-timeout` / `ello wait create --kind delegate_settled` for long-running background tasks.
+
+## 3. Cross-Peer Mail & Delegation (`--on <peer>`)
+
+Target a Bot on a paired Ello server using `--on <peer>` (peer alias, ID, or `server_id`) while keeping local tracking, `event_waits`, and automatic wakeup delivery intact:
+
+```sh
+# Discover local + paired-server Bots with live/cached/unverifiable freshness
+ello bot list --all-peers
+ello peer list
+
+# Send cross-peer mail or ask a remote Bot (fast-fails exit 6 when offline unless --queue-if-offline)
+ello mail send --on studio-win --to developer --kind handoff --body 'Run Windows suite.'
+ello mail ask --on studio-win --to researcher --question 'Is GPU driver ready?' --wait --queue-if-offline
+
+# Delegate across paired servers (1-hop limit; A -> B -> C forwarding is blocked)
+ello delegate start --on studio-win --to developer --title 'Build Windows installer' --queue-if-offline
+ello delegate followup del_01ABC --on studio-win --instruction 'Re-run unit tests'
+ello delegate status --on studio-win
+ello delegate cancel del_01ABC --queue-if-offline
+```
+
+- **Agent Run rule (`--on` vs `--target`)**: Never use global `--target <peer>` inside an Agent Run (blocked with `auth.host_token_required`); always use `--on <peer>` on `mail`/`delegate`.
+- **Host pairing & trust** (host-only): `ello peer invite`, `ello peer join <uri> [--name <alias>] [--trust]`, `ello peer allow <peer> [--bot <bot>] --policy always_allow|ask|deny`, `ello peer revoke <peer>`, and `ello approvals resolve <id> --decision allow|always_allow|deny` for `peer_ask` cards.

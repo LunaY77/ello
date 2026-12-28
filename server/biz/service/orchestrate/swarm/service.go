@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -93,6 +94,14 @@ func WithSwarmEventWaits(ew ports.EventWaitResolver) Option {
 	return func(s *Service) { s.eventWaits = ew }
 }
 
+// PeerTaskSyncHook atomically records reverse peer_outbox updates inside
+// fencedUpdateTask's WriteTx whenever an inbound federated task updates status
+// or progress, and triggers asynchronous outbox draining after commit.
+type PeerTaskSyncHook interface {
+	NotifyTaskUpdatedInTx(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch, nowISO string) (peerID string, err error)
+	TriggerOutboxDrain(ctx context.Context, peerID string)
+}
+
 // Service manages multi-bot delegation lifecycle, active_dispatch_id fencing,
 // optional worktree leases, session-level runtime overrides, 3-tier Followup
 // continuation, strong cancel, and atomic event_waits settlement.
@@ -110,7 +119,57 @@ type Service struct {
 	activityMu sync.RWMutex
 	activity   sessjournal.ActivityPublisher
 
+	peerSyncMu sync.RWMutex
+	peerSync   PeerTaskSyncHook
+
 	taskWaiters *swarmTaskWaiterRegistry
+}
+
+// SetPeerSyncHook registers the cross-peer reverse synchronization hook.
+func (s *Service) SetPeerSyncHook(hook PeerTaskSyncHook) {
+	if s == nil {
+		return
+	}
+	s.peerSyncMu.Lock()
+	s.peerSync = hook
+	s.peerSyncMu.Unlock()
+}
+
+func (s *Service) peerSyncHook() PeerTaskSyncHook {
+	if s == nil {
+		return nil
+	}
+	s.peerSyncMu.RLock()
+	h := s.peerSync
+	s.peerSyncMu.RUnlock()
+	return h
+}
+
+// NotifyExternalTaskState wakes in-process `ello delegate wait` waiters and, on
+// terminal settlement, delivers the coordinator notification for an outbound
+// cross-peer shadow delegation task updated by an inbound peer.delegate.event.
+func (s *Service) NotifyExternalTaskState(
+	ctx context.Context,
+	task *model.DelegationTask,
+	dispatchID, remoteBotLabel string,
+	status TaskStatus,
+	resultJSON *string,
+) {
+	if s == nil || task == nil {
+		return
+	}
+	if status == SwarmTaskCompleted || status == SwarmTaskFailed {
+		if err := s.notifyCoordinatorSettled(ctx, task, dispatchID, "", remoteBotLabel, status, resultJSON); err != nil {
+			s.logger.Warn("swarm: notify coordinator settled on external peer event failed", "task_id", task.ID, "err", err)
+		}
+		return
+	}
+	_, _ = s.wakeTaskWaiters(task, status, "")
+}
+
+// HydrateSingleTask converts a persisted DelegationTask row into a hydrated TaskView.
+func (s *Service) HydrateSingleTask(ctx context.Context, row *model.DelegationTask) (TaskView, error) {
+	return s.hydrateSingleTask(ctx, row)
 }
 
 // SetActivityPublisher attaches or replaces the session.activity publisher.
@@ -427,10 +486,12 @@ func (s *Service) Complete(ctx context.Context, in CompleteTaskInput) (*Complete
 	if status == SwarmTaskCompleted || status == SwarmTaskFailed {
 		s.releaseExternalLeases(ctx, outcome.dispatch.ID)
 		coordNotified := false
-		if nErr := s.notifyCoordinatorSettled(ctx, outcome.task, outcome.dispatch.ID, in.CallerSessionID, in.CallerBotID, status, mergedResult); nErr != nil {
-			s.logger.Warn("swarm: notify coordinator settled failed", "task_id", outcome.task.ID, "err", nErr)
-		} else if strings.TrimSpace(outcome.task.CoordinatorSessionID) != "" && outcome.task.CoordinatorSessionID != in.CallerSessionID {
-			coordNotified = true
+		if !outcome.fromPeer {
+			if nErr := s.notifyCoordinatorSettled(ctx, outcome.task, outcome.dispatch.ID, in.CallerSessionID, in.CallerBotID, status, mergedResult); nErr != nil {
+				s.logger.Warn("swarm: notify coordinator settled failed", "task_id", outcome.task.ID, "err", nErr)
+			} else if strings.TrimSpace(outcome.task.CoordinatorSessionID) != "" && outcome.task.CoordinatorSessionID != in.CallerSessionID {
+				coordNotified = true
+			}
 		}
 		// Wake any non-coordinator event_wait watchers without double-waking the
 		// coordinator session already notified above.
@@ -640,6 +701,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		waitNote:         ports.CleanOptionalText(in.WaitNote),
 		traceparent:      ports.CleanOptionalText(in.Traceparent),
 		tracestate:       ports.CleanOptionalText(in.Tracestate),
+		onPersistedTx:    in.OnPersistedTx,
 	}, target, nil
 }
 

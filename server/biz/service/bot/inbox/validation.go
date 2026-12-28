@@ -398,6 +398,8 @@ func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 		return validateSoulEditPayload(trimmed)
 	case KindBotOffer:
 		return validateBotOfferPayload(trimmed)
+	case KindPeerAsk:
+		return validatePeerAskPayload(trimmed)
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -672,6 +674,28 @@ func validateBotOfferPayload(raw json.RawMessage) (json.RawMessage, error) {
 	return MarshalCanonicalJSON(p)
 }
 
+func validatePeerAskPayload(raw json.RawMessage) (json.RawMessage, error) {
+	var p PeerAskPayload
+	fields, err := decodeStrictJSONObject(raw, &p)
+	if err != nil {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid peer_ask payload: %v", err))
+	}
+	if err := rejectNullFields(fields,
+		"peer_link_id", "peer_id", "peer_server_id", "peer_name", "peer_fingerprint",
+		"remote_bot_name", "request_kind", "target_bot_id", "target_bot_name", "subject", "preview",
+	); err != nil {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid peer_ask payload: %v", err))
+	}
+	if strings.TrimSpace(p.PeerLinkID) == "" || strings.TrimSpace(p.PeerID) == "" ||
+		strings.TrimSpace(p.PeerServerID) == "" || strings.TrimSpace(p.PeerFingerprint) == "" ||
+		strings.TrimSpace(p.RequestKind) == "" || strings.TrimSpace(p.TargetBotID) == "" {
+		return nil, errno.ValidationError.WithMessage(
+			"peer_ask payload requires peer_link_id, peer_id, peer_server_id, peer_fingerprint, request_kind, and target_bot_id.",
+		)
+	}
+	return MarshalCanonicalJSON(p)
+}
+
 // ValidateAndNormalizeResolution validates decision against kind and the stored
 // payload, returning the resulting terminal State, semantic ResolutionOutcome,
 // and normalized canonical resolution JSON.
@@ -702,6 +726,8 @@ func ValidateAndNormalizeResolution(
 		return validateSoulEditResolution(resRaw)
 	case KindBotOffer:
 		return validateBotOfferResolution(resRaw)
+	case KindPeerAsk:
+		return validatePeerAskResolution(resRaw)
 	default:
 		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -859,6 +885,28 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 				SelectedOptionIDs []string `json:"selected_option_ids"`
 				Note              *string  `json:"note,omitempty"`
 			}{Kind: string(kind), Decision: "dismissed", SelectedOptionIDs: []string{}, Note: note}
+		}
+	case KindPeerAsk:
+		switch lower {
+		case "allow", "allow_once", "approved", "approve", "accept", "accepted":
+			obj = struct {
+				Kind     string  `json:"kind"`
+				Decision string  `json:"decision"`
+				Note     *string `json:"note,omitempty"`
+			}{Kind: string(kind), Decision: "allow_once", Note: note}
+		case "always_allow", "always":
+			obj = struct {
+				Kind          string  `json:"kind"`
+				Decision      string  `json:"decision"`
+				RememberScope string  `json:"remember_scope"`
+				Note          *string `json:"note,omitempty"`
+			}{Kind: string(kind), Decision: "always_allow", RememberScope: "always", Note: note}
+		case "deny", "denied", "reject", "rejected", "dismiss", "dismissed":
+			obj = struct {
+				Kind     string  `json:"kind"`
+				Decision string  `json:"decision"`
+				Note     *string `json:"note,omitempty"`
+			}{Kind: string(kind), Decision: "deny", Note: note}
 		}
 	}
 	if obj == nil {
@@ -1320,4 +1368,57 @@ func normalizeBotOfferDecisionToken(raw string) string {
 	default:
 		return ""
 	}
+}
+
+func validatePeerAskResolution(raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
+	var r struct {
+		Kind          string  `json:"kind"`
+		Decision      string  `json:"decision"`
+		RememberScope string  `json:"remember_scope,omitempty"`
+		Note          *string `json:"note,omitempty"`
+	}
+	fields, err := decodeStrictJSONObject(raw, &r)
+	if err != nil {
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid peer_ask resolution: %v", err))
+	}
+	if err := rejectNullFields(fields, "kind", "decision", "remember_scope"); err != nil {
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid peer_ask resolution: %v", err))
+	}
+	scope := strings.ToLower(strings.TrimSpace(r.RememberScope))
+	if scope != "" && scope != "once" && scope != "always" {
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid peer_ask remember_scope %q (allowed: once|always).", r.RememberScope))
+	}
+	dec := strings.ToLower(strings.TrimSpace(r.Decision))
+	switch dec {
+	case "allow", "allow_once":
+		if scope == "always" {
+			dec = "always_allow"
+		} else {
+			dec = "allow_once"
+			scope = "once"
+		}
+	case "always_allow":
+		scope = "always"
+	case "deny":
+		scope = ""
+	default:
+		return "", "", nil, errno.ValidationError.WithMessage(
+			"peer_ask resolution decision must be 'allow', 'allow_once', 'always_allow', or 'deny'.",
+		)
+	}
+	state, outcome := StateRejected, OutcomeDenied
+	if dec != "deny" {
+		state, outcome = StateResolved, OutcomeApproved
+	}
+	out, err := MarshalCanonicalJSON(peerAskResolutionNormalized{
+		Kind:          r.Kind,
+		Decision:      dec,
+		RememberScope: scope,
+		Note:          r.Note,
+		Outcome:       outcome,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return state, outcome, json.RawMessage(out), nil
 }

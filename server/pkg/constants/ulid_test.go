@@ -12,8 +12,8 @@ import (
 
 func TestPrefixedULIDGenerateAndValidateAllCanonicalPrefixes(t *testing.T) {
 	prefixes := constants.AllIDPrefixes()
-	if len(prefixes) != 32 {
-		t.Fatalf("expected 32 canonical ID prefixes, got %d", len(prefixes))
+	if len(prefixes) != 36 {
+		t.Fatalf("expected 36 canonical ID prefixes, got %d", len(prefixes))
 	}
 	if !constants.IsKnownIDPrefix(constants.PrefixConnectorAudit) {
 		t.Fatalf("expected IsKnownIDPrefix(%q) == true", constants.PrefixConnectorAudit)

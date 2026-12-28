@@ -15,6 +15,10 @@ type DelegateStartResponse struct {
 	Dispatch         *swarm.DispatchView    `json:"dispatch,omitempty"`
 	SessionReuseMode swarm.SessionReuseMode `json:"session_reuse_mode,omitempty"`
 	EventWaitID      *string                `json:"event_wait_id,omitempty"`
+	PeerLinkID       *string                `json:"peer_link_id,omitempty"`
+	PeerID           *string                `json:"peer_id,omitempty"`
+	PeerStatus       *string                `json:"peer_status,omitempty"`
+	Freshness        *string                `json:"freshness,omitempty"`
 }
 
 // DelegateStatusResponse is the response envelope for delegate status.
@@ -35,6 +39,10 @@ type DelegateFollowupResponse struct {
 	DeliveryDisposition *string                `json:"delivery_disposition,omitempty"`
 	SessionReuseMode    swarm.SessionReuseMode `json:"session_reuse_mode,omitempty"`
 	EventWaitID         *string                `json:"event_wait_id,omitempty"`
+	PeerLinkID          *string                `json:"peer_link_id,omitempty"`
+	PeerID              *string                `json:"peer_id,omitempty"`
+	PeerStatus          *string                `json:"peer_status,omitempty"`
+	Freshness           *string                `json:"freshness,omitempty"`
 }
 
 // DelegateCompleteResponse is the response envelope for delegate done.
@@ -54,6 +62,9 @@ type DelegateCancelResponse struct {
 	Reason       *string             `json:"reason,omitempty"`
 	Task         swarm.TaskView      `json:"task"`
 	Dispatch     *swarm.DispatchView `json:"dispatch,omitempty"`
+	StopOwed     bool                `json:"stop_owed,omitempty"`
+	PeerLinkID   *string             `json:"peer_link_id,omitempty"`
+	Freshness    *string             `json:"freshness,omitempty"`
 }
 
 // DelegateWaitResponse is the response envelope for delegate wait.
@@ -97,6 +108,10 @@ type MailSendResponse struct {
 	CreatedSession      bool                    `json:"created_session"`
 	ResolvedToSessionID *string                 `json:"resolved_to_session_id,omitempty"`
 	RoutingNote         *string                 `json:"routing_note,omitempty"`
+	PeerLinkID          *string                 `json:"peer_link_id,omitempty"`
+	PeerID              *string                 `json:"peer_id,omitempty"`
+	PeerStatus          *string                 `json:"peer_status,omitempty"`
+	Freshness           *string                 `json:"freshness,omitempty"`
 }
 
 // MailAskResponse is the response envelope for POST /v1/mail/ask.
@@ -114,6 +129,10 @@ type MailAskResponse struct {
 	TargetPendingApprovalCount int                              `json:"target_pending_approval_count,omitempty"`
 	TargetPendingApprovals     []mailbox.PendingApprovalSummary `json:"target_pending_approvals,omitempty"`
 	TargetLastActivityAt       *string                          `json:"target_last_activity_at,omitempty"`
+	PeerLinkID                 *string                          `json:"peer_link_id,omitempty"`
+	PeerID                     *string                          `json:"peer_id,omitempty"`
+	PeerStatus                 *string                          `json:"peer_status,omitempty"`
+	Freshness                  *string                          `json:"freshness,omitempty"`
 }
 
 // MailInboxResponse is the response envelope for POST /v1/mail/inbox.

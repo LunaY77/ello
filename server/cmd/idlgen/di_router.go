@@ -82,6 +82,11 @@ var diRouterTargets = map[string]diRouterTarget{
 		pkgName:   "orchestrate",
 		isPublic:  true,
 	},
+	"public/peer.proto": {
+		routerDir: "biz/router/peer",
+		pkgName:   "peer",
+		isPublic:  true,
+	},
 	"public/session.proto": {
 		routerDir: "biz/router/session",
 		pkgName:   "session",

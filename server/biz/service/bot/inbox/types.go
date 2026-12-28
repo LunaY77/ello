@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// Kind identifies one of the 9 canonical approval/intervention card kinds.
+// Kind identifies one of the 10 canonical approval/intervention card kinds.
 type Kind string
 
 // Canonical Inbox approval card kinds enforced by ck_inbox_items_kind.
@@ -31,6 +31,7 @@ const (
 	KindComputerForeground Kind = "computer_foreground"
 	KindSoulEdit           Kind = "soul_edit"
 	KindBotOffer           Kind = "bot_offer"
+	KindPeerAsk            Kind = "peer_ask"
 )
 
 // SoulProposalNoticeCode is the session system.notice code emitted when a Bot
@@ -331,6 +332,29 @@ type BotOfferResolutionMeta struct {
 	Reason              *string           `json:"reason,omitempty"`
 	Note                *string           `json:"note,omitempty"`
 	Outcome             ResolutionOutcome `json:"outcome,omitempty"`
+}
+
+// PeerAskPayload is the sanitized plain-text payload persisted on kind="peer_ask"
+// inbox cards when an untrusted remote peer sends an inbound question or delegation.
+type PeerAskPayload struct {
+	PeerLinkID      string `json:"peer_link_id"`
+	PeerID          string `json:"peer_id"`
+	PeerServerID    string `json:"peer_server_id"`
+	PeerName        string `json:"peer_name"`
+	PeerFingerprint string `json:"peer_fingerprint"`
+	RemoteBotName   string `json:"remote_bot_name"`
+	RequestKind     string `json:"request_kind"`
+	TargetBotID     string `json:"target_bot_id"`
+	TargetBotName   string `json:"target_bot_name"`
+	Subject         string `json:"subject"`
+	Preview         string `json:"preview"`
+}
+
+// PeerAskResolutionDecision is the typed decision payload for a "peer_ask" inbox card.
+type PeerAskResolutionDecision struct {
+	Kind          string  `json:"kind"`
+	Decision      string  `json:"decision"`
+	RememberScope *string `json:"remember_scope,omitempty"`
 }
 
 // SoulProposalNoticeMeta is the metadata payload attached to bot.soul_proposal
@@ -795,4 +819,12 @@ type botOfferResolutionNormalized struct {
 	Reason              *string           `json:"reason,omitempty"`
 	Note                *string           `json:"note,omitempty"`
 	Outcome             ResolutionOutcome `json:"outcome"`
+}
+
+type peerAskResolutionNormalized struct {
+	Kind          string            `json:"kind"`
+	Decision      string            `json:"decision"`
+	RememberScope string            `json:"remember_scope,omitempty"`
+	Note          *string           `json:"note,omitempty"`
+	Outcome       ResolutionOutcome `json:"outcome"`
 }

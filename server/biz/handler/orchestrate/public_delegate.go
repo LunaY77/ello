@@ -14,6 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	peersvc "github.com/LunaY77/ello/server/biz/service/peer"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -64,7 +65,15 @@ func (h *Handler) execPublicDelegateBatch(
 	dispatchRun bool,
 ) (DelegateStartResponse, error) {
 	items := req.GetItems()
+	if len(items) > 100 {
+		return DelegateStartResponse{}, errno.ValidationError.WithMessage("Batch delegation supports at most 100 items.")
+	}
+	topPeer := derefTrimmed(req.OnPeer)
+	hasAnyPeer := topPeer != ""
+
 	specs := make([]swarm.SpawnSpec, len(items))
+	itemPeers := make([]string, len(items))
+	itemQueues := make([]bool, len(items))
 	for i, item := range items {
 		if item == nil {
 			return DelegateStartResponse{}, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i))
@@ -76,6 +85,13 @@ func (h *Handler) execPublicDelegateBatch(
 		specRaw, err := structToRawJSON(item.GetSpec())
 		if err != nil {
 			return DelegateStartResponse{}, err
+		}
+		itemPeer := derefTrimmed(item.OnPeer)
+		if itemPeer == "" {
+			itemPeer = topPeer
+		}
+		if itemPeer != "" {
+			hasAnyPeer = true
 		}
 		specs[i] = swarm.SpawnSpec{
 			To:             item.GetTo(),
@@ -89,24 +105,109 @@ func (h *Handler) execPublicDelegateBatch(
 			ThinkingEffort: item.ThinkingEffort,
 			MaxAttempts:    item.GetMaxAttempts(),
 		}
+		itemPeers[i] = itemPeer
+		itemQueues[i] = item.GetQueueIfOffline() || req.GetQueueIfOffline()
 	}
-	results, err := h.swarm.SpawnBatch(ctx, swarm.SpawnBatchInput{
-		CoordinatorSessionID: scope.SessionID,
-		CoordinatorBotID:     scope.BotID,
-		SwarmID:              req.SwarmId,
-		Items:                specs,
-		WaitTimeout:          waitTimeout,
-		WaitNote:             req.WaitNote,
-		Traceparent:          tp,
-		Tracestate:           ts,
-		DispatchRun:          dispatchRun,
-	})
-	if err != nil {
+
+	if !hasAnyPeer {
+		results, err := h.swarm.SpawnBatch(ctx, swarm.SpawnBatchInput{
+			CoordinatorSessionID: scope.SessionID,
+			CoordinatorBotID:     scope.BotID,
+			SwarmID:              req.SwarmId,
+			Items:                specs,
+			WaitTimeout:          waitTimeout,
+			WaitNote:             req.WaitNote,
+			Traceparent:          tp,
+			Tracestate:           ts,
+			DispatchRun:          dispatchRun,
+		})
+		if err != nil {
+			return DelegateStartResponse{}, err
+		}
+		resolvedSwarm := derefTrimmed(req.SwarmId)
+		if len(results) > 0 {
+			resolvedSwarm = results[0].Task.SwarmID
+		}
+		return DelegateStartResponse{OK: true, SwarmID: resolvedSwarm, Items: results}, nil
+	}
+
+	if h.peer == nil {
+		return DelegateStartResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+	}
+	// Pre-flight check all non-queued remote peer targets before persisting
+	// any local or remote item so an offline peer fails the batch atomically
+	// instead of leaving half-dispatched dirty items.
+	mustBeOnlinePeers := make([]string, 0, len(itemPeers))
+	for i, peerRef := range itemPeers {
+		if peerRef != "" && !itemQueues[i] {
+			mustBeOnlinePeers = append(mustBeOnlinePeers, peerRef)
+		}
+	}
+	if err := h.peer.EnsurePeersOnline(ctx, mustBeOnlinePeers); err != nil {
 		return DelegateStartResponse{}, err
 	}
+	results := make([]swarm.SpawnResult, 0, len(specs))
+	sharedSwarm := req.SwarmId
 	resolvedSwarm := derefTrimmed(req.SwarmId)
-	if len(results) > 0 {
-		resolvedSwarm = results[0].Task.SwarmID
+	for i, spec := range specs {
+		if itemPeers[i] != "" {
+			pr, pErr := h.peer.StartDelegateOnPeer(ctx, peersvc.DelegateStartInput{
+				OnPeer:           itemPeers[i],
+				QueueIfOffline:   itemQueues[i],
+				CoordinatorBotID: scope.BotID,
+				CoordinatorSID:   scope.SessionID,
+				CallerDispatchID: scope.DispatchID,
+				SwarmID:          sharedSwarm,
+				To:               spec.To,
+				Title:            spec.Title,
+				Spec:             spec.Spec,
+				WorkItemID:       spec.WorkItemID,
+				HarnessID:        spec.HarnessID,
+				Model:            spec.Model,
+				ThinkingEffort:   spec.ThinkingEffort,
+				MaxAttempts:      spec.MaxAttempts,
+				DispatchRun:      dispatchRun,
+				WaitTimeout:      waitTimeout,
+				WaitNote:         req.WaitNote,
+				Traceparent:      tp,
+				Tracestate:       ts,
+			})
+			if pErr != nil {
+				return DelegateStartResponse{}, pErr
+			}
+			if resolvedSwarm == "" && pr.SwarmID != "" {
+				resolvedSwarm = pr.SwarmID
+				sw := resolvedSwarm
+				sharedSwarm = &sw
+			}
+			results = append(results, swarm.SpawnResult{
+				Task:                pr.Task,
+				Dispatch:            pr.Dispatch,
+				DeliveryDisposition: optionalStringPtr(pr.DeliveryDisposition),
+				EventWaitID:         pr.EventWaitID,
+			})
+			continue
+		}
+		res, sErr := h.swarm.Spawn(ctx, swarm.SpawnTaskInput{
+			CoordinatorSessionID: scope.SessionID,
+			CoordinatorBotID:     scope.BotID,
+			SwarmID:              sharedSwarm,
+			Spec:                 spec,
+			WaitTimeout:          waitTimeout,
+			WaitNote:             req.WaitNote,
+			Traceparent:          tp,
+			Tracestate:           ts,
+			DispatchRun:          dispatchRun,
+		})
+		if sErr != nil {
+			return DelegateStartResponse{}, sErr
+		}
+		if resolvedSwarm == "" && res.Task.SwarmID != "" {
+			resolvedSwarm = res.Task.SwarmID
+			sw := resolvedSwarm
+			sharedSwarm = &sw
+		}
+		results = append(results, *res)
 	}
 	return DelegateStartResponse{OK: true, SwarmID: resolvedSwarm, Items: results}, nil
 }
@@ -119,11 +220,59 @@ func (h *Handler) execPublicDelegateSingle(
 	tp, ts *string,
 	dispatchRun bool,
 ) (DelegateStartResponse, error) {
-	wtMode, err := parseWorktreeMode(req.GetWorktreeMode())
+	specRaw, err := structToRawJSON(req.GetSpec())
 	if err != nil {
 		return DelegateStartResponse{}, err
 	}
-	specRaw, err := structToRawJSON(req.GetSpec())
+	if onPeer := derefTrimmed(req.OnPeer); onPeer != "" {
+		if h.peer == nil {
+			return DelegateStartResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+		}
+		pr, pErr := h.peer.StartDelegateOnPeer(ctx, peersvc.DelegateStartInput{
+			OnPeer:           onPeer,
+			QueueIfOffline:   req.GetQueueIfOffline(),
+			CoordinatorBotID: scope.BotID,
+			CoordinatorSID:   scope.SessionID,
+			CallerDispatchID: scope.DispatchID,
+			SwarmID:          req.SwarmId,
+			To:               *req.To,
+			Title:            *req.Title,
+			Spec:             specRaw,
+			WorkItemID:       req.WorkItemId,
+			HarnessID:        req.HarnessId,
+			Model:            req.Model,
+			ThinkingEffort:   req.ThinkingEffort,
+			MaxAttempts:      req.GetMaxAttempts(),
+			DispatchRun:      dispatchRun,
+			WaitTimeout:      waitTimeout,
+			WaitNote:         req.WaitNote,
+			Traceparent:      tp,
+			Tracestate:       ts,
+		})
+		if pErr != nil {
+			return DelegateStartResponse{}, pErr
+		}
+		taskCopy := pr.Task
+		dispCopy := pr.Dispatch
+		return DelegateStartResponse{
+			OK:      true,
+			SwarmID: pr.SwarmID,
+			Items: []swarm.SpawnResult{{
+				Task:                taskCopy,
+				Dispatch:            dispCopy,
+				DeliveryDisposition: optionalStringPtr(pr.DeliveryDisposition),
+				EventWaitID:         pr.EventWaitID,
+			}},
+			Task:        &taskCopy,
+			Dispatch:    &dispCopy,
+			EventWaitID: pr.EventWaitID,
+			PeerLinkID:  optionalStringPtr(pr.PeerLinkID),
+			PeerID:      optionalStringPtr(pr.PeerID),
+			PeerStatus:  optionalStringPtr(pr.PeerStatus),
+			Freshness:   optionalStringPtr(pr.Freshness),
+		}, nil
+	}
+	wtMode, err := parseWorktreeMode(req.GetWorktreeMode())
 	if err != nil {
 		return DelegateStartResponse{}, err
 	}
@@ -175,7 +324,7 @@ func (h *Handler) FollowupDelegation(ctx context.Context, c *app.RequestContext)
 		if err := rejectNullFields(fields, errno.ValidationError, "dispatch_run", "fresh"); err != nil {
 			return DelegateFollowupResponse{}, err
 		}
-		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
+		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
 			return DelegateFollowupResponse{}, err
 		}
@@ -184,6 +333,51 @@ func (h *Handler) FollowupDelegation(ctx context.Context, c *app.RequestContext)
 			instruction = req.Reason
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
+		onPeer := derefTrimmed(req.OnPeer)
+		isPeerTask := onPeer != ""
+		if !isPeerTask && h.peer != nil {
+			isPeerTask, _ = h.peer.IsOutboundPeerTask(ctx, req.GetTaskId())
+		}
+		if isPeerTask {
+			if h.peer == nil {
+				return DelegateFollowupResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+			}
+			pr, pErr := h.peer.FollowupDelegateOnPeer(ctx, peersvc.DelegateFollowupInput{
+				TaskID:           req.GetTaskId(),
+				OnPeer:           onPeer,
+				QueueIfOffline:   req.GetQueueIfOffline(),
+				IsAgentCaller:    callerRunPtr != nil,
+				CallerBotID:      scope.BotID,
+				CallerSessionID:  scope.SessionID,
+				CallerDispatchID: scope.DispatchID,
+				ExpectedSwarmID:  scopedSwarm,
+				To:               req.GetTo(),
+				Instruction:      instruction,
+				Fresh:            req.GetFresh(),
+				HarnessID:        req.HarnessId,
+				Model:            req.Model,
+				ThinkingEffort:   req.ThinkingEffort,
+				DispatchRun:      boolOrDefault(req.DispatchRun, true),
+				WaitTimeout:      timeoutFromSeconds(req.WaitTimeoutSeconds),
+				WaitNote:         req.WaitNote,
+				Traceparent:      tp,
+				Tracestate:       ts,
+			})
+			if pErr != nil {
+				return DelegateFollowupResponse{}, pErr
+			}
+			return DelegateFollowupResponse{
+				OK:                  true,
+				Task:                pr.Task,
+				Dispatch:            pr.Dispatch,
+				DeliveryDisposition: optionalStringPtr(pr.DeliveryDisposition),
+				EventWaitID:         pr.EventWaitID,
+				PeerLinkID:          optionalStringPtr(pr.PeerLinkID),
+				PeerID:              optionalStringPtr(pr.PeerID),
+				PeerStatus:          optionalStringPtr(pr.PeerStatus),
+				Freshness:           optionalStringPtr(pr.Freshness),
+			}, nil
+		}
 		res, err := h.swarm.Followup(ctx, swarm.FollowupTaskInput{
 			TaskID:          req.GetTaskId(),
 			To:              req.GetTo(),
@@ -235,9 +429,35 @@ func (h *Handler) GetDelegationStatus(ctx context.Context, c *app.RequestContext
 			st := swarm.TaskStatus(s)
 			statusPtr = &st
 		}
-		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, nil, req.CallerSessionId, req.SwarmId, false, false)
+		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, nil, req.CallerSessionId, req.SwarmId, false, false)
 		if err != nil {
 			return DelegateStatusResponse{}, err
+		}
+		if onPeer := derefTrimmed(req.OnPeer); onPeer != "" {
+			if h.peer == nil {
+				return DelegateStatusResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+			}
+			snap, pErr := h.peer.StatusDelegateOnPeer(ctx, peersvc.DelegateStatusInput{
+				OnPeer:          onPeer,
+				IsAgentCaller:   callerRunPtr != nil,
+				SwarmID:         scopedSwarm,
+				ExpectedSwarmID: scope.SwarmID,
+				TaskID:          req.TaskId,
+				CallerBotID:     scope.BotID,
+				CallerSessionID: scope.SessionID,
+				Status:          statusPtr,
+				Limit:           intOrDefault(req.Limit, 100),
+			})
+			if pErr != nil {
+				return DelegateStatusResponse{}, pErr
+			}
+			return DelegateStatusResponse{
+				OK:             true,
+				SwarmID:        snap.SwarmID,
+				Tasks:          snap.Tasks,
+				Dispatches:     snap.Dispatches,
+				CountsByStatus: snap.CountsByStatus,
+			}, nil
 		}
 		snap, err := h.swarm.Status(ctx, swarm.StatusInput{
 			SwarmID:         scopedSwarm,
@@ -371,9 +591,46 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelDelegationRequest) (DelegateCancelResponse, error) {
-		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
+		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
 			return DelegateCancelResponse{}, err
+		}
+		onPeer := derefTrimmed(req.OnPeer)
+		isPeerTask := onPeer != ""
+		if !isPeerTask && h.peer != nil {
+			isPeerTask, _ = h.peer.IsOutboundPeerTask(ctx, strings.TrimSpace(req.GetTaskId()))
+		}
+		if isPeerTask {
+			if h.peer == nil {
+				return DelegateCancelResponse{}, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
+			}
+			pr, pErr := h.peer.CancelDelegateOnPeer(ctx, peersvc.DelegateCancelInput{
+				TaskID:           strings.TrimSpace(req.GetTaskId()),
+				OnPeer:           onPeer,
+				QueueIfOffline:   req.GetQueueIfOffline(),
+				IsAgentCaller:    callerRunPtr != nil,
+				CallerBotID:      scope.BotID,
+				CallerSessionID:  scope.SessionID,
+				CallerDispatchID: scope.DispatchID,
+				ExpectedSwarmID:  scopedSwarm,
+				Reason:           req.Reason,
+			})
+			if pErr != nil {
+				return DelegateCancelResponse{}, pErr
+			}
+			return DelegateCancelResponse{
+				OK:           true,
+				TaskID:       pr.TaskID,
+				DispatchID:   pr.DispatchID,
+				Status:       pr.Status,
+				RunCancelled: pr.RunCancelled,
+				Reason:       pr.Reason,
+				Task:         pr.Task,
+				Dispatch:     pr.Dispatch,
+				StopOwed:     pr.StopOwed,
+				PeerLinkID:   optionalStringPtr(pr.PeerLinkID),
+				Freshness:    optionalStringPtr(pr.Freshness),
+			}, nil
 		}
 		res, err := h.swarm.Cancel(ctx, swarm.CancelTaskInput{
 			TaskID:           strings.TrimSpace(req.GetTaskId()),
@@ -401,16 +658,18 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 
 var (
 	allowedSwarmSpawnItemKeys = map[string]struct{}{
-		"to":              {},
-		"title":           {},
-		"spec":            {},
-		"worktree_id":     {},
-		"worktree_mode":   {},
-		"work_item_id":    {},
-		"max_attempts":    {},
-		"harness_id":      {},
-		"model":           {},
-		"thinking_effort": {},
+		"to":               {},
+		"title":            {},
+		"spec":             {},
+		"worktree_id":      {},
+		"worktree_mode":    {},
+		"work_item_id":     {},
+		"max_attempts":     {},
+		"harness_id":       {},
+		"model":            {},
+		"thinking_effort":  {},
+		"on_peer":          {},
+		"queue_if_offline": {},
 	}
 
 	nonNullSwarmSpawnItemKeys = map[string]struct{}{

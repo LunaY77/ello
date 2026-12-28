@@ -32,6 +32,8 @@ func newMailCmd(rt *clictx.Runtime) *cobra.Command {
 func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		to             string
+		onPeer         string
+		queueIfOffline bool
 		itemID         string
 		sessionID      string
 		newSession     bool
@@ -46,7 +48,7 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 		fromSessionID  string
 		idempotencyKey string
 	)
-	const hint = "ello mail send --to '<bot_name>' (--body '<msg>' | --body-file <path>) [--kind status|broadcast|handoff|task|question] [--item '<wi_id>'] [--session '<sid>'] [--new-session] [--idempotency-key <k>] [--dry-run]"
+	const hint = "ello mail send --to '<bot_name>' [--on <peer>] [--queue-if-offline] (--body '<msg>' | --body-file <path>) [--kind status|broadcast|handoff|task|question] [--item '<wi_id>'] [--session '<sid>'] [--new-session] [--idempotency-key <k>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "send",
 		Short: "Send a point-to-point mailbox message to a peer Bot",
@@ -60,33 +62,40 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return clictx.ValidationErr(err.Error())
 			}
+			effKind := kind
+			if strings.TrimSpace(onPeer) != "" && !cmd.Flags().Changed("kind") {
+				effKind = "handoff"
+			}
 			if err := clictx.Check(
 				clictx.Reject(strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "", "--to or --session is required."),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--on", onPeer),
 				clictx.OptionalResourceID("--item", itemID),
 				clictx.OptionalResourceID("--session", sessionID),
 				clictx.OptionalResourceID("--worktree-id", worktreeID),
 				clictx.IdempotencyKey(idempotencyKey),
-				clictx.RequiredOneOf("--kind", kind, validMailKinds),
-				clictx.Reject(kind == "status" && newSession, "Cannot combine --kind status with --new-session; status updates never wake or open peer sessions."),
+				clictx.RequiredOneOf("--kind", effKind, validMailKinds),
+				clictx.Reject(effKind == "status" && newSession, "Cannot combine --kind status with --new-session; status updates never wake or open peer sessions."),
 				clictx.TextInput("--body", resolvedBody),
 			); err != nil {
 				return err
 			}
 
 			req := &api.SendBotMailRequest{
-				FromBotId:     api.NonEmptyPtr(fromBotID),
-				FromSessionId: api.NonEmptyPtr(fromSessionID),
-				To:            strings.TrimSpace(to),
-				ItemId:        api.NonEmptyPtr(itemID),
-				SessionId:     api.NonEmptyPtr(sessionID),
-				NewSession:    newSession,
-				Body:          resolvedBody,
-				Kind:          kind,
-				Payload:       extraPayload,
-				ThreadId:      api.NonEmptyPtr(threadID),
-				WorktreeId:    api.NonEmptyPtr(worktreeID),
-				WakeTarget:    api.Ptr(wake),
+				FromBotId:      api.NonEmptyPtr(fromBotID),
+				FromSessionId:  api.NonEmptyPtr(fromSessionID),
+				To:             strings.TrimSpace(to),
+				OnPeer:         api.NonEmptyPtr(onPeer),
+				QueueIfOffline: queueIfOffline,
+				ItemId:         api.NonEmptyPtr(itemID),
+				SessionId:      api.NonEmptyPtr(sessionID),
+				NewSession:     newSession,
+				Body:           resolvedBody,
+				Kind:           effKind,
+				Payload:        extraPayload,
+				ThreadId:       api.NonEmptyPtr(threadID),
+				WorktreeId:     api.NonEmptyPtr(worktreeID),
+				WakeTarget:     api.Ptr(wake),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method:         http.MethodPost,
@@ -99,6 +108,8 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot:<name>, bot_id, or session_id")
+	cmd.Flags().StringVar(&onPeer, "on", "", "Target paired peer server name, ID, or server_id")
+	cmd.Flags().BoolVar(&queueIfOffline, "queue-if-offline", false, "Queue message in durable peer_outbox when target peer is offline")
 	cmd.Flags().StringVar(&itemID, "item", "", "Optional WorkItem ID")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Optional explicit target session ID")
 	cmd.Flags().BoolVar(&newSession, "new-session", false, "Open a fresh target session on the peer Bot")
@@ -118,6 +129,8 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		to             string
+		onPeer         string
+		queueIfOffline bool
 		itemID         string
 		sessionID      string
 		newSession     bool
@@ -131,7 +144,7 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 		fromSessionID  string
 		idempotencyKey string
 	)
-	const hint = "ello mail ask --to '<bot_name>' --question '<question>' [--item '<wi_id>'] [--session '<sid>'] [--wait] [--timeout 180] [--dry-run]"
+	const hint = "ello mail ask --to '<bot_name>' [--on <peer>] [--queue-if-offline] --question '<question>' [--item '<wi_id>'] [--session '<sid>'] [--wait] [--timeout 180] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "ask",
 		Short: "Ask a peer Bot a question with optional hot-path wait",
@@ -145,6 +158,7 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				clictx.Reject((strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "") || strings.TrimSpace(question) == "", "--to (or --session) and --question are required."),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--on", onPeer),
 				clictx.TextInput("--question", question),
 				clictx.OptionalResourceID("--item", itemID),
 				clictx.OptionalResourceID("--session", sessionID),
@@ -155,17 +169,19 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 
 			req := &api.AskBotMailRequest{
-				FromBotId:     api.NonEmptyPtr(fromBotID),
-				FromSessionId: api.NonEmptyPtr(fromSessionID),
-				To:            strings.TrimSpace(to),
-				ItemId:        api.NonEmptyPtr(itemID),
-				SessionId:     api.NonEmptyPtr(sessionID),
-				NewSession:    newSession,
-				Question:      strings.TrimSpace(question),
-				Wait:          wait,
-				Payload:       extraPayload,
-				ThreadId:      api.NonEmptyPtr(threadID),
-				WorktreeId:    api.NonEmptyPtr(worktreeID),
+				FromBotId:      api.NonEmptyPtr(fromBotID),
+				FromSessionId:  api.NonEmptyPtr(fromSessionID),
+				To:             strings.TrimSpace(to),
+				OnPeer:         api.NonEmptyPtr(onPeer),
+				QueueIfOffline: queueIfOffline,
+				ItemId:         api.NonEmptyPtr(itemID),
+				SessionId:      api.NonEmptyPtr(sessionID),
+				NewSession:     newSession,
+				Question:       strings.TrimSpace(question),
+				Wait:           wait,
+				Payload:        extraPayload,
+				ThreadId:       api.NonEmptyPtr(threadID),
+				WorktreeId:     api.NonEmptyPtr(worktreeID),
 			}
 			if timeoutChanged {
 				req.TimeoutSeconds = api.Ptr(timeoutSeconds)
@@ -198,6 +214,8 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot:<name>, bot_id, or session_id")
+	cmd.Flags().StringVar(&onPeer, "on", "", "Target paired peer server name, ID, or server_id")
+	cmd.Flags().BoolVar(&queueIfOffline, "queue-if-offline", false, "Queue question in durable peer_outbox when target peer is offline")
 	cmd.Flags().StringVar(&itemID, "item", "", "Optional WorkItem ID for target session routing")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Optional explicit target session ID")
 	cmd.Flags().BoolVar(&newSession, "new-session", false, "Open a fresh target session on the peer Bot")

@@ -59,6 +59,11 @@ message SwarmTaskView {
   optional CoordinatorWakeView coordinator_wake = 24;
   optional string work_item_id = 25;
   optional string progress_summary = 26;
+  optional string peer_id = 27;
+  optional string peer_name = 28;
+  optional string freshness = 29;
+  bool stop_owed = 30 [(api.go_tag) = 'json:"stop_owed,omitempty"'];
+  optional string reconnect_deadline_at = 31;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
@@ -384,6 +389,10 @@ message DelegationSpawnResult {
   optional string session_reuse_mode = 6;
   optional string event_wait_id = 7;
   optional string task_id = 8;
+  optional string peer_link_id = 9;
+  optional string peer_id = 10;
+  optional string peer_status = 11;
+  optional string freshness = 12;
 }
 
 // DelegationStartItemRequest defines one task inside a batch delegation request.
@@ -398,6 +407,8 @@ message DelegationStartItemRequest {
   optional string harness_id = 8 [(api.body) = "harness_id"];
   optional string model = 9 [(api.body) = "model"];
   optional string thinking_effort = 10 [(api.body) = "thinking_effort"];
+  optional string on_peer = 11 [(api.body) = "on_peer"];
+  bool queue_if_offline = 12 [(api.body) = "queue_if_offline"];
 }
 
 // StartDelegationRequest binds POST /v1/delegate/start.
@@ -424,6 +435,8 @@ message StartDelegationRequest {
   optional string wait_note = 17 [(api.body) = "wait_note"];
   optional string from_bot_id = 18 [(api.body) = "from_bot_id"];
   optional string from_session_id = 19 [(api.body) = "from_session_id"];
+  optional string on_peer = 20 [(api.body) = "on_peer"];
+  bool queue_if_offline = 21 [(api.body) = "queue_if_offline"];
 }
 
 // StartDelegationResponse returns one or more newly started delegation tasks.
@@ -436,6 +449,10 @@ message StartDelegationResponse {
   optional string session_reuse_mode = 6;
   optional string event_wait_id = 7;
   optional string task_id = 8;
+  optional string peer_link_id = 9;
+  optional string peer_id = 10;
+  optional string peer_status = 11;
+  optional string freshness = 12;
 }
 
 // FollowupDelegationRequest binds POST /v1/delegate/followup.
@@ -463,6 +480,8 @@ message FollowupDelegationRequest {
   optional string wait_note = 15 [(api.body) = "wait_note"];
   optional string from_bot_id = 16 [(api.body) = "from_bot_id"];
   optional string from_session_id = 17 [(api.body) = "from_session_id"];
+  optional string on_peer = 18 [(api.body) = "on_peer"];
+  bool queue_if_offline = 19 [(api.body) = "queue_if_offline"];
 }
 
 // FollowupDelegationResponse reports the updated delegation task and dispatch.
@@ -475,6 +494,10 @@ message FollowupDelegationResponse {
   optional string session_reuse_mode = 6;
   optional string event_wait_id = 7;
   optional string task_id = 8;
+  optional string peer_link_id = 9;
+  optional string peer_id = 10;
+  optional string peer_status = 11;
+  optional string freshness = 12;
 }
 
 // DelegationStatusRequest binds POST /v1/delegate/status.
@@ -490,6 +513,7 @@ message DelegationStatusRequest {
   ];
   optional string task_id = 4 [(api.body) = "task_id"];
   optional string caller_session_id = 5 [(api.body) = "caller_session_id"];
+  optional string on_peer = 6 [(api.body) = "on_peer"];
 }
 
 // DelegationStatusResponse returns delegation tasks, dispatches, and counts by status.
@@ -564,6 +588,8 @@ message CancelDelegationRequest {
   optional string swarm_id = 3 [(api.body) = "swarm_id"];
   optional string from_bot_id = 4 [(api.body) = "from_bot_id"];
   optional string from_session_id = 5 [(api.body) = "from_session_id"];
+  optional string on_peer = 6 [(api.body) = "on_peer"];
+  bool queue_if_offline = 7 [(api.body) = "queue_if_offline"];
 }
 
 // CancelDelegationResponse confirms cancellation of a delegation task and any live run.
@@ -576,6 +602,9 @@ message CancelDelegationResponse {
   optional string reason = 6;
   optional SwarmTaskView task = 7;
   optional SwarmDispatchView dispatch = 8;
+  bool stop_owed = 9 [(api.go_tag) = 'json:"stop_owed,omitempty"'];
+  optional string peer_link_id = 10;
+  optional string freshness = 11;
 }
 
 // SendBotMailRequest binds POST /v1/mail/send.
@@ -595,6 +624,8 @@ message SendBotMailRequest {
   bool new_session = 13 [(api.body) = "new_session"];
   optional string from_bot_id = 14 [(api.body) = "from_bot_id"];
   optional string from_session_id = 15 [(api.body) = "from_session_id"];
+  optional string on_peer = 16 [(api.body) = "on_peer"];
+  bool queue_if_offline = 17 [(api.body) = "queue_if_offline"];
 }
 
 // SendBotMailResponse reports delivery or recording outcome of a Bot mail message.
@@ -613,6 +644,10 @@ message SendBotMailResponse {
   optional string work_item_id = 12;
   optional string comment_id = 13;
   optional string usage_hint = 14;
+  optional string peer_link_id = 15;
+  optional string peer_id = 16;
+  optional string peer_status = 17;
+  optional string freshness = 18;
 }
 
 // AskBotMailRequest binds POST /v1/mail/ask.
@@ -638,6 +673,8 @@ message AskBotMailRequest {
   bool new_session = 13 [(api.body) = "new_session"];
   optional string from_bot_id = 14 [(api.body) = "from_bot_id"];
   optional string from_session_id = 15 [(api.body) = "from_session_id"];
+  optional string on_peer = 16 [(api.body) = "on_peer"];
+  bool queue_if_offline = 17 [(api.body) = "queue_if_offline"];
 }
 
 // AskBotMailResponse reports peer question delivery and optional inline reply.
@@ -655,6 +692,10 @@ message AskBotMailResponse {
   optional string usage_hint = 11;
   optional string target_run_status = 12;
   optional string target_last_summary = 13;
+  optional string peer_link_id = 14;
+  optional string peer_id = 15;
+  optional string peer_status = 16;
+  optional string freshness = 17;
 }
 
 // ListBotMailInboxRequest binds POST /v1/mail/inbox.

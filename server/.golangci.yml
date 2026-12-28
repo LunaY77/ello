@@ -70,16 +70,6 @@ linters:
               desc: "biz/handler must call biz/service, never biz/dal directly"
             - pkg: "gorm.io/gorm"
               desc: "biz/handler must not import gorm directly"
-        node-stateless:
-          files:
-            - "**/cmd/ello-node/**"
-          deny:
-            - pkg: "github.com/LunaY77/ello/server/biz/dal"
-              desc: "ello-node is stateless and must never import biz/dal"
-            - pkg: "gorm.io/gorm"
-              desc: "ello-node is stateless and must never import gorm"
-            - pkg: "github.com/ncruces/go-sqlite3"
-              desc: "ello-node is stateless and must never import SQLite"
     dupl:
       threshold: 150
     nakedret:

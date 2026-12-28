@@ -212,6 +212,9 @@ func (b *domainBundle) closeRealtime(ctx context.Context) {
 	if b.hostBridge != nil {
 		_ = b.hostBridge.Close(ctx)
 	}
+	if b.peerSvc != nil {
+		_ = b.peerSvc.Close(ctx)
+	}
 }
 
 func (b *domainBundle) closeAll(ctx context.Context) {

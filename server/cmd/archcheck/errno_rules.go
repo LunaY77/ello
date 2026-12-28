@@ -44,6 +44,8 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 		allowed: []string{
 			"biz/service/auth",
 			"biz/handler/auth",
+			"biz/service/peer",
+			"biz/handler/peer",
 			"biz/dal",
 		},
 	},
@@ -53,6 +55,8 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/middleware",
 			"biz/service/auth",
 			"biz/handler/auth",
+			"biz/service/peer",
+			"biz/handler/peer",
 			"biz/app",
 			"biz/handler/hostbridge",
 			"biz/service/connector/github",
@@ -63,6 +67,7 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 		allowed: []string{
 			"biz/middleware",
 			"biz/service/auth",
+			"biz/service/peer",
 			"biz/handler/",
 		},
 	},
@@ -131,6 +136,8 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 		allowed: []string{
 			"biz/service/session",
 			"biz/handler/session",
+			"biz/service/peer",
+			"biz/handler/peer",
 		},
 	},
 
@@ -141,6 +148,8 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/service/bot",
 			"biz/handler/bot",
 			"biz/service/session",
+			"biz/service/peer",
+			"biz/handler/peer",
 		},
 	},
 
@@ -211,6 +220,8 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/service/hostbridge",
 			"biz/handler/hostbridge",
 			"biz/service/automation",
+			"biz/service/peer",
+			"biz/handler/peer",
 		},
 	},
 }

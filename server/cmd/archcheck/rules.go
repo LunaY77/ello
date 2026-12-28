@@ -28,7 +28,6 @@ const (
 	ruleNoDALAdapters          = "no-dal-adapters"
 	ruleNoStubs                = "no-stubs"
 	ruleCLIIsolation           = "cli-module-isolation"
-	ruleNodeIsolation          = "node-stateless-isolation"
 	ruleOpenAPIContract        = "openapi-public-contract"
 	maxServerMainFileLines     = 120
 )
@@ -42,6 +41,7 @@ var (
 		"biz/handler/harness":     true,
 		"biz/handler/hostbridge":  true,
 		"biz/handler/orchestrate": true,
+		"biz/handler/peer":        true,
 		"biz/handler/session":     true,
 		"biz/handler/workspace":   true,
 		"biz/handler/workspacert": true,

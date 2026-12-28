@@ -1,10 +1,6 @@
 // Package protocol defines the shared wire contracts, JSON-RPC 2.0 envelopes,
 // capability constants, strict JSON decoders, path safety wrappers, and
-// bidirectional execution policies shared by the control-plane hostbridge/hub
-// and the stateless execution runtime hostbridge/node.
-//
-// This package must remain free of database, HTTP server, and control-plane
-// state dependencies so cmd/ello-node stays strictly stateless.
+// execution policies used by the control-plane HostBridge coordinator.
 package protocol
 
 import (
