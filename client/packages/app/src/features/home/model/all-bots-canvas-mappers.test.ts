@@ -307,6 +307,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:wi-1',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: 'wi-1',
         botId: 'bot-lead',
         botName: '@主控',
         sessionId: 'sess-home',
@@ -322,6 +324,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:wi-archived',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: 'wi-archived',
         botId: 'bot-archived',
         botName: 'Archived',
         sessionId: null,
@@ -340,6 +344,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:wi-2',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: 'wi-2',
         botId: 'bot-lead',
         botName: '主控',
         sessionId: null,
@@ -355,6 +361,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'inbox:inb_cmd_9',
         kind: 'inbox',
+        inboxKind: 'cmd',
+        deckTargetId: 'inbox:inb_cmd_9',
         botId: 'bot-lead',
         botName: null,
         sessionId: 'sess-cmd',
@@ -408,6 +416,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
         {
           id: 'work_item:wi-ask',
           kind: 'work_item',
+          inboxKind: 'choice',
+          deckTargetId: 'wi-ask',
           botId: 'bot-1',
           botName: 'Dev',
           sessionId: 's-ask',
@@ -712,6 +722,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
     const attentionItems: AttentionItem[] = bots.map((bot, idx) => ({
       id: `work_item:wi-${bot.id}`,
       kind: 'work_item',
+      inboxKind: 'choice',
+      deckTargetId: `wi-${bot.id}`,
       botId: bot.id,
       botName: bot.name,
       sessionId: null,
@@ -801,6 +813,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:__proto__',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: '__proto__',
         botId: '__proto__',
         botName: 'Proto Bot',
         sessionId: '__proto__',
@@ -821,6 +835,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:constructor',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: 'constructor',
         botId: 'constructor',
         botName: 'Ctor Bot',
         sessionId: 'constructor',
@@ -841,6 +857,8 @@ describe('all-bots-canvas-mappers (Node)', () => {
       {
         id: 'work_item:toString',
         kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: 'toString',
         botId: 'toString',
         botName: 'ToString Bot',
         sessionId: 'toString',

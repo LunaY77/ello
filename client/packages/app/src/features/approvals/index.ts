@@ -54,17 +54,23 @@ export { ALREADY_ANSWERED_KEY, alreadyAnsweredText } from './model/use-answer';
 export { findApproval, useWatchApprovals } from './model/use-approvals';
 export {
   attentionQueryKeys,
+  buildAttentionDeckQueueOrder,
   collectAttentionSessionIds,
   computeAttention,
   fetchAllAttentionPages,
+  formatAttentionKindLabel,
+  makeInboxDeckTargetId,
+  parseDeckTargetId,
   resolveAttentionWaitingSince,
   useAttention,
+  type AttentionInboxKind,
   type AttentionItem,
   type AttentionItemKind,
   type AttentionSummary,
   type BotAttentionBucket,
   type ComputeAttentionInput,
   type PaginatedAttentionPage,
+  type ParsedDeckTarget,
   type UseAttentionResult,
 } from './model/use-attention';
 export {

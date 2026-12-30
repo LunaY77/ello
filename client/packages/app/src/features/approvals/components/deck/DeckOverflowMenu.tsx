@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CircleDot,
   CircleSlash,
+  Copy,
   MoreHorizontal,
   ShieldAlert,
   Trash2,
@@ -33,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/hooks/use-i18n';
+import { copyText } from '@/lib/clipboard';
 import { cn } from '@/utils/cn';
 
 /** 由右上角 `⋯` 菜单拉起的内联轻量操作面板类型（绝不嵌套第二层重弹窗）。 */
@@ -41,6 +43,10 @@ export type DeckInlineOverflowMode =
 
 export interface DeckOverflowMenuProps {
   itemId: string;
+  /** 隐藏收进「复制内部引用 ID」的内部标识（默认回退 `itemId`）。 */
+  internalRefId?: string | null;
+  /** 是否展示工作项运维操作（独立 Inbox 卡仅展示「复制内部引用 ID」）。 */
+  showWorkItemActions?: boolean;
   currentStatus: DeckItemStatus;
   currentOwnerBotId: string;
   availableBots?: readonly DeckBotRef[];
@@ -66,6 +72,8 @@ const DIRECT_STATUS_OPTIONS: readonly (
  */
 export function DeckOverflowMenu({
   itemId,
+  internalRefId,
+  showWorkItemActions = true,
   currentStatus,
   currentOwnerBotId,
   availableBots = [],
@@ -75,6 +83,7 @@ export function DeckOverflowMenu({
   className,
 }: DeckOverflowMenuProps) {
   const { locale, pick } = useI18n();
+  const refIdToCopy = (internalRefId?.trim() || itemId).trim();
 
   return (
     <DropdownMenu onOpenChange={onMenuOpenChange}>
@@ -98,105 +107,55 @@ export function DeckOverflowMenu({
         data-testid="deck-overflow-content"
         className="z-[var(--z-overlay)] w-52"
       >
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-testid="deck-overflow-status-sub">
-            <CircleDot aria-hidden className="size-3.5" />
-            <span>{pick({ zh: '更改状态', en: 'Change status' })}</span>
-          </DropdownMenuSubTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuSubContent className="z-[var(--z-overlay)] w-44">
-              {DIRECT_STATUS_OPTIONS.map((statusOption) => {
-                const isCurrent = currentStatus === statusOption;
-                const label =
-                  statusOption === 'done'
-                    ? pick({ zh: '标记完成', en: 'Mark done' })
-                    : statusOption === 'cancelled'
-                      ? pick({ zh: '取消任务', en: 'Cancel task' })
-                      : formatDeckStatusLabel(statusOption, locale);
-                return (
-                  <DropdownMenuItem
-                    key={statusOption}
-                    data-testid={`deck-overflow-status-${statusOption}`}
-                    disabled={isCurrent}
-                    onSelect={() => {
-                      onAction?.({
-                        type: 'set_status',
-                        itemId,
-                        status: statusOption,
-                      });
-                    }}
-                  >
-                    <DeckItemStatusIcon status={statusOption} />
-                    <span className="flex-1 truncate">{label}</span>
-                    {isCurrent && (
-                      <Check
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-foreground"
-                      />
-                    )}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuSubContent>
-          </DropdownMenuPortal>
-        </DropdownMenuSub>
-
         <DropdownMenuItem
-          data-testid="deck-overflow-force-complete"
+          data-testid="deck-overflow-copy-ref"
           onSelect={() => {
-            onRequestInlineAction?.('force_complete');
+            void copyText(refIdToCopy, locale);
           }}
         >
-          <CheckCircle2 aria-hidden className="size-3.5" />
-          <span>{pick({ zh: '强制完成…', en: 'Force complete…' })}</span>
+          <Copy aria-hidden className="size-3.5" />
+          <span>
+            {pick({
+              zh: '复制内部引用 ID',
+              en: 'Copy internal reference ID',
+            })}
+          </span>
         </DropdownMenuItem>
 
-        <DropdownMenuItem
-          data-testid="deck-overflow-force-cancel"
-          onSelect={() => {
-            onRequestInlineAction?.('force_cancel');
-          }}
-        >
-          <CircleSlash aria-hidden className="size-3.5" />
-          <span>{pick({ zh: '强制取消…', en: 'Force cancel…' })}</span>
-        </DropdownMenuItem>
-
-        {availableBots.length > 0 && (
+        {showWorkItemActions ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-testid="deck-overflow-transfer-sub">
-                <ArrowRightLeft aria-hidden className="size-3.5" />
-                <span>{pick({ zh: '转交给', en: 'Transfer to' })}</span>
+              <DropdownMenuSubTrigger data-testid="deck-overflow-status-sub">
+                <CircleDot aria-hidden className="size-3.5" />
+                <span>{pick({ zh: '更改状态', en: 'Change status' })}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuPortal>
-                <DropdownMenuSubContent className="z-[var(--z-overlay)] w-48">
-                  {availableBots.map((bot) => {
-                    const pureName = stripLeadingAtPrefix(bot.name);
-                    const isCurrentOwner = bot.id === currentOwnerBotId;
+                <DropdownMenuSubContent className="z-[var(--z-overlay)] w-44">
+                  {DIRECT_STATUS_OPTIONS.map((statusOption) => {
+                    const isCurrent = currentStatus === statusOption;
+                    const label =
+                      statusOption === 'done'
+                        ? pick({ zh: '标记完成', en: 'Mark done' })
+                        : statusOption === 'cancelled'
+                          ? pick({ zh: '取消任务', en: 'Cancel task' })
+                          : formatDeckStatusLabel(statusOption, locale);
                     return (
                       <DropdownMenuItem
-                        key={bot.id}
-                        data-testid={`deck-overflow-transfer-${bot.id}`}
-                        disabled={isCurrentOwner}
+                        key={statusOption}
+                        data-testid={`deck-overflow-status-${statusOption}`}
+                        disabled={isCurrent}
                         onSelect={() => {
                           onAction?.({
-                            type: 'transfer_owner',
+                            type: 'set_status',
                             itemId,
-                            targetBotId: bot.id,
+                            status: statusOption,
                           });
                         }}
                       >
-                        <BotAvatar
-                          botId={bot.id}
-                          avatar={bot.avatar}
-                          name={pureName}
-                          size="2xs"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {pureName}
-                        </span>
-                        {isCurrentOwner && (
+                        <DeckItemStatusIcon status={statusOption} />
+                        <span className="flex-1 truncate">{label}</span>
+                        {isCurrent && (
                           <Check
                             aria-hidden
                             className="size-3.5 shrink-0 text-foreground"
@@ -208,21 +167,91 @@ export function DeckOverflowMenu({
                 </DropdownMenuSubContent>
               </DropdownMenuPortal>
             </DropdownMenuSub>
+
+            <DropdownMenuItem
+              data-testid="deck-overflow-force-complete"
+              onSelect={() => {
+                onRequestInlineAction?.('force_complete');
+              }}
+            >
+              <CheckCircle2 aria-hidden className="size-3.5" />
+              <span>{pick({ zh: '强制完成…', en: 'Force complete…' })}</span>
+            </DropdownMenuItem>
+
+            <DropdownMenuItem
+              data-testid="deck-overflow-force-cancel"
+              onSelect={() => {
+                onRequestInlineAction?.('force_cancel');
+              }}
+            >
+              <CircleSlash aria-hidden className="size-3.5" />
+              <span>{pick({ zh: '强制取消…', en: 'Force cancel…' })}</span>
+            </DropdownMenuItem>
+
+            {availableBots.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger data-testid="deck-overflow-transfer-sub">
+                    <ArrowRightLeft aria-hidden className="size-3.5" />
+                    <span>{pick({ zh: '转交给', en: 'Transfer to' })}</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuPortal>
+                    <DropdownMenuSubContent className="z-[var(--z-overlay)] w-48">
+                      {availableBots.map((bot) => {
+                        const pureName = stripLeadingAtPrefix(bot.name);
+                        const isCurrentOwner = bot.id === currentOwnerBotId;
+                        return (
+                          <DropdownMenuItem
+                            key={bot.id}
+                            data-testid={`deck-overflow-transfer-${bot.id}`}
+                            disabled={isCurrentOwner}
+                            onSelect={() => {
+                              onAction?.({
+                                type: 'transfer_owner',
+                                itemId,
+                                targetBotId: bot.id,
+                              });
+                            }}
+                          >
+                            <BotAvatar
+                              botId={bot.id}
+                              avatar={bot.avatar}
+                              name={pureName}
+                              size="2xs"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {pureName}
+                            </span>
+                            {isCurrentOwner && (
+                              <Check
+                                aria-hidden
+                                className="size-3.5 shrink-0 text-foreground"
+                              />
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuPortal>
+                </DropdownMenuSub>
+              </>
+            )}
+
+            <DropdownMenuSeparator />
+
+            <DropdownMenuItem
+              variant="destructive"
+              data-testid="deck-overflow-delete"
+              onSelect={() => {
+                onRequestInlineAction?.('delete');
+              }}
+            >
+              <Trash2 aria-hidden className="size-3.5" />
+              <span>{pick({ zh: '删除任务', en: 'Delete task' })}</span>
+            </DropdownMenuItem>
           </>
-        )}
-
-        <DropdownMenuSeparator />
-
-        <DropdownMenuItem
-          variant="destructive"
-          data-testid="deck-overflow-delete"
-          onSelect={() => {
-            onRequestInlineAction?.('delete');
-          }}
-        >
-          <Trash2 aria-hidden className="size-3.5" />
-          <span>{pick({ zh: '删除任务', en: 'Delete task' })}</span>
-        </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

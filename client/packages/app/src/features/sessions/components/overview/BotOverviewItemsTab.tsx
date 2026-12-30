@@ -67,6 +67,7 @@ export function BotOverviewItemsTab({
       in_progress: 0,
       waiting: 0,
       done: 0,
+      cancelled: 0,
     };
     for (const item of items) {
       counts[item.status] += 1;
@@ -97,6 +98,8 @@ export function BotOverviewItemsTab({
         return pick({ zh: '等待中', en: 'Waiting' });
       case 'done':
         return pick({ zh: '已完成', en: 'Done' });
+      case 'cancelled':
+        return pick({ zh: '已取消', en: 'Cancelled' });
     }
   };
 
@@ -231,14 +234,22 @@ export function BotOverviewItemsTab({
                       aria-hidden="true"
                       className="grid size-6 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-foreground/[0.06]"
                     >
-                      <BotItemStatusIcon status={item.status} />
+                      <BotItemStatusIcon
+                        status={
+                          item.status === 'cancelled' ? 'canceled' : item.status
+                        }
+                      />
                     </span>
 
                     <span className="min-w-0 flex-1">
                       <span
                         className={cn(
-                          'block truncate text-sm text-foreground',
-                          isDone ? 'font-normal' : 'font-[550]',
+                          'block truncate text-sm',
+                          item.status === 'cancelled'
+                            ? 'font-normal text-muted-foreground'
+                            : isDone
+                              ? 'font-normal text-foreground'
+                              : 'font-[550] text-foreground',
                         )}
                       >
                         {item.title}

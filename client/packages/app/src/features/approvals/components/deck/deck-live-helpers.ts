@@ -52,7 +52,6 @@ import {
   channelName,
   elapsed,
   formatCompactAge,
-  formatWorkItemNum,
   timeOfDay,
 } from '@/utils/format';
 
@@ -216,6 +215,173 @@ export function resolvePrimaryWorkItemAnchor(
   return null;
 }
 
+/**
+ * 严格按优先级解析右栏只读原话绑定的目标会话与锚点（根治 `depth=2` 子会话错位）：
+ * 1. 优先取 `activeInboxItem.session_id`；若携带 `source_node_seq > 0` 则直接构造精确锚点；
+ *    若未携带 `source_node_seq`，仅复用同会话的 `workItem` 锚点，绝不跨会话错绑父会话；
+ * 2. 仅当 `activeInboxItem.session_id` 为空时，才回退到 `activeWorkItem` 锚点与 `activeWorkItem.session_id`。
+ */
+export function resolveDeckTargetSessionAndAnchor(params: {
+  readonly activeInboxItem?: InboxItem | null;
+  readonly activeWorkItem?: Pick<
+    WorkItemView,
+    'source' | 'active_ask' | 'session_id'
+  > | null;
+  readonly comments: readonly WorkItemCommentView[];
+}): {
+  readonly sessionId: string | null;
+  readonly anchor: DeckSourceAnchor | null;
+} {
+  const { activeInboxItem, activeWorkItem, comments } = params;
+  const workItemAnchor = activeWorkItem
+    ? resolvePrimaryWorkItemAnchor(activeWorkItem, comments)
+    : null;
+  const inboxSessionId = activeInboxItem?.session_id?.trim() || null;
+
+  if (inboxSessionId) {
+    const seq = activeInboxItem?.source_node_seq;
+    if (typeof seq === 'number' && Number.isFinite(seq) && seq > 0) {
+      return {
+        sessionId: inboxSessionId,
+        anchor: {
+          sessionId: inboxSessionId,
+          nodeId: `seq-${seq}`,
+          seq,
+          runId: activeInboxItem?.run_id ?? null,
+          reachable: true,
+        },
+      };
+    }
+    if (workItemAnchor && workItemAnchor.sessionId === inboxSessionId) {
+      return {
+        sessionId: inboxSessionId,
+        anchor: workItemAnchor,
+      };
+    }
+    return {
+      sessionId: inboxSessionId,
+      anchor: null,
+    };
+  }
+
+  const fallbackSessionId =
+    workItemAnchor?.sessionId ?? activeWorkItem?.session_id?.trim() ?? null;
+  return {
+    sessionId: fallbackSessionId,
+    anchor:
+      workItemAnchor && workItemAnchor.sessionId === fallbackSessionId
+        ? workItemAnchor
+        : null,
+  };
+}
+
+const RAW_INTERNAL_ID_RE =
+  /^(?:stask|sdisp|swm|wi|inb|sess|run|bot)_[0-9A-Za-z_-]{6,}$/i;
+
+function sanitizeHumanLabel(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed || RAW_INTERNAL_ID_RE.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+/** 构造人话协作脉络摘要（如 `来自 reviewer · 委派自 lead（第 2 层）`，绝不直出裸 ULID）。 */
+export function buildDeckLineageText(params: {
+  readonly botName: string;
+  readonly originBotName?: string | null;
+  readonly depth?: number | null;
+  readonly locale: Locale;
+}): string {
+  const cleanBot = stripLeadingAtPrefix(params.botName);
+  const cleanOrigin = params.originBotName
+    ? stripLeadingAtPrefix(params.originBotName)
+    : null;
+  const depth =
+    typeof params.depth === 'number' && Number.isFinite(params.depth)
+      ? Math.floor(params.depth)
+      : null;
+
+  if (cleanOrigin && cleanOrigin !== cleanBot) {
+    if (depth !== null && depth >= 2) {
+      return params.locale === 'en'
+        ? `From ${cleanBot} · delegated by ${cleanOrigin} (depth ${depth})`
+        : `来自 ${cleanBot} · 委派自 ${cleanOrigin}（第 ${depth} 层）`;
+    }
+    return params.locale === 'en'
+      ? `From ${cleanBot} · delegated by ${cleanOrigin}`
+      : `来自 ${cleanBot} · 委派自 ${cleanOrigin}`;
+  }
+
+  return params.locale === 'en' ? `From ${cleanBot}` : `来自 ${cleanBot}`;
+}
+
+function readPayloadString(
+  payload: Record<string, unknown> | null | undefined,
+  key: string,
+): string | null {
+  if (!payload || !Object.hasOwn(payload, key)) return null;
+  const val = payload[key];
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function readPayloadDepth(
+  payload: Record<string, unknown> | null | undefined,
+): number | null {
+  if (!payload) return null;
+  for (const key of ['delegation_depth', 'depth']) {
+    if (!Object.hasOwn(payload, key)) continue;
+    const val = payload[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return Math.floor(val);
+    }
+  }
+  return null;
+}
+
+function resolveLineageOrigin(params: {
+  readonly ownerBotId: string;
+  readonly inboxItem?: InboxItem | null;
+  readonly workItem?: Pick<
+    WorkItemView,
+    'origin_bot_id' | 'origin_bot_name'
+  > | null;
+  readonly botsById: ReadonlyMap<string, Bot>;
+}): { originBotName: string | null; depth: number | null } {
+  const payload =
+    params.inboxItem && typeof params.inboxItem.payload === 'object'
+      ? (params.inboxItem.payload as Record<string, unknown>)
+      : null;
+
+  const originId =
+    readPayloadString(payload, 'delegated_by_bot_id') ??
+    readPayloadString(payload, 'origin_bot_id') ??
+    params.workItem?.origin_bot_id ??
+    null;
+
+  const originNameFromPayload =
+    readPayloadString(payload, 'delegated_by_bot_name') ??
+    readPayloadString(payload, 'origin_bot_name');
+
+  const resolvedOriginName =
+    originNameFromPayload ??
+    (originId && originId !== params.ownerBotId
+      ? (params.botsById.get(originId)?.name ??
+        params.workItem?.origin_bot_name ??
+        null)
+      : null);
+
+  const payloadDepth = readPayloadDepth(payload);
+  const depth = payloadDepth ?? (resolvedOriginName ? 2 : null);
+
+  return {
+    originBotName: resolvedOriginName,
+    depth,
+  };
+}
 /** 严格校验外部链接仅允许 `http:` / `https:` 协议（使用 `new URL()` 阻断 `javascript:`、`data:` 与畸形 URI）。 */
 export function isSafeExternalUrl(
   raw: string | null | undefined,
@@ -365,7 +531,10 @@ export function mapWorkItemResources(
       swarmLinks.push({
         id: link.id,
         workerName: stripLeadingAtPrefix(detail.owner_bot_name || 'Swarm'),
-        label: link.label.trim() || link.target_ref,
+        label: sanitizeHumanLabel(
+          link.label,
+          locale === 'en' ? 'Delegated run' : '协作任务',
+        ),
         state:
           detail.status === 'done'
             ? 'done'
@@ -422,21 +591,6 @@ export function mapWorkItemResources(
       kind: link.link_kind === 'worktree' ? 'file' : 'link',
       href: isSafeExternalUrl(link.target_ref),
     });
-  }
-
-  // `swarm_id` 芯片回退（若 links 中未单独列 Swarm 关联）
-  const swarmRef = detail.swarm_id?.trim() || detail.swarm_task_id?.trim();
-  if (swarmRef && swarmLinks.length === 0) {
-    const key = `swarm:${swarmRef}`;
-    if (!seenAttachmentKeys.has(key)) {
-      seenAttachmentKeys.add(key);
-      attachments.push({
-        id: `swarm-${swarmRef}`,
-        name: `Swarm ${formatWorkItemNum(swarmRef)}`,
-        kind: 'swarm',
-        meta: detail.swarm_task_id ? detail.swarm_task_id : undefined,
-      });
-    }
   }
 
   return { attachments, swarmLinks };
@@ -1059,41 +1213,278 @@ export function mapRecordLinesToDeckMessages(
   return out;
 }
 
-/** 构造提交到一叠队列的轻量跨 Bot `needs_you` 工作项投影（严格剔除命令授权审批）。 */
+/** 构造提交到全局一叠队列的统一 6 类待拍板卡摘要（与全站注意力漏斗计数严格 1:1 恒等）。 */
 export function mapAttentionItemToDeckSummary(
   entry: AttentionItem,
   botsById: ReadonlyMap<string, Bot>,
   locale: Locale = 'zh-CN',
 ): DeckItem | null {
-  if (entry.kind !== 'work_item' || !entry.workItem) return null;
-  const wi = entry.workItem;
-  const hasOnlyCommandApprovals =
-    entry.linkedInboxItems.length > 0 &&
-    !wi.active_ask &&
-    entry.linkedInboxItems.every((inb) => isCommandApprovalInboxKind(inb.kind));
-  if (hasOnlyCommandApprovals) return null;
-
-  const bot = botsById.get(wi.owner_bot_id);
   const waitMs = Date.parse(entry.waitingSince);
-  return {
-    id: wi.id,
-    kind: 'work_item',
-    title: wi.title || entry.title,
-    doneMeans: wi.done_means || null,
-    status: mapWorkItemStatusToDeck(wi.status, wi.pending_inbox_count),
-    waitStartedAt: Number.isFinite(waitMs) ? waitMs : null,
-    waitLabel: formatCompactAge(entry.waitingSince, undefined, locale),
-    bot: {
-      id: bot?.id ?? wi.owner_bot_id,
-      name: stripLeadingAtPrefix(
-        bot?.name || wi.owner_bot_name || wi.owner_bot_id,
+  const bot = botsById.get(entry.botId);
+
+  if (entry.kind === 'work_item' && entry.workItem) {
+    const wi = entry.workItem;
+    const botName = stripLeadingAtPrefix(
+      bot?.name || entry.botName || wi.owner_bot_name || entry.botId,
+    );
+    const { originBotName, depth } = resolveLineageOrigin({
+      ownerBotId: entry.botId,
+      inboxItem: entry.inboxItem,
+      workItem: wi,
+      botsById,
+    });
+    return {
+      id: entry.deckTargetId,
+      kind: 'work_item',
+      inboxKind: entry.inboxKind,
+      inboxItem: entry.inboxItem,
+      lineageText: buildDeckLineageText({
+        botName,
+        originBotName,
+        depth,
+        locale,
+      }),
+      workItemTitle: wi.title || null,
+      internalRefId: entry.inboxId ?? wi.id,
+      title: wi.title || entry.title,
+      doneMeans: wi.done_means || null,
+      status: mapWorkItemStatusToDeck(
+        wi.status,
+        Math.max(wi.pending_inbox_count, 1),
       ),
-      avatar: bot?.avatar_ref ?? null,
-    },
-    sessionId: wi.session_id ?? entry.sessionId ?? null,
-    activities: [],
-    question: null,
-    sourceExcerpt: null,
+      waitStartedAt: Number.isFinite(waitMs) ? waitMs : null,
+      waitLabel: formatCompactAge(entry.waitingSince, undefined, locale),
+      bot: {
+        id: bot?.id ?? entry.botId,
+        name: botName,
+        avatar: bot?.avatar_ref ?? null,
+      },
+      sessionId: entry.sessionId ?? wi.session_id ?? null,
+      activities: [],
+      question: null,
+      sourceExcerpt: null,
+    };
+  }
+
+  if (entry.kind === 'inbox' && entry.inboxItem) {
+    const inbox = entry.inboxItem;
+    const botName = stripLeadingAtPrefix(
+      bot?.name || entry.botName || inbox.bot_id || entry.botId,
+    );
+    const { originBotName, depth } = resolveLineageOrigin({
+      ownerBotId: inbox.bot_id || entry.botId,
+      inboxItem: inbox,
+      workItem: entry.workItem,
+      botsById,
+    });
+    return {
+      id: entry.deckTargetId,
+      kind: 'inbox_item',
+      inboxKind: inbox.kind,
+      inboxItem: inbox,
+      lineageText: buildDeckLineageText({
+        botName,
+        originBotName,
+        depth,
+        locale,
+      }),
+      workItemTitle: entry.workItem?.title ?? null,
+      internalRefId: inbox.id,
+      title: entry.title || inbox.title || inbox.summary || inbox.id,
+      doneMeans: entry.workItem?.done_means ?? null,
+      status: inbox.state === 'pending' ? 'needs_you' : 'done',
+      waitStartedAt: Number.isFinite(waitMs) ? waitMs : null,
+      waitLabel: formatCompactAge(entry.waitingSince, undefined, locale),
+      bot: {
+        id: bot?.id ?? inbox.bot_id,
+        name: botName,
+        avatar: bot?.avatar_ref ?? null,
+      },
+      sessionId: entry.sessionId ?? inbox.session_id ?? null,
+      activities: [],
+      question: null,
+      sourceExcerpt: null,
+    };
+  }
+
+  return null;
+}
+
+export interface BuildLiveInboxDeckItemParams {
+  targetId: string;
+  inboxItem: InboxItem;
+  linkedWorkItem?: WorkItemDetailView | WorkItemView | null;
+  comments?: readonly WorkItemCommentView[];
+  botsById: ReadonlyMap<string, Bot>;
+  sourceExcerpt: DeckSourceExcerpt | null;
+  locale: Locale;
+  clockNow: number;
+  submitPhase?: DecisionSubmitPhase;
+  errorMessage?: string | null;
+  conflictResolution?: DecisionConflictResolution | null;
+  resolvedAnswer?: string | null;
+  localNotes?: readonly DecisionNoteEntry[];
+}
+
+/** 将任意 6 类独立/并发待拍板 `InboxItem` 拼装为完整 `DeckItem`（双栏对照 + Sticky 底栏）。 */
+export function buildLiveInboxDeckItem({
+  targetId,
+  inboxItem,
+  linkedWorkItem = null,
+  comments = [],
+  botsById,
+  sourceExcerpt,
+  locale,
+  clockNow,
+  submitPhase,
+  errorMessage = null,
+  conflictResolution = null,
+  resolvedAnswer = null,
+  localNotes = [],
+}: BuildLiveInboxDeckItemParams): DeckItem {
+  const ownerBot = botsById.get(inboxItem.bot_id);
+  const botName = stripLeadingAtPrefix(
+    ownerBot?.name ||
+      (linkedWorkItem?.owner_bot_id === inboxItem.bot_id
+        ? linkedWorkItem.owner_bot_name
+        : '') ||
+      inboxItem.bot_id,
+  );
+  const botRef: DeckBotRef = {
+    id: ownerBot?.id ?? inboxItem.bot_id,
+    name: botName,
+    avatar: ownerBot?.avatar_ref ?? null,
+  };
+  const { originBotName, depth } = resolveLineageOrigin({
+    ownerBotId: inboxItem.bot_id,
+    inboxItem,
+    workItem: linkedWorkItem,
+    botsById,
+  });
+  const lineageText = buildDeckLineageText({
+    botName,
+    originBotName,
+    depth,
+    locale,
+  });
+
+  const isPending =
+    inboxItem.state === 'pending' &&
+    resolvedAnswer === null &&
+    submitPhase !== 'conflict';
+  const status: DeckItemStatus = isPending ? 'needs_you' : 'done';
+  const waitStartedAt = Date.parse(inboxItem.created_at);
+  const waitLabel =
+    status === 'needs_you'
+      ? elapsed(inboxItem.created_at, clockNow, locale) ||
+        formatCompactAge(inboxItem.created_at, clockNow, locale)
+      : formatCompactAge(
+          inboxItem.resolved_at || inboxItem.created_at,
+          clockNow,
+          locale,
+        );
+
+  const resources =
+    linkedWorkItem && isDetailView(linkedWorkItem)
+      ? mapWorkItemResources(linkedWorkItem, locale)
+      : { attachments: [], swarmLinks: [] };
+
+  const activities =
+    comments.length > 0
+      ? mapCommentsToDeckActivities(
+          comments,
+          botsById,
+          locale,
+          linkedWorkItem?.active_ask?.comment_id ?? null,
+        )
+      : [];
+
+  let question: DeckDecisionQuestion | null = null;
+  if (inboxItem.kind === 'choice') {
+    const options: DecisionOption[] = parseChoiceOptions(inboxItem.payload).map(
+      (opt) => ({
+        id: opt.id,
+        label: opt.label,
+        recommended: opt.recommended,
+      }),
+    );
+    const multiSelect = isChoiceMultiSelect(inboxItem.payload);
+    const prompt = extractChoiceQuestionTitle(
+      inboxItem,
+      linkedWorkItem?.title || inboxItem.title || inboxItem.summary,
+    );
+    const rawContext = inboxItem.summary.trim();
+    const description = rawContext && rawContext !== prompt ? rawContext : null;
+    const serverNotes = extractDecisionNotesFromComments(
+      comments,
+      inboxItem.created_at,
+      locale,
+    );
+    const mergedNotes: DecisionNoteEntry[] = [...serverNotes];
+    const seenNoteTexts = new Set(serverNotes.map((n) => n.text));
+    for (const localNote of localNotes) {
+      if (!seenNoteTexts.has(localNote.text)) {
+        mergedNotes.push(localNote);
+      }
+    }
+    const contextAttachments = extractDeckContextAttachments(inboxItem.payload);
+    const serverResolvedAnswer =
+      inboxItem.state !== 'pending'
+        ? formatChoiceAnswerLabel(
+            inboxItem,
+            approvalStatusOf(inboxItem),
+            locale,
+          )
+        : null;
+
+    question = {
+      askId: inboxItem.id,
+      prompt,
+      description,
+      options: options.length > 0 ? options : undefined,
+      multiSelect,
+      shortcutsEnabled: true,
+      contextAttachments:
+        contextAttachments.length > 0 ? contextAttachments : undefined,
+      notes: mergedNotes.length > 0 ? mergedNotes : undefined,
+      submitPhase,
+      errorMessage,
+      conflictResolution,
+      resolvedAnswer: resolvedAnswer ?? serverResolvedAnswer,
+    };
+  }
+
+  return {
+    id: targetId,
+    kind: 'inbox_item',
+    inboxKind: inboxItem.kind,
+    inboxItem,
+    lineageText,
+    workItemTitle: linkedWorkItem?.title ?? null,
+    internalRefId: inboxItem.id,
+    title:
+      inboxItem.title.trim() ||
+      inboxItem.summary.trim() ||
+      linkedWorkItem?.title ||
+      inboxItem.kind,
+    doneMeans: linkedWorkItem?.done_means || null,
+    status,
+    waitStartedAt: Number.isFinite(waitStartedAt) ? waitStartedAt : null,
+    waitLabel: waitLabel || null,
+    bot: botRef,
+    sessionId:
+      sourceExcerpt?.sessionId ??
+      inboxItem.session_id ??
+      linkedWorkItem?.session_id ??
+      null,
+    sessionTitle: sourceExcerpt?.sessionTitle ?? null,
+    attachments:
+      resources.attachments.length > 0 ? resources.attachments : undefined,
+    swarmLinks:
+      resources.swarmLinks.length > 0 ? resources.swarmLinks : undefined,
+    activities,
+    question,
+    sourceExcerpt,
   };
 }
 
@@ -1257,16 +1648,40 @@ export function buildLiveDeckItem({
     };
   }
 
+  const { originBotName, depth } = resolveLineageOrigin({
+    ownerBotId: activeChoiceInbox?.bot_id || item.owner_bot_id,
+    inboxItem: activeChoiceInbox,
+    workItem: item,
+    botsById,
+  });
+  const lineageText = buildDeckLineageText({
+    botName: botRef.name,
+    originBotName,
+    depth,
+    locale,
+  });
+
   return {
     id: item.id,
     kind: 'work_item',
+    inboxKind:
+      activeChoiceInbox?.kind ??
+      (status === 'needs_you' ? 'choice' : undefined),
+    inboxItem: activeChoiceInbox,
+    lineageText,
+    workItemTitle: item.title,
+    internalRefId: activeChoiceInbox?.id ?? item.id,
     title: item.title,
     doneMeans: item.done_means || null,
     status,
     waitStartedAt: Number.isFinite(waitStartedAt) ? waitStartedAt : null,
     waitLabel: waitLabel || null,
     bot: botRef,
-    sessionId: sourceExcerpt?.sessionId ?? item.session_id ?? null,
+    sessionId:
+      sourceExcerpt?.sessionId ??
+      activeChoiceInbox?.session_id ??
+      item.session_id ??
+      null,
     sessionTitle: sourceExcerpt?.sessionTitle ?? null,
     attachments:
       resources.attachments.length > 0 ? resources.attachments : undefined,

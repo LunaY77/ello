@@ -130,7 +130,7 @@ export function projectChromeAttention(params: {
     }
   }
 
-  const linkedInboxByWorkItemId = new Map<string, InboxItem[]>();
+  const linkedChoicesByWorkItemId = new Map<string, InboxItem[]>();
   const standaloneInboxes: InboxItem[] = [];
   const seenInboxIds = new Set<string>();
 
@@ -146,10 +146,14 @@ export function projectChromeAttention(params: {
       workItemIdByInboxId.get(inbox.id) ??
       null;
 
-    if (matchedWorkItemId && workItemById.has(matchedWorkItemId)) {
-      const list = linkedInboxByWorkItemId.get(matchedWorkItemId) ?? [];
+    if (
+      inbox.kind === 'choice' &&
+      matchedWorkItemId &&
+      workItemById.has(matchedWorkItemId)
+    ) {
+      const list = linkedChoicesByWorkItemId.get(matchedWorkItemId) ?? [];
       list.push(inbox);
-      linkedInboxByWorkItemId.set(matchedWorkItemId, list);
+      linkedChoicesByWorkItemId.set(matchedWorkItemId, list);
     } else {
       standaloneInboxes.push(inbox);
     }
@@ -157,6 +161,7 @@ export function projectChromeAttention(params: {
 
   interface RawEntry {
     id: string;
+    deckTargetId: string;
     title: string;
     botId: string;
     botName: string;
@@ -171,83 +176,86 @@ export function projectChromeAttention(params: {
   const rawEntries: RawEntry[] = [];
 
   for (const wi of workItemById.values()) {
-    const linked = [...(linkedInboxByWorkItemId.get(wi.id) ?? [])].sort(
-      (a, b) => compareIsoAsc(a.created_at, b.created_at),
-    );
-    const primaryInbox =
-      linked.find((entry) => entry.kind === 'choice') ?? linked[0] ?? null;
-    const bot = botsById.get(wi.owner_bot_id);
-    const botName = formatBotDisplayName(
-      bot?.name || wi.owner_bot_name || wi.owner_bot_id,
-    );
-    const title =
-      nonEmptyTrimmed(wi.title) ??
-      nonEmptyTrimmed(primaryInbox?.title) ??
-      nonEmptyTrimmed(primaryInbox?.summary) ??
-      (locale === 'en' ? 'Needs your decision' : '等你确认');
-    const linkedSessionIds = linked
-      .map((entry) => entry.session_id)
-      .filter((sid): sid is string => Boolean(sid));
-    if (wi.session_id) linkedSessionIds.push(wi.session_id);
+    const linkedChoices = [
+      ...(linkedChoicesByWorkItemId.get(wi.id) ?? []),
+    ].sort((a, b) => compareIsoAsc(a.created_at, b.created_at));
+    const ownerBot = botsById.get(wi.owner_bot_id);
 
-    rawEntries.push({
-      id: `work_item:${wi.id}`,
-      title,
-      botId: wi.owner_bot_id,
-      botName,
-      botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
-      waitingSince: resolveWaitingSince(wi),
-      workItemId: wi.id,
-      inboxId: primaryInbox?.id ?? wi.pending_inbox_ids[0] ?? null,
-      sessionId: wi.session_id ?? primaryInbox?.session_id ?? null,
-      linkedSessionIds,
-    });
-  }
+    if (linkedChoices.length <= 1) {
+      const primaryInbox = linkedChoices[0] ?? null;
+      const effectiveBotId = primaryInbox?.bot_id || wi.owner_bot_id;
+      const bot = botsById.get(effectiveBotId) ?? ownerBot;
+      const botName = formatBotDisplayName(
+        bot?.name ||
+          (effectiveBotId === wi.owner_bot_id
+            ? wi.owner_bot_name
+            : effectiveBotId) ||
+          effectiveBotId,
+      );
+      const title =
+        nonEmptyTrimmed(wi.title) ??
+        nonEmptyTrimmed(primaryInbox?.title) ??
+        nonEmptyTrimmed(primaryInbox?.summary) ??
+        (locale === 'en' ? 'Needs your decision' : '等你确认');
+      const linkedSessionIds = linkedChoices
+        .map((entry) => entry.session_id)
+        .filter((sid): sid is string => Boolean(sid));
+      if (wi.session_id) linkedSessionIds.push(wi.session_id);
 
-  const unattachedChoiceByItemId = new Map<string, InboxItem[]>();
-  const directStandalone: InboxItem[] = [];
-  for (const inbox of standaloneInboxes) {
-    const linkedId = extractLinkedWorkItemId(inbox.payload);
-    if (inbox.kind === 'choice' && linkedId) {
-      const group = unattachedChoiceByItemId.get(linkedId) ?? [];
-      group.push(inbox);
-      unattachedChoiceByItemId.set(linkedId, group);
-    } else {
-      directStandalone.push(inbox);
+      rawEntries.push({
+        id: `work_item:${wi.id}`,
+        deckTargetId: wi.id,
+        title,
+        botId: effectiveBotId,
+        botName,
+        botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
+        waitingSince: resolveWaitingSince(wi),
+        workItemId: wi.id,
+        inboxId: primaryInbox?.id ?? wi.pending_inbox_ids[0] ?? null,
+        sessionId: primaryInbox?.session_id ?? wi.session_id ?? null,
+        linkedSessionIds,
+      });
+      continue;
+    }
+
+    for (const choice of linkedChoices) {
+      const effectiveBotId = choice.bot_id || wi.owner_bot_id;
+      const bot = botsById.get(effectiveBotId) ?? ownerBot;
+      const linkedSessionIds: string[] = [];
+      if (choice.session_id) linkedSessionIds.push(choice.session_id);
+      if (wi.session_id) linkedSessionIds.push(wi.session_id);
+      rawEntries.push({
+        id: `inbox:${choice.id}`,
+        deckTargetId: `inbox:${choice.id}`,
+        title:
+          nonEmptyTrimmed(choice.title) ??
+          nonEmptyTrimmed(choice.summary) ??
+          nonEmptyTrimmed(wi.title) ??
+          (locale === 'en' ? 'Needs your decision' : '等你确认'),
+        botId: effectiveBotId,
+        botName: formatBotDisplayName(
+          bot?.name ||
+            (effectiveBotId === wi.owner_bot_id
+              ? wi.owner_bot_name
+              : effectiveBotId) ||
+            effectiveBotId,
+        ),
+        botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
+        waitingSince: choice.created_at,
+        workItemId: wi.id,
+        inboxId: choice.id,
+        sessionId: choice.session_id ?? wi.session_id ?? null,
+        linkedSessionIds,
+      });
     }
   }
 
-  for (const [linkedItemId, group] of unattachedChoiceByItemId) {
-    const sorted = [...group].sort((a, b) =>
-      compareIsoAsc(a.created_at, b.created_at),
-    );
-    const primary = sorted[0];
-    if (!primary) continue;
-    const bot = botsById.get(primary.bot_id);
-    rawEntries.push({
-      id: `inbox:${primary.id}`,
-      title:
-        nonEmptyTrimmed(primary.title) ??
-        nonEmptyTrimmed(primary.summary) ??
-        (locale === 'en' ? 'Needs your decision' : '等你确认'),
-      botId: primary.bot_id,
-      botName: formatBotDisplayName(bot?.name || primary.bot_id),
-      botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
-      waitingSince: primary.created_at,
-      workItemId: linkedItemId,
-      inboxId: primary.id,
-      sessionId: primary.session_id ?? null,
-      linkedSessionIds: sorted
-        .map((entry) => entry.session_id)
-        .filter((sid): sid is string => Boolean(sid)),
-    });
-  }
-
-  for (const inbox of directStandalone) {
+  for (const inbox of standaloneInboxes) {
     const bot = botsById.get(inbox.bot_id);
     const linkedItemId = extractLinkedWorkItemId(inbox.payload);
     rawEntries.push({
       id: `inbox:${inbox.id}`,
+      deckTargetId: `inbox:${inbox.id}`,
       title:
         nonEmptyTrimmed(inbox.title) ??
         nonEmptyTrimmed(inbox.summary) ??
@@ -281,8 +289,11 @@ export function projectChromeAttention(params: {
     for (const sid of entry.linkedSessionIds) {
       attentionSessionIds.add(sid);
     }
-    if (entry.workItemId && !workItemQueueOrder.includes(entry.workItemId)) {
-      workItemQueueOrder.push(entry.workItemId);
+    if (
+      entry.deckTargetId &&
+      !workItemQueueOrder.includes(entry.deckTargetId)
+    ) {
+      workItemQueueOrder.push(entry.deckTargetId);
     }
 
     const sinceMs = Date.parse(entry.waitingSince);
@@ -305,7 +316,9 @@ export function projectChromeAttention(params: {
       inboxId: entry.inboxId,
       sessionId: entry.sessionId,
       active: Boolean(
-        activeWorkItemId && entry.workItemId === activeWorkItemId,
+        activeWorkItemId &&
+        (entry.deckTargetId === activeWorkItemId ||
+          entry.workItemId === activeWorkItemId),
       ),
     };
   });

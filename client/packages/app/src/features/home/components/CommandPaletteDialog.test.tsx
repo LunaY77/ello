@@ -169,22 +169,25 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       shell: createTestShell(backend),
     });
 
-    // 1. Clicking session-less inbox item routes to #/mission-control
+    // 1. Clicking session-less inbox item opens LiveDeckOverlay directly on that inbox target
     const globalInboxOpt = await screen.findByRole('option', {
       name: /无会话全局待拍板事项/,
     });
     await user.click(globalInboxOpt);
-    expect(window.location.hash).toBe('#/mission-control');
+    expect(getOverlaysState().deck?.itemId).toBe('inbox:inb-global-only');
 
-    // 2. Selecting cmd:mission-control routes to #/mission-control
+    // 2. Selecting cmd:mission-control routes to #/ (Command Stage)
     window.location.hash = '#/new';
     act(() => {
+      getOverlaysActions().closeDeck();
       getOverlaysActions().openDialog('palette');
     });
     const input = await screen.findByRole('combobox');
-    await user.type(input, '任务总览');
-    await user.click(await screen.findByRole('option', { name: /任务总览/ }));
-    expect(window.location.hash).toBe('#/mission-control');
+    await user.type(input, '全局指挥舞台');
+    await user.click(
+      await screen.findByRole('option', { name: /全局指挥舞台/ }),
+    );
+    expect(window.location.hash).toBe('#/');
 
     // 3. Selecting secondary worktree creates/opens a session bound to wt_secondary_329
     act(() => {
@@ -216,5 +219,109 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       await screen.findByRole('option', { name: /打开用量与成本/ }),
     );
     expect(window.location.hash).toBe('#/settings/usage');
+  });
+
+  it('caps unfiltered needs_you section to 3 rows with a 4th "view all in deck" entry and converts pasted @bot mention into a Bot filter chip', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [
+      {
+        id: 'inb_cap_1',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '待拍板事项 #1',
+        summary: '说明 1',
+        payload: {},
+        created_at: '2026-12-20T08:01:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_cap_2',
+        kind: 'cmd',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '待拍板事项 #2',
+        summary: '说明 2',
+        payload: {},
+        created_at: '2026-12-20T08:02:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_cap_3',
+        kind: 'bot_offer',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '待拍板事项 #3',
+        summary: '说明 3',
+        payload: {},
+        created_at: '2026-12-20T08:03:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_cap_4',
+        kind: 'soul_edit',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '待拍板事项 #4（应折叠至一叠入口）',
+        summary: '说明 4',
+        payload: {},
+        created_at: '2026-12-20T08:04:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_cap_5',
+        kind: 'fail',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '待拍板事项 #5（应折叠至一叠入口）',
+        summary: '说明 5',
+        payload: {},
+        created_at: '2026-12-20T08:05:00.000Z',
+        revision: 1,
+      },
+    ];
+
+    getOverlaysActions().openDialog('palette');
+    renderWithProviders(<CommandPaletteDialog />, {
+      shell: createTestShell(backend),
+    });
+
+    // Unfiltered: only top 3 triage rows + 4th "view all 5" entry; items #4 and #5 hidden so Bots remain visible
+    expect(
+      await screen.findByRole('option', { name: /待拍板事项 #1/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: /待拍板事项 #3/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /待拍板事项 #4/ })).toBeNull();
+    const viewAllOpt = screen.getByRole('option', {
+      name: /查看全部 5 项（打开一叠集中批阅/,
+    });
+    expect(viewAllOpt).toBeInTheDocument();
+
+    // Clicking the 4th row opens the global Deck with all 5 targets locked
+    await user.click(viewAllOpt);
+    expect(getOverlaysState().deck?.itemId).toBe('inbox:inb_cap_1');
+    expect(getOverlaysState().deck?.queueOrder).toHaveLength(5);
+
+    // Pasting `@dev-lead ` automatically converts into a single-Bot filter chip for Dev Lead
+    act(() => {
+      getOverlaysActions().closeDeck();
+      getOverlaysActions().openDialog('palette');
+    });
+    const input = await screen.findByRole('combobox');
+    await user.click(input);
+    await user.paste('@dev-lead 排查超时');
+    expect(await screen.findByTestId('palette-filter-chip')).toHaveTextContent(
+      'Dev Lead',
+    );
+    expect(input).toHaveValue('排查超时');
   });
 });

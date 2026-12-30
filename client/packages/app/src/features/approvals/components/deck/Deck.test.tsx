@@ -432,7 +432,9 @@ describe('Approvals/Deck DeckDialog', () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(trigger).not.toHaveFocus();
 
-    const submitBtn = screen.getByTestId('decision-submit-btn');
+    // Duplicate inline submit button inside DecisionInputBlock is removed; unified primary CTA lives in Sticky footer
+    expect(screen.queryByTestId('decision-submit-btn')).toBeNull();
+    const submitBtn = screen.getByTestId('deck-primary-cta');
     const replyInput = screen.getByTestId('decision-reply-input');
     await user.click(replyInput);
     await user.type(replyInput, 'a');

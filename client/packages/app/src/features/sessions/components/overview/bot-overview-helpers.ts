@@ -27,12 +27,13 @@ export const SESSION_STATE_RANK: Record<SessionThumbnailState, number> = {
   quiet: 3,
 };
 
-/** 任务四分组固定展示顺序：等你处理 -> 进行中 -> 等待中 -> 已完成。 */
+/** 任务五分组固定展示顺序：等你处理 -> 进行中 -> 等待中 -> 已完成 -> 已取消。 */
 export const TASK_STATUS_ORDER: readonly BotOverviewTaskStatus[] = [
   'needs_you',
   'in_progress',
   'waiting',
   'done',
+  'cancelled',
 ];
 
 const EN_MONTHS = [

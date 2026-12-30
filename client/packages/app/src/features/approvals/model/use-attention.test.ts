@@ -203,19 +203,121 @@ describe('use-attention pure model (Node)', () => {
       ],
     });
 
-    expect(summary.count).toBe(4);
+    expect(summary.count).toBe(5);
     expect(summary.items.map((item) => item.id)).toEqual([
       'work_item:wi_release',
       'inbox:inb_cmd_allow',
       'work_item:wi_schema',
       'inbox:inb_orphan_1',
+      'inbox:inb_orphan_2',
     ]);
     expect(summary.items[0]?.workItemId).toBe('wi_release');
     expect(summary.items[0]?.inboxId).toBe('inb_choice_1');
     expect(summary.items[0]?.linkedInboxItems).toHaveLength(1);
     expect(summary.byBotId.get('bot_alpha')?.count).toBe(2);
-    expect(summary.byBotId.get('bot_beta')?.count).toBe(2);
+    expect(summary.byBotId.get('bot_beta')?.count).toBe(3);
     expect(summary.oldestWaitingAt).toBe('2026-12-20T08:00:00.000Z');
+  });
+
+  it('aggregates all 6 blocking kinds, counts k>=2 concurrent pending choices on one work item as k (never k+1), and prioritizes inbox session_id', () => {
+    const parentWorkItem = makeWorkItem({
+      id: 'wi_multi',
+      owner_bot_id: 'bot_lead',
+      session_id: 'sess_parent',
+      title: 'Multi-ask parent work item',
+      pending_inbox_ids: ['inb_c1', 'inb_c2'],
+      waiting_since: '2026-12-20T08:00:00.000Z',
+    });
+    const concurrentChoice1 = makeInbox({
+      id: 'inb_c1',
+      bot_id: 'bot_dev',
+      session_id: 'sess_child_1',
+      kind: 'choice',
+      title: 'Sub-worker ask 1',
+      payload: { work_item_id: 'wi_multi' },
+      created_at: '2026-12-20T08:01:00.000Z',
+    });
+    const concurrentChoice2 = makeInbox({
+      id: 'inb_c2',
+      bot_id: 'bot_qa',
+      session_id: 'sess_child_2',
+      kind: 'choice',
+      title: 'Sub-worker ask 2',
+      payload: { work_item_id: 'wi_multi' },
+      created_at: '2026-12-20T08:02:00.000Z',
+    });
+    const cmd = makeInbox({
+      id: 'inb_cmd',
+      bot_id: 'bot_dev',
+      session_id: 'sess_cmd',
+      kind: 'cmd',
+      title: 'Run migration',
+      created_at: '2026-12-20T08:03:00.000Z',
+    });
+    const offer = makeInbox({
+      id: 'inb_offer',
+      bot_id: 'bot_lead',
+      session_id: 'sess_parent',
+      kind: 'bot_offer',
+      title: 'Create sec-auditor',
+      created_at: '2026-12-20T08:04:00.000Z',
+    });
+    const soulEdit = makeInbox({
+      id: 'inb_soul',
+      bot_id: 'bot_dev',
+      session_id: 'sess_dev',
+      kind: 'soul_edit',
+      title: 'Update SOUL.md',
+      created_at: '2026-12-20T08:05:00.000Z',
+    });
+    const memCand = makeInbox({
+      id: 'inb_mem',
+      bot_id: 'bot_qa',
+      session_id: 'sess_qa',
+      kind: 'memory_candidate',
+      title: 'Promote CI rule',
+      created_at: '2026-12-20T08:06:00.000Z',
+    });
+    const fail = makeInbox({
+      id: 'inb_fail',
+      bot_id: 'bot_ops',
+      session_id: 'sess_ops',
+      kind: 'fail',
+      title: 'Nightly sync failed',
+      created_at: '2026-12-20T08:07:00.000Z',
+    });
+
+    const summary = computeAttention({
+      needsYouWorkItems: [parentWorkItem],
+      pendingInbox: [
+        concurrentChoice1,
+        concurrentChoice2,
+        cmd,
+        offer,
+        soulEdit,
+        memCand,
+        fail,
+      ],
+    });
+
+    // 2 concurrent choices on 1 work_item = 2 (NOT 3), plus 5 other kinds = 7 total
+    expect(summary.count).toBe(7);
+    expect(summary.items.map((item) => item.inboxKind)).toEqual([
+      'choice',
+      'choice',
+      'cmd',
+      'bot_offer',
+      'soul_edit',
+      'memory_candidate',
+      'fail',
+    ]);
+    expect(summary.items.some((item) => item.id === 'work_item:wi_multi')).toBe(
+      false,
+    );
+    expect(summary.items[0]?.sessionId).toBe('sess_child_1');
+    expect(summary.items[0]?.deckTargetId).toBe('inbox:inb_c1');
+    expect(summary.items[1]?.sessionId).toBe('sess_child_2');
+    expect(summary.items[1]?.deckTargetId).toBe('inbox:inb_c2');
   });
 
   it('sorts strictly ascending by waiting_since regardless of newer updated_at from regular comments', () => {

@@ -58,18 +58,26 @@ function renderInlineNodes(
             {renderInlineNodes(node.children, surface)}
           </strong>
         );
-      case 'code':
+      case 'code': {
+        const isLongUnbreakableUri =
+          !/\s/.test(node.value) &&
+          /^(?:ello|https?):\/\//i.test(node.value) &&
+          node.value.length >= 48;
         return (
           <code
             key={idx}
             className={cn(
-              'rounded-[var(--radius-xs)] border border-[var(--deck-inset-border,var(--border))] px-1 py-[0.5px] font-mono text-2xs [overflow-wrap:anywhere] break-all text-foreground',
+              'rounded-[var(--radius-xs)] border border-[var(--deck-inset-border,var(--border))] px-1 py-[0.5px] font-mono text-2xs text-foreground',
+              isLongUnbreakableUri
+                ? '[overflow-wrap:anywhere] break-all'
+                : '[overflow-wrap:break-word] [word-break:normal]',
               inlineCodeBg,
             )}
           >
             {node.value}
           </code>
         );
+      }
       case 'text':
         return <Fragment key={idx}>{node.value}</Fragment>;
     }

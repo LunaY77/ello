@@ -98,7 +98,7 @@ export interface OverlaysState {
 
 export interface OverlaysActions {
   openDialog: (dialog: Dialog) => void;
-  /** 打开或切换全局唯一「一叠（Deck）」到指定工作项（自动过滤 `inb_*` 非工作项 ID）。 */
+  /** 打开或切换全局唯一「一叠（Deck）」到指定工作项或 6 类 Inbox 目标卡（支持 `wi_*`、`inbox:<id>` 与 `inb_*`）。 */
   openDeckItem: (
     itemId: string,
     queueOrder?: readonly string[],
@@ -166,13 +166,11 @@ function readCurrentNonSettingsPath(): string | null {
   return hashPath;
 }
 
-const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
-
 function normalizeDeckWorkItemId(
   raw: string | null | undefined,
 ): string | null {
   const trimmed = raw?.trim() ?? '';
-  if (!trimmed || INBOX_ID_PREFIX_RE.test(trimmed)) return null;
+  if (!trimmed) return null;
   return trimmed;
 }
 

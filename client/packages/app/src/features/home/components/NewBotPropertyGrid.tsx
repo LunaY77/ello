@@ -1,4 +1,12 @@
-import { Check, ChevronDown, Folder, Plug, Search, Shield } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Folder,
+  FolderKanban,
+  Plug,
+  Search,
+  Shield,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import {
@@ -21,6 +29,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/hooks/use-i18n';
 import type {
+  BotFolderView,
   BotPermissionMode,
   Connector,
   HarnessId,
@@ -40,6 +49,8 @@ export interface NewBotPropertyGridProps {
   effort: ReasoningEffort;
   fast: boolean;
   perm: BotPermissionMode;
+  folderId: string | null;
+  folders: readonly BotFolderView[];
   projectIds: readonly string[];
   connectorIds: readonly string[];
   orderedHarnessIds: readonly HarnessId[];
@@ -52,6 +63,7 @@ export interface NewBotPropertyGridProps {
   onToggleFast: (fast: boolean) => void;
   onSelectEffort: (effort: SegmentedEffortId) => void;
   onSelectPerm: (perm: BotPermissionMode) => void;
+  onSelectFolder: (folderId: string | null) => void;
   onToggleProject: (projectId: string) => void;
   onToggleConnector: (connectorId: string) => void;
 }
@@ -60,10 +72,11 @@ const POPOVER_CONTENT_CLASS =
   'origin-(--radix-popover-content-transform-origin) rounded-[10px] border-border bg-popover p-[5px] shadow-lg data-[state=open]:duration-150 data-[state=open]:ease-[var(--ease-out)] data-[state=open]:zoom-in-[0.96] data-[state=closed]:duration-110 data-[state=closed]:ease-[var(--ease-out)] data-[state=closed]:zoom-out-[0.96]';
 
 /**
- * `NewBotDialog v2.1` Zone 4 自解释三行无框键值属性表（Property Grid）：
+ * `NewBotDialog` Zone 4 自解释无框键值属性表（Property Grid）：
  * - Row 1：`模型`（全宽 `[<HarnessIcon /> 引擎 · 模型 ⌄]`，浮层内 4 引擎分段切换 + 模型列表 + 单行 `快速模式` Switch）
  * - Row 2：`思考强度`（4 档直点分段器 `[ 低 | 中 | 高 | 极高 ]`，零下拉框）+ `执行权限`（纯单行下拉）
- * - Row 3：`能力范围`（`[关联项目]` · `[连接器 · N]`，无连接器时隐藏第二枚）
+ * - Row 3：`所属分组`（文件夹下拉选择器，支持「未分组」与现有分组，新建自动置入同组末尾）
+ * - Row 4：`能力范围`（`[关联项目]` · `[连接器 · N]`，无连接器时隐藏第二枚）
  * - 全局严格零第二行灰色解释文字。
  */
 export function NewBotPropertyGrid({
@@ -72,6 +85,8 @@ export function NewBotPropertyGrid({
   effort,
   fast,
   perm,
+  folderId,
+  folders,
   projectIds,
   connectorIds,
   orderedHarnessIds,
@@ -84,6 +99,7 @@ export function NewBotPropertyGrid({
   onToggleFast,
   onSelectEffort,
   onSelectPerm,
+  onSelectFolder,
   onToggleProject,
   onToggleConnector,
 }: NewBotPropertyGridProps) {
@@ -99,8 +115,15 @@ export function NewBotPropertyGrid({
   const activeEffort = normalizeSegmentedEffort(effort);
   const activePermOption =
     NEW_BOT_PERM_OPTIONS.find((item) => item.id === perm) ??
-    NEW_BOT_PERM_OPTIONS[2] ??
     NEW_BOT_PERM_OPTIONS[0];
+  const selectedFolder = useMemo(
+    () => (folderId ? (folders.find((f) => f.id === folderId) ?? null) : null),
+    [folderId, folders],
+  );
+  const orderedFolders = useMemo(
+    () => [...folders].sort((a, b) => a.position - b.position),
+    [folders],
+  );
 
   const activeTabModels = harnessCatalog[engineTab].models;
   const filteredModels = useMemo(() => {
@@ -118,6 +141,7 @@ export function NewBotPropertyGrid({
 
   const enginePopoverOpen = openPopover === 'engine';
   const permPopoverOpen = openPopover === 'perm';
+  const folderPopoverOpen = openPopover === 'folder';
   const projectsPopoverOpen = openPopover === 'projects';
   const connectorsPopoverOpen = openPopover === 'connectors';
 
@@ -424,7 +448,119 @@ export function NewBotPropertyGrid({
         </div>
       </div>
 
-      {/* Row 3: 能力范围（关联项目 / 连接器 · N） */}
+      {/* Row 3: 所属分组（文件夹下拉选择器） */}
+      <div className="flex min-h-[44px] items-center gap-3 border-b border-border/75 py-1.5">
+        <span className="w-[66px] shrink-0 text-xs font-medium whitespace-nowrap text-muted-foreground select-none">
+          {pick(NEW_BOT_COPY.keyFolder)}
+        </span>
+        <div className="flex min-w-0 flex-1 items-center">
+          <Popover
+            open={folderPopoverOpen}
+            onOpenChange={(next) => {
+              onPopoverOpenChange('folder', next);
+            }}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="new-bot-folder-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={folderPopoverOpen}
+                className={cn(
+                  'inline-flex h-7 items-center gap-2 rounded-[var(--radius-sm)] border border-border bg-popover px-2.5 text-xs font-medium whitespace-nowrap text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.98] pointer-hover:border-foreground/20 pointer-hover:bg-accent/60',
+                  folderPopoverOpen && 'border-foreground/20 bg-accent/80',
+                )}
+              >
+                <FolderKanban
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="max-w-[220px] truncate">
+                  {selectedFolder
+                    ? selectedFolder.name
+                    : pick(NEW_BOT_COPY.folderUngrouped)}
+                </span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-muted-foreground opacity-80"
+                />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              sideOffset={6}
+              data-testid="new-bot-folder-popover"
+              className={cn(POPOVER_CONTENT_CLASS, 'w-[220px]')}
+            >
+              <div
+                role="listbox"
+                aria-label={pick(NEW_BOT_COPY.keyFolder)}
+                className="flex max-h-[200px] flex-col gap-0.5 overflow-y-auto"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={folderId === null}
+                  data-folder-id="__ungrouped__"
+                  onClick={() => {
+                    onSelectFolder(null);
+                    onPopoverOpenChange('folder', false);
+                  }}
+                  className="flex h-8 w-full shrink-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors duration-[90ms] outline-none focus-visible:bg-accent pointer-hover:bg-accent"
+                >
+                  <span
+                    className={
+                      folderId === null ? 'font-medium' : 'font-normal'
+                    }
+                  >
+                    {pick(NEW_BOT_COPY.folderUngrouped)}
+                  </span>
+                  {folderId === null && (
+                    <Check
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-foreground"
+                    />
+                  )}
+                </button>
+                {orderedFolders.map((folder) => {
+                  const selected = folderId === folder.id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      data-folder-id={folder.id}
+                      onClick={() => {
+                        onSelectFolder(folder.id);
+                        onPopoverOpenChange('folder', false);
+                      }}
+                      className="flex h-8 w-full shrink-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-xs text-foreground transition-colors duration-[90ms] outline-none focus-visible:bg-accent pointer-hover:bg-accent"
+                    >
+                      <span
+                        className={cn(
+                          'min-w-0 truncate',
+                          selected ? 'font-medium' : 'font-normal',
+                        )}
+                      >
+                        {folder.name}
+                      </span>
+                      {selected && (
+                        <Check
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-foreground"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+      </div>
+
+      {/* Row 4: 能力范围（关联项目 / 连接器 · N） */}
       <div className="flex min-h-[44px] items-center gap-3 pt-1.5">
         <span className="w-[66px] shrink-0 text-xs font-medium whitespace-nowrap text-muted-foreground select-none">
           {pick(NEW_BOT_COPY.keyScope)}
@@ -515,7 +651,7 @@ export function NewBotPropertyGrid({
             </PopoverContent>
           </Popover>
 
-          {/* Connectors (hidden when none available, per v2.1 spec §1.2) */}
+          {/* Connectors (hidden when none available) */}
           {connectors.length > 0 && (
             <Popover
               open={connectorsPopoverOpen}

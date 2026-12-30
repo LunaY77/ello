@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/dialog';
 import {
   queryKeys,
+  useBotFolders,
   useBots,
   useConnectors,
   useHarnesses,
@@ -69,6 +70,7 @@ interface DraftBotForm {
   effort: ReasoningEffort;
   fast: boolean;
   perm: BotPermissionMode;
+  folderId: string | null;
   projects: string[];
   connectorIds: string[];
 }
@@ -102,7 +104,8 @@ function createBlankForm(defaultModel = ''): DraftBotForm {
     model: defaultModel,
     effort: blank?.effort ?? 'medium',
     fast: false,
-    perm: blank?.perm ?? 'accept_edits',
+    perm: blank?.perm ?? 'inherit',
+    folderId: null,
     projects: [],
     connectorIds: [],
   };
@@ -157,7 +160,8 @@ function createFormFromOffer(
     model: p.default_model ?? fallbackModel(engine),
     effort: p.default_effort ?? 'medium',
     fast: p.default_fast ?? false,
-    perm: p.default_permission_mode ?? 'accept_edits',
+    perm: p.default_permission_mode ?? 'inherit',
+    folderId: null,
     projects: [...(p.project_ids ?? [])],
     connectorIds: [...(p.connector_ids ?? [])],
   };
@@ -185,6 +189,7 @@ export function NewBotDialog({
   const shell = useShell();
   const queryClient = useQueryClient();
   const { bots } = useBots({ include_paused: true, include_archived: true });
+  const { folders } = useBotFolders();
   const { projects } = useProjects();
   const { connectors } = useConnectors();
   const { harnesses } = useHarnesses();
@@ -239,6 +244,7 @@ export function NewBotDialog({
         effort: tpl.effort,
         fast: tpl.fast,
         perm: tpl.perm,
+        folderId: null,
         projects: [],
         connectorIds: [],
       };
@@ -377,12 +383,22 @@ export function NewBotDialog({
         return;
       }
 
+      const nextFolderPosition = form.folderId
+        ? bots
+            .filter(
+              (b) => !b.archived_at && (b.folder_id ?? null) === form.folderId,
+            )
+            .reduce((maxPos, b) => Math.max(maxPos, b.folder_position), -1) + 1
+        : 0;
+
       const created = await shell.api.createBot({
         name: check.name,
         role: form.role.trim() || check.name,
         icon: form.icon,
         color: form.color,
         avatar_ref: form.avatar ?? null,
+        folder_id: form.folderId,
+        folder_position: nextFolderPosition,
         default_harness_id: form.engine,
         default_model: effectiveModel || null,
         default_effort: form.effort,
@@ -404,6 +420,7 @@ export function NewBotDialog({
         );
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
       if (!mountedRef.current) return;
       close();
@@ -448,6 +465,7 @@ export function NewBotDialog({
     }
   }, [
     activeOffer,
+    bots,
     close,
     effectiveModel,
     existingNames,
@@ -460,6 +478,8 @@ export function NewBotDialog({
     submitting,
     t,
   ]);
+
+  const isSubmitDisabled = submitting || form.name.trim() === '';
 
   const orderedHarnessIds = useMemo(() => {
     const present = new Set(harnesses.map((h) => h.harness_id));
@@ -480,7 +500,9 @@ export function NewBotDialog({
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
             event.preventDefault();
-            void handleSubmit();
+            if (!isSubmitDisabled) {
+              void handleSubmit();
+            }
           }
         }}
         className="flex w-[620px] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-visible rounded-[14px] border-border bg-popover p-0 text-popover-foreground shadow-lg data-[state=closed]:duration-120 data-[state=closed]:ease-[var(--ease-out)] data-[state=open]:duration-160 data-[state=open]:ease-[var(--ease-out)] sm:max-w-[620px]"
@@ -573,6 +595,8 @@ export function NewBotDialog({
             effort={form.effort}
             fast={form.fast}
             perm={form.perm}
+            folderId={form.folderId}
+            folders={folders}
             projectIds={form.projects}
             connectorIds={form.connectorIds}
             orderedHarnessIds={orderedHarnessIds}
@@ -590,6 +614,9 @@ export function NewBotDialog({
             }}
             onSelectPerm={(nextPerm) => {
               setForm((prev) => ({ ...prev, perm: nextPerm }));
+            }}
+            onSelectFolder={(nextFolderId) => {
+              setForm((prev) => ({ ...prev, folderId: nextFolderId }));
             }}
             onToggleProject={(projectId) => {
               setForm((prev) => ({
@@ -627,11 +654,12 @@ export function NewBotDialog({
             </button>
             <button
               type="button"
-              disabled={submitting}
+              data-testid="new-bot-submit-btn"
+              disabled={isSubmitDisabled}
               onClick={() => {
                 void handleSubmit();
               }}
-              className="inline-flex h-8 items-center gap-2 rounded-[7px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-default disabled:opacity-55 pointer-hover:not-disabled:opacity-90"
+              className="inline-flex h-8 items-center gap-2 rounded-[7px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 pointer-hover:not-disabled:opacity-90"
             >
               <span>
                 {submitting

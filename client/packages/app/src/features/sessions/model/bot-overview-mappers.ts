@@ -462,13 +462,14 @@ export function mergeBotWorkItems(
   return [...byId.values()];
 }
 
-/** 将服务端 6 态 `WorkItemStatus` 映射为 Bot 概览页 4 态任务分区。 */
+/** 将服务端 6 态 `WorkItemStatus` 映射为 Bot 概览页 5 态任务分区（严格独立区分 `cancelled`，绝不打绿勾混入 `done`）。 */
 export function mapWorkItemStatusToOverview(
   status: WorkItemStatus,
   pendingInboxCount = 0,
   hasActiveAsk = false,
 ): BotOverviewTaskStatus {
-  if (status === 'done' || status === 'cancelled') return 'done';
+  if (status === 'cancelled') return 'cancelled';
+  if (status === 'done') return 'done';
   if (status === 'needs_you' || pendingInboxCount > 0 || hasActiveAsk) {
     return 'needs_you';
   }

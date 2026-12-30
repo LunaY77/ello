@@ -59,7 +59,11 @@ import {
   ProviderQuotaApiProvider,
 } from '@/components/provider-quota';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
-import { LiveDeckOverlay, useAttention } from '@/features/approvals';
+import {
+  buildAttentionDeckQueueOrder,
+  LiveDeckOverlay,
+  useAttention,
+} from '@/features/approvals';
 import { NewAutomationDialog } from '@/features/automations';
 import {
   queryKeys,
@@ -79,6 +83,7 @@ import {
   CommandPaletteDialog,
   NewBotDialog,
 } from '@/features/home';
+import { NewWorkItemDialog } from '@/features/mission-control';
 import { NotificationHost } from '@/features/notifications';
 import { ShortcutsDialog } from '@/features/settings';
 import {
@@ -109,6 +114,7 @@ import {
   useRoute,
 } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   createNavHistoryTriggerGuard,
   formatNavLocation,
@@ -392,6 +398,7 @@ export default function RootRoute() {
   const [renameSessionOpen, setRenameSessionOpen] = useState(false);
   const [handoverSessionOpen, setHandoverSessionOpen] = useState(false);
   const [stopChildSessionOpen, setStopChildSessionOpen] = useState(false);
+  const [newTaskDialogOpen, setNewTaskDialogOpen] = useState(false);
 
   // 侧栏推开动画期间对称避让原生浏览器视口，驱动 BrowserTab 捕获静态冻结帧防闪烁穿模
   useNativeBrowserOcclusion(sidebarAnimating);
@@ -403,35 +410,43 @@ export default function RootRoute() {
     }
   }, [isSettingsRoute]);
 
-  const unmutedUnreadSessionCount = useMemo(() => {
-    const mutedOrArchivedBotIds = new Set<string>();
-    for (const bot of allBots) {
-      if (bot.archived_at || bot.muted) {
-        mutedOrArchivedBotIds.add(bot.id);
-      }
-    }
-    if (sessionsPending) {
-      let summaryTotal = 0;
-      for (const bot of allBots) {
-        if (!bot.archived_at && !bot.muted) {
-          summaryTotal += Math.max(0, bot.runtime_summary.unread_session_count);
-        }
-      }
-      return summaryTotal;
-    }
-    let count = 0;
-    for (const s of allSessions) {
-      if (s.archived_at || s.ephemeral || s.muted || s.unread_count <= 0) {
-        continue;
-      }
-      if (s.bot_id && mutedOrArchivedBotIds.has(s.bot_id)) continue;
-      count += 1;
-    }
-    return count;
-  }, [allBots, allSessions, sessionsPending]);
+  const attentionDeckQueueOrder = useMemo(
+    () => buildAttentionDeckQueueOrder(attention.items),
+    [attention.items],
+  );
 
+  // 全局 ⌘⇧D（Win/Linux Ctrl+Shift+D）直开全局一叠集中批阅
+  useGlobalKeydown(
+    (event) => {
+      const mod = isMac()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!mod || !event.shiftKey || event.altKey || event.repeat) return;
+      if (event.key.toLowerCase() !== 'd' && event.code !== 'KeyD') return;
+      if (getOverlaysState().dialog !== null) return;
+      event.preventDefault();
+      if (getOverlaysState().deck !== null) {
+        getOverlaysActions().closeDeck();
+        return;
+      }
+      const firstTarget = attentionDeckQueueOrder[0];
+      if (firstTarget) {
+        getOverlaysActions().openDeckItem(firstTarget, attentionDeckQueueOrder);
+      } else {
+        navigateTo(paths.root.getHref());
+      }
+    },
+    {
+      enabled: !isSettingsRoute,
+      allowInEditable: false,
+      allowWhenModalOpen: false,
+    },
+  );
+
+  // 窗口标题与 macOS Dock 角标严格只统计阻塞待拍板数 `attention.count`（0 时清零，绝不计未读聊天会话数）
   const effectiveHasNeedsYou =
     pendingNeedsYouCount > 0 && (!dndActive || dnd.allowP0Bypass);
+  const effectiveBadgeCount = effectiveHasNeedsYou ? pendingNeedsYouCount : 0;
   const lastSentBadgeRef = useRef<{
     count: number;
     hasNeedsYou: boolean;
@@ -441,20 +456,20 @@ export default function RootRoute() {
     const prev = lastSentBadgeRef.current;
     if (
       prev &&
-      prev.count === unmutedUnreadSessionCount &&
+      prev.count === effectiveBadgeCount &&
       prev.hasNeedsYou === effectiveHasNeedsYou
     ) {
       return;
     }
     lastSentBadgeRef.current = {
-      count: unmutedUnreadSessionCount,
+      count: effectiveBadgeCount,
       hasNeedsYou: effectiveHasNeedsYou,
     };
     void desktopSetUnreadBadge({
-      count: unmutedUnreadSessionCount,
+      count: effectiveBadgeCount,
       hasNeedsYou: effectiveHasNeedsYou,
     });
-  }, [effectiveHasNeedsYou, unmutedUnreadSessionCount]);
+  }, [effectiveBadgeCount, effectiveHasNeedsYou]);
 
   useEffect(() => {
     return () => {
@@ -1580,6 +1595,48 @@ export default function RootRoute() {
         )
       : undefined;
 
+  const totalActiveRunCount = useMemo(() => {
+    let total = 0;
+    for (const bot of allBots) {
+      if (bot.archived_at) continue;
+      total += Math.max(0, bot.runtime_summary.active_run_count);
+    }
+    return total;
+  }, [allBots]);
+
+  const handleOpenDeckFromSidebar = useCallback(() => {
+    const firstTarget = attentionDeckQueueOrder[0];
+    if (firstTarget) {
+      getOverlaysActions().openDeckItem(firstTarget, attentionDeckQueueOrder);
+      return;
+    }
+    navigateTo(paths.root.getHref());
+  }, [attentionDeckQueueOrder]);
+
+  const handleSelectNavFromSidebar = useCallback(
+    (id: 'search' | 'tasks' | 'automations' | 'connectors') => {
+      switch (id) {
+        case 'search':
+          getOverlaysActions().openDialog('palette');
+          break;
+        case 'tasks':
+          navigateTo(paths.root.getHref());
+          break;
+        case 'automations':
+          navigateTo(paths.automations.getHref());
+          break;
+        case 'connectors':
+          navigateTo(paths.connectors.getHref());
+          break;
+      }
+    },
+    [],
+  );
+
+  const handleOpenNewTask = useCallback(() => {
+    setNewTaskDialogOpen(true);
+  }, []);
+
   return (
     <ChromeLiveApiContext.Provider value={shell?.api ?? null}>
       <ProviderQuotaApiProvider api={shell?.api ?? null}>
@@ -1606,11 +1663,16 @@ export default function RootRoute() {
               bots={allBots}
               sessions={allSessions}
               allSessionsLoaded={!sessionsPending}
+              needsYouWorkItems={attention.needsYouWorkItems}
+              pendingInbox={attention.pendingInbox}
+              attentionLoaded={attention.isLoaded}
               paneCount={activePaneCount}
               lockExpanded={quotaPopoverOpen}
               onAnimationTransition={(phase) => {
                 setSidebarAnimating(phase === 'start');
               }}
+              onSelectNav={handleSelectNavFromSidebar}
+              onOpenDeck={handleOpenDeckFromSidebar}
               onSwitchHostProfile={switchProfile}
               onAddHost={
                 openAddHost
@@ -1650,8 +1712,10 @@ export default function RootRoute() {
                 allSessionsLoaded={!sessionsPending}
                 routeSession={resolvedForegroundSession}
                 routeBot={routeBotDetail ?? null}
+                activeRunCount={totalActiveRunCount}
                 actionsSlot={topBarActionsSlot}
                 sessionMenuItems={topBarSessionMenuItems}
+                onNewTask={routeKind === 'home' ? handleOpenNewTask : undefined}
                 onNewTab={handleTopBarNewTab}
               />
             ) : null}
@@ -1711,6 +1775,10 @@ export default function RootRoute() {
 
         <CommandPaletteDialog />
         <NewBotDialog />
+        <NewWorkItemDialog
+          open={newTaskDialogOpen}
+          onOpenChange={setNewTaskDialogOpen}
+        />
         <AddProjectDialog />
         <NewAutomationDialog />
         <ShortcutsDialog />

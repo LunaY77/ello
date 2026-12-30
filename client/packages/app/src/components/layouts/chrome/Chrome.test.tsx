@@ -496,7 +496,7 @@ describe('Chrome/AppShell', () => {
       'true',
     );
     expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
-      'All Bots',
+      'Command Stage',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
       'Lead',
@@ -932,7 +932,7 @@ describe('Chrome/AppShell', () => {
 
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*⌘⇧H/ }),
     ).toBeInTheDocument();
     await user.unhover(screen.getByTestId('chrome-zoom-all-bots'));
 
@@ -971,7 +971,7 @@ describe('Chrome/AppShell', () => {
 
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*⌘⇧H/ }),
     ).toBeInTheDocument();
     const tooltipKbd = document.querySelector(
       '[data-slot="chrome-tooltip-kbd"]',
@@ -1049,7 +1049,7 @@ describe('Chrome/AppShell', () => {
     );
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*Ctrl\+Shift\+H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*Ctrl\+Shift\+H/ }),
     ).toBeInTheDocument();
     await user.unhover(screen.getByTestId('chrome-zoom-all-bots'));
     await user.hover(screen.getByTestId('chrome-zoom-bot-sessions'));

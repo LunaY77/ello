@@ -1,8 +1,11 @@
 export { DeckDialog, type DeckDialogProps } from './DeckDialog';
+export { DeckInboxBody, type DeckInboxBodyProps } from './DeckInboxBody';
 export { LiveDeckOverlay } from './LiveDeckOverlay';
 export {
   buildDecisionIdempotencyFingerprint,
+  buildDeckLineageText,
   buildLiveDeckItem,
+  buildLiveInboxDeckItem,
   extractDeckConflictResolution,
   extractDeckContextAttachments,
   extractDecisionNotesFromComments,
@@ -21,10 +24,12 @@ export {
   readPersistedDeckDraft,
   removePersistedDeckDraft,
   resetPersistedDeckDrafts,
+  resolveDeckTargetSessionAndAnchor,
   resolvePrimaryWorkItemAnchor,
   savePersistedDeckDraft,
   toDeckSourceAnchor,
   type BuildLiveDeckItemParams,
+  type BuildLiveInboxDeckItemParams,
   type DeckUploadedAttachment,
 } from './deck-live-helpers';
 export {
@@ -57,6 +62,7 @@ export {
   createLockedDeckQueue,
   DEFAULT_VISIBLE_ACTIVITY_COUNT,
   formatDeckStatusLabel,
+  getDeckInboxFooterSpec,
   getDeckQueueProgress,
   getDeckStackDepth,
   getNextDeckItemId,
@@ -80,6 +86,7 @@ export {
   type DeckBotRef,
   type DeckDecisionQuestion,
   type DeckDraftRecord,
+  type DeckInboxResolutionPayload,
   type DeckItem,
   type DeckItemStatus,
   type DeckOverflowAction,

@@ -193,6 +193,21 @@ function TranscriptMessageRow({
         </button>
       ) : (
         <div className="flex min-w-0 flex-col gap-2">
+          {showAnchoredCardFrame ? (
+            <div
+              data-testid="deck-source-anchor-tag"
+              className="inline-flex h-5 w-fit items-center gap-1.5 rounded-full bg-[var(--warning-pill-bg)] px-2 text-xs font-semibold text-warning"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+              />
+              <span>
+                {pick({ zh: '提问锚点', en: 'Source anchor' })}
+                {message.timestampLabel ? ` · ${message.timestampLabel}` : ''}
+              </span>
+            </div>
+          ) : null}
           <DeckMarkdown
             content={message.content}
             surface={showAnchoredCardFrame ? 'paper' : 'inset'}
@@ -316,7 +331,7 @@ export function DeckReadonlyTranscript({
     }
   }, [highlightNonce, primaryAnchorId, stackedCollapsed]);
 
-  // 初始打开或切换任务时：有锚点停在最后一条被标框的原话；无锚点停在会话末尾。
+  // 初始打开或切换任务时：有锚点将提问锚点节点定位在右栏视口上 1/3 高亮处；无锚点停在会话末尾。
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || highlightNonce > 0) return;
@@ -324,14 +339,12 @@ export function DeckReadonlyTranscript({
       container.scrollTop = container.scrollHeight;
       return;
     }
-    const lastAnchoredId = anchoredIds.at(-1);
-    if (!lastAnchoredId) return;
-    const target = messageNodesRef.current.get(lastAnchoredId);
+    const targetAnchorId = anchoredIds[0];
+    if (!targetAnchorId) return;
+    const target = messageNodesRef.current.get(targetAnchorId);
     if (target && container.scrollHeight > container.clientHeight) {
-      container.scrollTop = Math.max(
-        0,
-        target.offsetTop + target.offsetHeight - container.clientHeight + 24,
-      );
+      const upperThirdOffset = Math.round(container.clientHeight / 3);
+      container.scrollTop = Math.max(0, target.offsetTop - upperThirdOffset);
     }
   }, [anchoredIds, effectiveState, excerpt.sessionId, highlightNonce]);
 
@@ -381,6 +394,15 @@ export function DeckReadonlyTranscript({
         >
           {sessionTitle}
         </span>
+
+        {effectiveState === 'anchored' ? (
+          <span
+            data-testid="deck-transcript-anchored-badge"
+            className="hidden h-5 shrink-0 items-center rounded-[var(--radius-sm)] bg-muted px-2 text-xs font-medium whitespace-nowrap text-muted-foreground sm:inline-flex"
+          >
+            {pick({ zh: '已锚定原话', en: 'Anchored' })}
+          </span>
+        ) : null}
 
         <button
           type="button"

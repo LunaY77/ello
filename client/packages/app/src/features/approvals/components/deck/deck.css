@@ -166,6 +166,9 @@
 
 .ello-deck-left-pinned-bottom {
   flex: 0 0 auto;
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
 }
 
 .ello-deck-right-pane {

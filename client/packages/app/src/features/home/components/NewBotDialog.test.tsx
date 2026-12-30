@@ -32,9 +32,16 @@ describe('NewBotDialog', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByTestId('new-bot-tools-trigger')).toBeNull();
+    // Empty name disables primary submit button
+    const submitBtn = within(dialog).getByTestId('new-bot-submit-btn');
+    expect(submitBtn).toBeDisabled();
+    expect(
+      within(dialog).getByTestId('new-bot-perm-trigger'),
+    ).toHaveTextContent('继承全局默认权限');
 
     await user.type(within(dialog).getByLabelText('名称'), 'blank-default-bot');
-    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
 
     await waitFor(() => {
       expect(backend.bots.some((b) => b.name === 'blank-default-bot')).toBe(
@@ -43,7 +50,58 @@ describe('NewBotDialog', () => {
     });
     const created = backend.bots.find((b) => b.name === 'blank-default-bot');
     expect(created?.default_harness_id).toBe('native');
-    expect(created?.default_permission_mode).toBe('accept_edits');
+    expect(created?.default_permission_mode).toBe('inherit');
+  });
+
+  it('supports folder selector and assigns folder_position as max(same folder) + 1', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.botFolders = [
+      {
+        id: 'fld_eng',
+        name: '研发编队',
+        position: 0,
+        revision: 1,
+        created_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ];
+    if (backend.bots[0]) {
+      backend.bots[0].folder_id = 'fld_eng';
+      backend.bots[0].folder_position = 3;
+    }
+
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const submitBtn = within(dialog).getByTestId('new-bot-submit-btn');
+    expect(submitBtn).toBeDisabled();
+
+    await user.type(within(dialog).getByLabelText('名称'), '   ');
+    expect(submitBtn).toBeDisabled();
+
+    await user.clear(within(dialog).getByLabelText('名称'));
+    await user.type(within(dialog).getByLabelText('名称'), 'sec-reviewer');
+    expect(submitBtn).toBeEnabled();
+
+    await user.click(within(dialog).getByTestId('new-bot-folder-trigger'));
+    const folderPop = await screen.findByTestId('new-bot-folder-popover');
+    await user.click(
+      within(folderPop).getByRole('option', { name: '研发编队' }),
+    );
+    expect(
+      within(dialog).getByTestId('new-bot-folder-trigger'),
+    ).toHaveTextContent('研发编队');
+
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'sec-reviewer')).toBe(true);
+    });
+    const created = backend.bots.find((b) => b.name === 'sec-reviewer');
+    expect(created?.folder_id).toBe('fld_eng');
+    expect(created?.folder_position).toBe(4);
+    expect(created?.default_permission_mode).toBe('inherit');
   });
 
   it('switches engines and applies the Antigravity research template', async () => {

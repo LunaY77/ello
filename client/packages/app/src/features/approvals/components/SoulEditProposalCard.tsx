@@ -134,7 +134,7 @@ function UnifiedDiffViewport({
         data-testid="soul-diff-viewport"
         data-expanded={expanded ? 'true' : 'false'}
         className={cn(
-          'overflow-x-auto py-1 font-mono text-[12px] leading-[1.55] tabular-nums focus-visible:outline-2 focus-visible:outline-ring',
+          'overflow-x-hidden py-1 font-mono text-[12px] leading-[1.55] tabular-nums focus-visible:outline-2 focus-visible:outline-ring',
           !expanded && !readOnly && 'max-h-[220px] overflow-y-auto',
           readOnly && 'max-h-[260px] overflow-y-auto',
         )}
@@ -144,7 +144,7 @@ function UnifiedDiffViewport({
             return (
               <div
                 key={`h-${index}`}
-                className="bg-muted/50 px-2.5 py-0.5 text-[11px] text-muted-foreground/85"
+                className="bg-muted/50 px-2.5 py-0.5 text-[11px] break-words whitespace-pre-wrap text-muted-foreground/85"
               >
                 {line.text}
               </div>
@@ -157,7 +157,7 @@ function UnifiedDiffViewport({
               key={`l-${index}`}
               data-diff-kind={line.kind}
               className={cn(
-                'flex min-w-max items-baseline',
+                'flex min-w-0 items-baseline',
                 line.kind === 'add' &&
                   'bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]',
                 line.kind === 'del' &&
@@ -177,7 +177,9 @@ function UnifiedDiffViewport({
               >
                 {line.marker}
               </span>
-              <span className="flex-1 pr-3 whitespace-pre">{line.text}</span>
+              <span className="min-w-0 flex-1 pr-3 break-words whitespace-pre-wrap">
+                {line.text}
+              </span>
             </div>
           );
         })}

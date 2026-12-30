@@ -367,11 +367,15 @@ export interface TopBarProps {
   sessionMenuSlot?: ReactNode;
   /** 右侧当前页操作区插槽（如分屏打开代码/终端/浏览器与页面动作菜单）。 */
   actionsSlot?: ReactNode;
+  /** 全局真实活跃运行数（严格统计各 Bot `runtime_summary.active_run_count` 之和，> 0 时展示统一运行态微丸）。 */
+  activeRunCount?: number;
   /** 右侧运行中后台进程数（> 0 时展示计数胶囊）。 */
   backgroundProcessCount?: number;
   onOpenBackgroundProcesses?: () => void;
   /** 连接状态（仅 `reconnecting` / `offline` 时在右侧显示异常微提示；在线态由侧栏底部表达）。 */
   connectionStatus?: HostStatus;
+  /** 全局指挥舞台（`/`）顶栏最右侧「+ 新建任务」回调；提供时替换歧义 `+` 图标钮。 */
+  onNewTask?: () => void;
   /** 右侧唯一常驻「+」新建标签页/会话回调。 */
   onNewTab?: () => void;
   /** 右侧「+」兼容回调（未传 `onNewTab` 时回退调用）。 */

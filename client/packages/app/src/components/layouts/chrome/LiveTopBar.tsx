@@ -100,8 +100,12 @@ export interface LiveTopBarProps {
   sessionMenuItems?: ReactNode | ((ctx: { close: () => void }) => ReactNode);
   /** 可选右侧按需状态区插槽（例如运行中的后台进程胶囊）。 */
   actionsSlot?: ReactNode;
+  /** 可选覆写全局真实活跃运行数（未传时自动汇总所有未归档 Bot 的 `runtime_summary.active_run_count`）。 */
+  activeRunCount?: number;
   backgroundProcessCount?: number;
   onOpenBackgroundProcesses?: () => void;
+  /** 全局指挥舞台（`/`）顶栏最右侧「+ 新建任务」回调。 */
+  onNewTask?: () => void;
   /** 点击右侧唯一常驻「+」新建标签页/会话的回调。 */
   onNewTab?: () => void;
   onNewSession?: () => void;
@@ -211,8 +215,10 @@ function LiveTopBarInner({
   sessionMenuOpen: controlledSessionMenuOpen,
   sessionMenuItems,
   actionsSlot,
+  activeRunCount: activeRunCountOverride,
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
+  onNewTask,
   onNewTab,
   onNewSession,
   hasLeadingSidebar = false,
@@ -572,6 +578,18 @@ function LiveTopBarInner({
     </Popover>
   ) : undefined;
 
+  const effectiveActiveRunCount = useMemo(() => {
+    if (activeRunCountOverride !== undefined) {
+      return Math.max(0, activeRunCountOverride);
+    }
+    let total = 0;
+    for (const bot of botsData.bots) {
+      if (bot.archived_at) continue;
+      total += Math.max(0, bot.runtime_summary.active_run_count);
+    }
+    return total;
+  }, [activeRunCountOverride, botsData.bots]);
+
   return (
     <>
       {inRouter ? <LiveTopBarNavHistorySync traverseRef={traverseRef} /> : null}
@@ -593,9 +611,11 @@ function LiveTopBarInner({
         sessionMenuOpen={sessionMenuOpen}
         sessionMenuSlot={builtInSessionMenuSlot}
         actionsSlot={actionsSlot}
+        activeRunCount={effectiveActiveRunCount}
         backgroundProcessCount={backgroundProcessCount}
         onOpenBackgroundProcesses={onOpenBackgroundProcesses}
         connectionStatus={mapConnectionPhaseToHostStatus(connectionPhase)}
+        onNewTask={onNewTask}
         onNewTab={handleNewTab}
         onNewSession={handleNewSession}
         leadingTrafficLightInset={!hasLeadingSidebar}

@@ -8,6 +8,7 @@ import type {
 } from '../decision/decision-types';
 
 import type { BotItemStatus } from '@/components/status';
+import type { InboxItem, InboxKind } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
 
 /** 一叠（Deck）支持展示与操作的工作项五态语义。 */
@@ -151,14 +152,85 @@ export interface DeckDecisionQuestion {
   resolvedAnswer?: string | null;
 }
 
-/** 一叠（Deck）审阅的单个扁平工作项模型。 */
+/** 全局一叠非 `choice` 阻塞卡提交给 `POST /v1/inbox/:id/resolve` 的强类型决议载荷。 */
+export interface DeckInboxResolutionPayload {
+  readonly inboxItemId: string;
+  readonly kind: InboxKind;
+  readonly decision: string;
+  readonly editedBody?: string;
+}
+
+/** 返回 5 类非 `choice` Inbox 卡片在左栏 Sticky 底栏的统一主/次决策按钮契约。 */
+export function getDeckInboxFooterSpec(
+  kind: Exclude<InboxKind, 'choice'>,
+  locale: Locale,
+  options?: { readonly memoryEditing?: boolean },
+): {
+  readonly secondaryLabel: string;
+  readonly secondaryDecision: string;
+  readonly secondaryDanger?: boolean;
+  readonly primaryLabel: string;
+  readonly primaryDecision: string;
+} {
+  const isEn = locale === 'en';
+  switch (kind) {
+    case 'cmd':
+      return {
+        secondaryLabel: isEn ? 'Deny' : '拒绝',
+        secondaryDecision: 'deny',
+        secondaryDanger: true,
+        primaryLabel: isEn ? 'Approve & run ↵' : '批准执行 ↵',
+        primaryDecision: 'allow',
+      };
+    case 'bot_offer':
+      return {
+        secondaryLabel: isEn ? 'Dismiss offer' : '忽略提议',
+        secondaryDecision: 'dismiss',
+        primaryLabel: isEn ? 'Approve & create Bot ↵' : '批准创建 Bot ↵',
+        primaryDecision: 'allow',
+      };
+    case 'soul_edit':
+      return {
+        secondaryLabel: isEn ? 'Reject proposal' : '拒绝提案',
+        secondaryDecision: 'deny',
+        primaryLabel: isEn ? 'Apply SOUL update ↵' : '应用人设更新 ↵',
+        primaryDecision: 'allow',
+      };
+    case 'memory_candidate':
+      return {
+        secondaryLabel: isEn ? 'Ignore candidate' : '忽略候选',
+        secondaryDecision: 'reject',
+        primaryLabel: isEn ? 'Promote to memory ↵' : '晋升写入记忆 ↵',
+        primaryDecision: options?.memoryEditing ? 'edit_accept' : 'accept',
+      };
+    case 'fail':
+      return {
+        secondaryLabel: isEn ? 'Acknowledge' : '标记已知晓',
+        secondaryDecision: 'mark_handled',
+        primaryLabel: isEn ? 'Retry run ↵' : '重试运行 ↵',
+        primaryDecision: 'retry',
+      };
+  }
+}
+
+/** 一叠（Deck）审阅的单个工作项或 6 类阻塞卡模型。 */
 export interface DeckItem {
   id: string;
   /**
-   * 实体类别：默认 `'work_item'`。
-   * 安全与产品边界不变量：`'command_approval'`（命令授权审批）严禁进入一叠队列，始终留在原会话处理。
+   * 实体类别：`'work_item'`（扁平工作项）或 `'inbox_item'`（6 类待拍板 Inbox 卡）；
+   * 兼容保留 `'command_approval'` 供旧纯逻辑单测使用。
    */
-  kind?: 'work_item' | 'command_approval';
+  kind?: 'work_item' | 'inbox_item' | 'command_approval';
+  /** 对应的 6 类统一阻塞种类（`choice` / `cmd` / `bot_offer` / `soul_edit` / `memory_candidate` / `fail`）。 */
+  inboxKind?: InboxKind;
+  /** 关联的完整 `InboxItem` 快照（驱动 `cmd` / `bot_offer` / `soul_edit` / `memory_candidate` / `fail` 双栏渲染与决议）。 */
+  inboxItem?: InboxItem | null;
+  /** 人话协作脉络摘要（如 `来自 reviewer · 委派自 lead（第 2 层）`，绝不泄露裸 ULID）。 */
+  lineageText?: string | null;
+  /** 关联主工作项标题（用于标题下方展示 `关联任务：<标题>`）。 */
+  workItemTitle?: string | null;
+  /** 隐藏收进右上角 `⋯ → 复制内部引用 ID` 的内部主键（如工作项或收件箱 ID）。 */
+  internalRefId?: string | null;
   title: string;
   doneMeans?: string | null;
   status: DeckItemStatus;
