@@ -316,6 +316,8 @@ type RunExecRequest struct {
 	AllowFullAccess         bool
 	Inputs                  []RunInputItem
 	HandoffMarkdown         string
+	ContextDeltaMarkdown    string
+	RefreshSystemPrompt     func(ctx context.Context) (systemPrompt string, contextDelta string, err error)
 	EventBus                *sse.EventBus
 }
 
@@ -546,6 +548,16 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		cancel()
 		return errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
 	}
+	peerActive := false
+	for _, other := range s.activeByRun {
+		if other != nil && other.botID == sessRow.BotID && other.sessionID != sessRow.ID {
+			peerActive = true
+			break
+		}
+	}
+	s.botRunSeq[sessRow.BotID]++
+	active.startBotSeq = s.botRunSeq[sessRow.BotID]
+	active.hadPeerBotRunAtStart = peerActive
 	s.activeBySession[sessRow.ID] = active
 	s.activeByRun[runID] = active
 	s.bgWG.Add(1)
@@ -663,8 +675,9 @@ func (s *RunScheduler) invokeRunner(
 			ErrorMessage: &msg,
 		}
 	}
-	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
+	req, syncPlan := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
 	if ctx.Err() != nil {
+		s.rollbackFailedInitialFreeze(ctx, syncPlan)
 		code := errno.SessionRunCancelled.Code
 		return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
 	}
@@ -674,6 +687,7 @@ func (s *RunScheduler) invokeRunner(
 	}
 	handle, err := s.runner.StartRun(ctx, req)
 	if err != nil {
+		s.rollbackFailedInitialFreeze(ctx, syncPlan)
 		if traceID := tracer.ActiveTraceID(ctx); tracer.IsValidTraceID(traceID) {
 			active.mu.Lock()
 			active.traceID = traceID
@@ -688,6 +702,7 @@ func (s *RunScheduler) invokeRunner(
 		s.publishError(ctx, sessRow.ID, active.harnessID, &active.runID, safeErr)
 		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
 	}
+	s.commitAcceptedPromptDelta(ctx, syncPlan)
 
 	spanCtx := ctx
 	if provider, ok := handle.(TraceContextProvider); ok {
@@ -742,7 +757,25 @@ func (s *RunScheduler) invokeRunner(
 	if outcome.Status == "" {
 		outcome.Status = RunStatusCompleted
 	}
+	s.refreshPostRunSelfMemoryBaseline(ctx, active, syncPlan, outcome)
 	return outcome
+}
+
+func (s *RunScheduler) wasSoloBotRun(active *activeRunState) bool {
+	if s == nil || active == nil || active.hadPeerBotRunAtStart {
+		return false
+	}
+	s.activeMu.Lock()
+	curSeq := s.botRunSeq[active.botID]
+	peerActive := false
+	for _, other := range s.activeByRun {
+		if other != nil && other != active && other.botID == active.botID && other.sessionID != active.sessionID {
+			peerActive = true
+			break
+		}
+	}
+	s.activeMu.Unlock()
+	return !peerActive && curSeq == active.startBotSeq
 }
 
 func (s *RunScheduler) buildRunExecRequest(
@@ -751,7 +784,7 @@ func (s *RunScheduler) buildRunExecRequest(
 	active *activeRunState,
 	inputs []RunInputItem,
 	handoffMarkdown string,
-) RunExecRequest {
+) (RunExecRequest, *runPromptSyncPlan) {
 	var botRow *model.Bot
 	if b, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).First(); err == nil {
 		botRow = b
@@ -835,13 +868,20 @@ func (s *RunScheduler) buildRunExecRequest(
 	}
 
 	if ctx.Err() != nil {
-		return RunExecRequest{}
+		return RunExecRequest{}, nil
+	}
+
+	var harnessRef *string
+	if sessRow.HarnessRefStale == 0 {
+		harnessRef = sse.CloneStringPtr(sessRow.HarnessRef)
 	}
 
 	var (
 		systemPrompt   string
 		firstRunPrompt string
+		contextDeltaMD string
 		elloHome       string
+		syncPlan       *runPromptSyncPlan
 	)
 	if asm := s.getPromptAssembler(); asm != nil {
 		elloHome = strings.TrimSpace(asm.ElloHome())
@@ -859,7 +899,7 @@ func (s *RunScheduler) buildRunExecRequest(
 			}
 			botRole = botRow.Role
 		}
-		assembled, err := asm.Assemble(ctx, sessionprompt.Input{
+		promptIn := sessionprompt.Input{
 			BotID:               sessRow.BotID,
 			BotName:             botName,
 			BotRole:             botRole,
@@ -873,18 +913,20 @@ func (s *RunScheduler) buildRunExecRequest(
 			ProjectID:           projID,
 			ProjectName:         projName,
 			ProjectRootPath:     projRootPath,
+			BoundProjects:       s.LoadBotBoundProjects(ctx, sessRow.BotID),
 			WorktreeBranch:      wtBranch,
 			WorktreePath:        wtPath,
 			PermissionMode:      eff.PermissionMode,
 			FirstRun:            s.isFirstRun(ctx, sessRow, active.runID),
-		})
-		if err != nil {
-			s.logger.WarnContext(ctx, "failed to assemble host system prompt for run",
-				"session_id", sessRow.ID, "run_id", active.runID, "error", err)
-		} else {
-			systemPrompt = assembled.PersistentText
-			firstRunPrompt = assembled.FirstRunText
 		}
+		systemPrompt, firstRunPrompt, contextDeltaMD, syncPlan = s.resolvePromptAndDelta(
+			ctx,
+			asm,
+			sessRow,
+			active,
+			harnessRef,
+			promptIn,
+		)
 	}
 	if elloHome == "" {
 		elloHome = strings.TrimSpace(os.Getenv("ELLO_HOME"))
@@ -911,10 +953,6 @@ func (s *RunScheduler) buildRunExecRequest(
 		}
 	}
 
-	var harnessRef *string
-	if sessRow.HarnessRefStale == 0 {
-		harnessRef = sse.CloneStringPtr(sessRow.HarnessRef)
-	}
 	resolvedHandoff, rollbackTurns, fallbackHandoff := s.resolveExternalContextSync(
 		ctx,
 		sessRow,
@@ -951,9 +989,11 @@ func (s *RunScheduler) buildRunExecRequest(
 		BoundaryRoots:           boundaryRoots,
 		AllowFullAccess:         eff.PermissionMode == "full_access",
 		HandoffMarkdown:         resolvedHandoff,
+		ContextDeltaMarkdown:    contextDeltaMD,
+		RefreshSystemPrompt:     s.makePromptRebuildRefresher(syncPlan),
 		Inputs:                  inputs,
 		EventBus:                s.bus,
-	}
+	}, syncPlan
 }
 
 func appendUniqueRoot(roots []string, candidate string) []string {
@@ -1474,6 +1514,16 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 	}
 	if s.activeByRun[active.runID] == active {
 		delete(s.activeByRun, active.runID)
+	}
+	hasRemainingForBot := false
+	for _, other := range s.activeByRun {
+		if other != nil && other.botID == active.botID {
+			hasRemainingForBot = true
+			break
+		}
+	}
+	if !hasRemainingForBot {
+		delete(s.botRunSeq, active.botID)
 	}
 	closing := s.closing
 	s.activeMu.Unlock()

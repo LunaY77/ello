@@ -121,11 +121,11 @@ func TestAssemblerSevenSectionOrderAndMetadata(t *testing.T) {
 	if !strings.Contains(res.Layers[3].Content, wantNameOverride) {
 		t.Fatalf("SOUL layer missing name override %q:\n%s", wantNameOverride, res.Layers[3].Content)
 	}
-	if !res.Layers[2].Editable || !res.Layers[3].Editable || !res.Layers[4].Editable {
-		t.Fatalf("global_rules, soul, memory layers must be Editable=true")
+	if !res.Layers[2].Editable || !res.Layers[3].Editable {
+		t.Fatalf("global_rules and soul layers must be Editable=true")
 	}
-	if res.Layers[0].Editable || res.Layers[1].Editable || res.Layers[5].Editable || res.Layers[6].Editable {
-		t.Fatalf("host_runtime, tools, core_rules, first_run layers must be Editable=false")
+	if res.Layers[0].Editable || res.Layers[1].Editable || res.Layers[4].Editable || res.Layers[5].Editable || res.Layers[6].Editable {
+		t.Fatalf("host_runtime, tools, memory, core_rules, first_run layers must be Editable=false")
 	}
 	if !strings.Contains(res.Layers[0].Content, "bound to project `ello` (`proj_01ELLO`), worktree `feat/prompt` at `/repos/ello/worktrees/prompt`") {
 		t.Fatalf("runtime context missing bound worktree clause:\n%s", res.Layers[0].Content)

@@ -164,13 +164,7 @@ type failPayload struct {
 	AlertType     string  `json:"alert_type,omitempty"`
 }
 
-type memoryCandidatePayload struct {
-	BotID           string   `json:"bot_id"`
-	TopicName       string   `json:"topic_name"`
-	ProposedDiff    string   `json:"proposed_diff"`
-	SourceSessionID *string  `json:"source_session_id,omitempty"`
-	Confidence      *float64 `json:"confidence"`
-}
+// MemoryCandidatePayload is defined in types.go.
 
 var (
 	validRiskLevels     = map[string]struct{}{"L0": {}, "L1": {}, "L2": {}, "L3": {}}
@@ -473,16 +467,25 @@ func validateFailPayload(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func validateMemoryCandidatePayload(raw json.RawMessage) (json.RawMessage, error) {
-	var p memoryCandidatePayload
+	var p MemoryCandidatePayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
 	}
-	if err := rejectNullFields(fields, "bot_id", "topic_name", "proposed_diff", "confidence"); err != nil {
+	if err := rejectNullFields(fields,
+		"bot_id", "topic_name", "proposed_diff", "confidence",
+		"scope", "memory_type", "description", "source",
+	); err != nil {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
 	}
 	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.TopicName) == "" || strings.TrimSpace(p.ProposedDiff) == "" {
 		return nil, errno.ValidationError.WithMessage("memory_candidate payload requires bot_id, topic_name, and proposed_diff.")
+	}
+	if p.Scope != "" && p.Scope != "bot" && p.Scope != "project" {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate scope %q.", p.Scope))
+	}
+	if p.Scope == "project" && (p.ProjectID == nil || strings.TrimSpace(*p.ProjectID) == "") {
+		return nil, errno.ValidationError.WithMessage("memory_candidate with scope='project' requires project_id.")
 	}
 	if p.Confidence == nil || math.IsNaN(*p.Confidence) || math.IsInf(*p.Confidence, 0) || *p.Confidence < 0.0 || *p.Confidence > 1.0 {
 		return nil, errno.ValidationError.WithMessage("memory_candidate payload requires confidence in [0.0, 1.0].")

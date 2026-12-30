@@ -11,9 +11,8 @@ export type PromptPreviewLayerCategory =
   | 'first_run'
   | 'skill_pointer';
 
-/** 支持原地写回的权威文档目标标识。 */
-export type PromptPreviewEditTarget =
-  '' | 'global_rules' | 'bot_soul' | 'bot_memory';
+/** 支持原地写回的权威文档目标标识（`MEMORY.md` 为只读派生索引，不支持直接写回）。 */
+export type PromptPreviewEditTarget = '' | 'global_rules' | 'bot_soul';
 
 /** 单层结构化提示词快照。 */
 export interface PromptPreviewLayer {
@@ -126,7 +125,7 @@ export function putGlobalRules(
   );
 }
 
-/** 读取 Bot 权威 `MEMORY.md` 原文与强 ETag（`GET /v1/bots/{bot_id}/memory-index`）。 */
+/** 读取 Bot 只读派生 `MEMORY.md` 索引原文与强 ETag（`GET /v1/bots/{bot_id}/memory-index`）。 */
 export function getBotMemoryIndex(
   api: ApiClient,
   botId: string,
@@ -136,20 +135,6 @@ export function getBotMemoryIndex(
     'GET',
     `/v1/bots/${encodeURIComponent(botId)}/memory-index`,
     { signal },
-  );
-}
-
-/** 带 `expected_etag` 乐观锁更新 Bot 权威 `MEMORY.md`（`PUT /v1/bots/{bot_id}/memory-index`）。 */
-export function putBotMemoryIndex(
-  api: ApiClient,
-  botId: string,
-  body: PutPromptDocumentInput,
-  signal?: AbortSignal,
-): Promise<BotMemoryIndexDocument> {
-  return api.requestJson<BotMemoryIndexDocument>(
-    'PUT',
-    `/v1/bots/${encodeURIComponent(botId)}/memory-index`,
-    { body, signal },
   );
 }
 
@@ -166,14 +151,6 @@ export async function fetchAuthoritativeLayerDocument(
   switch (editTarget) {
     case 'bot_soul': {
       const doc = await api.getBotSoul(botId, signal);
-      return {
-        content: doc.content,
-        etag: doc.etag,
-        updated_at: doc.updated_at,
-      };
-    }
-    case 'bot_memory': {
-      const doc = await getBotMemoryIndex(api, botId, signal);
       return {
         content: doc.content,
         etag: doc.etag,
@@ -203,14 +180,6 @@ export async function saveAuthoritativeLayerDocument(
   switch (editTarget) {
     case 'bot_soul': {
       const doc = await api.putBotSoul(botId, payload, signal);
-      return {
-        content: doc.content,
-        etag: doc.etag,
-        updated_at: doc.updated_at,
-      };
-    }
-    case 'bot_memory': {
-      const doc = await putBotMemoryIndex(api, botId, payload, signal);
       return {
         content: doc.content,
         etag: doc.etag,

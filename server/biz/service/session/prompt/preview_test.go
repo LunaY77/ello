@@ -106,7 +106,7 @@ func TestAssemblePreviewEmptyGlobalRulesRetainedForUI(t *testing.T) {
 		t.Fatalf("unexpected soul preview layer: %+v", soul)
 	}
 	mem := preview.Layers[4]
-	if mem.Label != "MEMORY.md" || !mem.MonospaceLabel || !mem.Editable || mem.EditTarget != "bot_memory" || mem.ETag != sha256ETag16(nil) {
+	if mem.Label != "MEMORY.md" || !mem.MonospaceLabel || mem.Editable || mem.EditTarget != "" || mem.ETag != sha256ETag16(nil) {
 		t.Fatalf("unexpected memory preview layer: %+v", mem)
 	}
 	if preview.Layers[5].Category != string(prompt.CategoryCoreRules) || preview.Layers[5].Label != "行为规范" {

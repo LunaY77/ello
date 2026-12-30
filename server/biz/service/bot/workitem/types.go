@@ -242,8 +242,14 @@ var (
 	}
 )
 
-func isTerminalStatus(st Status) bool {
+// IsTerminalStatus reports whether st is a finalized closed work item status
+// (done or cancelled).
+func IsTerminalStatus(st Status) bool {
 	return st == StatusDone || st == StatusCancelled
+}
+
+func isTerminalStatus(st Status) bool {
+	return IsTerminalStatus(st)
 }
 
 // InternalCallerScope carries the authenticated Run token scope for internal bridge calls.

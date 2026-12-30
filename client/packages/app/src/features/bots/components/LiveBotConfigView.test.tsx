@@ -447,15 +447,16 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     });
   });
 
-  it('persists SOUL.md with ETag, MEMORY.md forget + undo, topic note CRUD, and project memory display', async () => {
+  it('persists SOUL.md with ETag, real topic archive + restore from MEMORY.md, topic note CRUD, and project memory display', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
 
     const initialMemoryMd = [
       '# Memory',
       '',
-      '- 2026-12-17 Owner locked CLI-Parity as North Star · from: owner',
-      '- 2026-12-18 Always serialize Bot revision patches · from: review',
+      '- [commit-conventions](commit-conventions.md) — 提交信息使用 Conventional Commits，中文描述。',
+      '- [test-commands](test-commands.md) — ello 的后端测试命令是 go test ./...，CI 跑 Go 1.25。',
+      '- [pr-policy](pr-policy.md) — PR 默认合入 master，需要至少一位评审。',
     ].join('\n');
     backend.memoryIndices[SEED_BOT_IDS.devLead] = initialMemoryMd;
 
@@ -499,12 +500,11 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
     });
 
-    // 2. MEMORY.md 索引：点击左侧清单中的 MEMORY.md，遗忘 + 6s 撤销无损写回 PUT /v1/bots/{id}/memory-index
+    // 2. MEMORY.md 只读派生索引：点击遗忘调用真实 POST /memory/{topic}/archive，撤销调用 POST /restore（零 PUT /memory-index）
     await user.click(await screen.findByTestId('memory-file-index'));
 
-    const factNode = await screen.findByText(
-      'Owner locked CLI-Parity as North Star',
-    );
+    const indexPanel = await screen.findByTestId('memory-index-panel');
+    const factNode = await within(indexPanel).findByText(/commit-conventions/);
     const factRow = factNode.closest('[data-testid^="memory-fact-"]');
     expect(factRow).not.toBeNull();
     const forgetBtn = within(factRow as HTMLElement).getByRole('button', {
@@ -513,23 +513,43 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     await user.click(forgetBtn);
 
     await waitFor(() => {
-      expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).not.toContain(
-        'Owner locked CLI-Parity as North Star',
+      const archived = backend.memoryTopics[SEED_BOT_IDS.devLead]?.find(
+        (t) => t.name === 'commit-conventions',
       );
+      expect(archived?.status).toBe('archived');
       expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
     });
 
     await user.click(screen.getByTestId('memory-undo-btn'));
     await waitFor(() => {
-      expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(initialMemoryMd);
+      const restored = backend.memoryTopics[SEED_BOT_IDS.devLead]?.find(
+        (t) => t.name === 'commit-conventions',
+      );
+      expect(restored?.status).toBe('active');
     });
     expect(
-      requests.filter(
+      requests.some(
+        (r) =>
+          r.method === 'POST' &&
+          r.path ===
+            `/v1/bots/${SEED_BOT_IDS.devLead}/memory/commit-conventions/archive`,
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (r) =>
+          r.method === 'POST' &&
+          r.path ===
+            `/v1/bots/${SEED_BOT_IDS.devLead}/memory/commit-conventions/restore`,
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
         (r) =>
           r.method === 'PUT' &&
           r.path === `/v1/bots/${SEED_BOT_IDS.devLead}/memory-index`,
-      ).length,
-    ).toBeGreaterThanOrEqual(2);
+      ),
+    ).toBe(false);
 
     // 3. 主题笔记 CRUD：直接点击左侧清单顶部「+」新建笔记 -> 编辑显式保存 -> 切换手动保护锁
     await user.click(screen.getByTestId('memory-new-note-btn'));
@@ -651,6 +671,9 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
         maintenance: 'manual',
         revision: 'rev-en-1',
         updated_at: '2026-12-20T00:00:00Z',
+        status: 'active',
+        source: 'owner',
+        code_refs: [],
       },
     ];
 
@@ -1190,13 +1213,52 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     const initialMemoryMd = [
       '# Memory',
       '',
-      '- 2026-12-17 Fact One Alpha · from: owner',
-      '- 2026-12-18 Fact Two Beta · from: owner',
-      '- 2026-12-19 Fact Three Gamma · from: owner',
+      '- [fact-one](fact-one.md) — Fact One Alpha',
+      '- [fact-two](fact-two.md) — Fact Two Beta',
+      '- [fact-three](fact-three.md) — Fact Three Gamma',
     ].join('\n');
     backend.memoryIndices[SEED_BOT_IDS.devLead] = initialMemoryMd;
     backend.souls[SEED_BOT_IDS.devLead] = '# Initial Soul';
     backend.memoryTopics[SEED_BOT_IDS.devLead] = [
+      {
+        name: 'fact-one',
+        uri: 'bot://dev/memory/fact-one.md',
+        type: 'reference',
+        description: 'Fact One Alpha',
+        body: 'Fact One Alpha',
+        maintenance: 'auto',
+        revision: 'rev-f1',
+        updated_at: '2026-12-17T00:00:00Z',
+        status: 'active',
+        source: 'owner',
+        code_refs: [],
+      },
+      {
+        name: 'fact-two',
+        uri: 'bot://dev/memory/fact-two.md',
+        type: 'reference',
+        description: 'Fact Two Beta',
+        body: 'Fact Two Beta',
+        maintenance: 'auto',
+        revision: 'rev-f2',
+        updated_at: '2026-12-18T00:00:00Z',
+        status: 'active',
+        source: 'owner',
+        code_refs: [],
+      },
+      {
+        name: 'fact-three',
+        uri: 'bot://dev/memory/fact-three.md',
+        type: 'reference',
+        description: 'Fact Three Gamma',
+        body: 'Fact Three Gamma',
+        maintenance: 'auto',
+        revision: 'rev-f3',
+        updated_at: '2026-12-19T00:00:00Z',
+        status: 'active',
+        source: 'owner',
+        code_refs: [],
+      },
       {
         name: 'arch-rules',
         uri: 'bot://dev/memory/arch-rules.md',
@@ -1206,12 +1268,15 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
         maintenance: 'manual',
         revision: 'rev-topic-1',
         updated_at: '2026-12-20T00:00:00Z',
+        status: 'active',
+        source: 'owner',
+        code_refs: [],
       },
     ];
 
-    let failMemoryPutAndRefetch = true;
+    let failMemoryArchive = true;
     let firstForgetGate: ReturnType<typeof createDeferred> | null = null;
-    let memoryPutCount = 0;
+    let archivePostCount = 0;
     let soulPutCount = 0;
     let soulPut409Count = 0;
     let topicPut409Count = 0;
@@ -1222,9 +1287,13 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       {},
       (req, next) => {
         if (
-          req.url.pathname === `/v1/bots/${SEED_BOT_IDS.devLead}/memory-index`
+          req.method === 'POST' &&
+          req.url.pathname.startsWith(
+            `/v1/bots/${SEED_BOT_IDS.devLead}/memory/`,
+          ) &&
+          req.url.pathname.endsWith('/archive')
         ) {
-          if (req.method === 'PUT' && failMemoryPutAndRefetch) {
+          if (failMemoryArchive) {
             return Promise.resolve(
               new Response(
                 JSON.stringify({
@@ -1232,7 +1301,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
                   title: 'Internal Server Error',
                   status: 500,
                   code: 'common.internal_error',
-                  detail: 'Disk write failed',
+                  detail: 'Archive write failed',
                   origin: 'system',
                   retryable: false,
                 }),
@@ -1245,41 +1314,10 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
               ),
             );
           }
-          if (
-            req.method === 'GET' &&
-            failMemoryPutAndRefetch &&
-            memoryPutCount === 0 &&
-            requests.some(
-              (r) => r.method === 'PUT' && r.path.endsWith('/memory-index'),
-            )
-          ) {
-            // 模拟失败后 refetch 也失败，检验前端是否仍立即回滚 localFacts 与撤销条
-            return Promise.resolve(
-              new Response(
-                JSON.stringify({
-                  type: 'urn:ello:error:common.internal_error',
-                  title: 'Internal Server Error',
-                  status: 500,
-                  code: 'common.internal_error',
-                  detail: 'Refetch failed',
-                  origin: 'system',
-                  retryable: false,
-                }),
-                {
-                  status: 500,
-                  headers: {
-                    'Content-Type': 'application/problem+json; charset=utf-8',
-                  },
-                },
-              ),
-            );
-          }
-          if (req.method === 'PUT' && !failMemoryPutAndRefetch) {
-            memoryPutCount += 1;
-            if (memoryPutCount === 1 && firstForgetGate) {
-              const gate = firstForgetGate;
-              return gate.promise.then(() => next());
-            }
+          archivePostCount += 1;
+          if (archivePostCount === 1 && firstForgetGate) {
+            const gate = firstForgetGate;
+            return gate.promise.then(() => next());
           }
         }
 
@@ -1324,8 +1362,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       { shell },
     );
 
-    // 1. 遗忘 PUT 失败（且后续 refetch 失败）：必须立即恢复条目并收起撤销条
-    const fact1Text = await screen.findByText('Fact One Alpha');
+    // 1. 归档失败：必须立即恢复条目并收起撤销条
+    const fact1Text = await screen.findByText(/Fact One Alpha/);
     const fact1Row = fact1Text.closest('[data-testid^="memory-fact-"]');
     expect(fact1Row).not.toBeNull();
     await user.click(
@@ -1333,19 +1371,19 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Fact One Alpha')).toBeInTheDocument();
+      expect(screen.getByText(/Fact One Alpha/)).toBeInTheDocument();
       expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
     });
 
-    // 2. 连删两条（第一条在途时立刻删第二条）：两条都落盘且第二条撤销条不被第一条回包打断
-    failMemoryPutAndRefetch = false;
+    // 2. 连删两条（第一条在途时立刻删第二条）：两条均真实归档且第二条撤销条不被第一条回包打断
+    failMemoryArchive = false;
     firstForgetGate = createDeferred();
 
     const row1 = screen
-      .getByText('Fact One Alpha')
+      .getByText(/Fact One Alpha/)
       .closest('[data-testid^="memory-fact-"]');
     const row2 = screen
-      .getByText('Fact Two Beta')
+      .getByText(/Fact Two Beta/)
       .closest('[data-testid^="memory-fact-"]');
     fireEvent.click(
       within(row1 as HTMLElement).getByRole('button', { name: '遗忘' }),

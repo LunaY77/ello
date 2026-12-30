@@ -62,12 +62,30 @@ async function seedMemoryTidyRun(
   );
   expect(putManual.status).toBe(200);
 
-  // 2. Run one real Home Chat turn with memorable preference sentences.
+  // 2. Seed an auto-managed topic with duplicate lines so DefaultDeterministicTidyPlanner
+  //    produces a real deduplication update and MEMORY.md diff.
+  const putAuto = await srv.apiJson(
+    'PUT',
+    `/v1/bots/${botId}/memory/delivery-prefs`,
+    {
+      description: 'Commit and reporting preferences',
+      type: 'feedback',
+      body: [
+        '- Never add Co-Authored-By trailers to commits.',
+        '- Never add Co-Authored-By trailers to commits.',
+        '- Keep status updates concise.',
+      ].join('\n'),
+      maintenance: 'auto',
+    },
+  );
+  expect(putAuto.status).toBe(200);
+
+  // 3. Run one real Home Chat turn so sessions_scanned >= 1.
   const msgResp = await srv.sendMessage(homeSessionId, promptText);
   expect(msgResp.status).toBe(202);
   await srv.waitForSessionIdle(homeSessionId, { minSeq: 2 });
 
-  // 3. Trigger real Go Memory Tidy and poll until completed.
+  // 4. Trigger real Go Memory Tidy and poll until completed with real changes.
   const triggerResp = await srv.apiJson(
     'POST',
     `/v1/bots/${botId}/memory/tidy`,
@@ -82,8 +100,12 @@ async function seedMemoryTidyRun(
       'GET',
       `/v1/bots/${botId}/memory/tidy-runs/${tidyRunId}`,
     );
-    const runData = runResp.data as { status?: string };
+    const runData = runResp.data as {
+      status?: string;
+      changes_count?: number;
+    };
     if (runResp.status === 200 && runData.status === 'completed') {
+      expect(runData.changes_count ?? 0).toBeGreaterThanOrEqual(1);
       return;
     }
     await new Promise<void>((resolveWait) => {
@@ -416,7 +438,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   const auditModal = page.getByRole('dialog');
   await expect(auditModal).toBeVisible();
   await expect(
-    auditModal.getByRole('region', { name: '新增条目' }),
+    auditModal.getByRole('region', { name: '更新主题' }),
   ).toBeVisible();
   await expect(
     auditModal.getByRole('region', { name: '已跳过（受保护）' }),

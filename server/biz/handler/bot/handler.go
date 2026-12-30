@@ -219,6 +219,34 @@ func (h *Handler) requireProjectScope(ctx context.Context, c *app.RequestContext
 	return scope, true, nil
 }
 
+// requireProjectWriteScope verifies 3-tier project visibility AND non-readonly
+// member write permission (bot_projects.access_role != "readonly") for
+// RoleAgentRun callers, returning errno.AuthForbidden when write access is denied.
+func (h *Handler) requireProjectWriteScope(ctx context.Context, c *app.RequestContext, projectID string) (*workitem.InternalCallerScope, bool, error) {
+	scope, isAgent, err := h.requireProjectScope(ctx, c, projectID)
+	if err != nil || !isAgent {
+		return scope, isAgent, err
+	}
+	if h.memory != nil {
+		if err := h.memory.CheckBotProjectWriteAccess(ctx, scope.BotID, projectID); err != nil {
+			return nil, true, err
+		}
+	}
+	return scope, true, nil
+}
+
+func toMemoryWriteCaller(scope *workitem.InternalCallerScope, isAgent bool) memory.WriteCaller {
+	if !isAgent || scope == nil {
+		return memory.WriteCaller{}
+	}
+	return memory.WriteCaller{
+		IsAgentRun: true,
+		BotID:      scope.BotID,
+		SessionID:  scope.SessionID,
+		RunID:      scope.RunID,
+	}
+}
+
 // requireItemWriteScope enforces work-item write scope when the caller is RoleAgentRun.
 func (h *Handler) requireItemWriteScope(ctx context.Context, c *app.RequestContext, itemID string) (*workitem.InternalCallerScope, bool, error) {
 	scope, isAgent, err := callerAgentScope(ctx, c)

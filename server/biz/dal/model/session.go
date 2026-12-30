@@ -2,43 +2,46 @@ package model
 
 // Session represents a row in the sessions table.
 type Session struct {
-	ID                     string  `gorm:"column:id;primaryKey"`
-	SessionKind            string  `gorm:"column:session_kind;not null"`
-	BotID                  string  `gorm:"column:bot_id;not null"`
-	ProjectID              *string `gorm:"column:project_id"`
-	WorktreeID             *string `gorm:"column:worktree_id"`
-	HarnessID              string  `gorm:"column:harness_id;not null"`
-	HarnessRef             *string `gorm:"column:harness_ref"`
-	HarnessRefStale        int64   `gorm:"column:harness_ref_stale;not null"`
-	PendingHarnessSwitch   *string `gorm:"column:pending_harness_switch"`
-	ParentSessionID        *string `gorm:"column:parent_session_id"`
-	ParentCallID           *string `gorm:"column:parent_call_id"`
-	ForkedFromSessionID    *string `gorm:"column:forked_from_session_id"`
-	ForkedAtNodeID         *string `gorm:"column:forked_at_node_id"`
-	ForkAnchorJSON         *string `gorm:"column:fork_anchor_json"`
-	Ephemeral              int64   `gorm:"column:ephemeral;not null"`
-	ActiveHeadNodeID       *string `gorm:"column:active_head_node_id"`
-	LatestSeq              int64   `gorm:"column:latest_seq;not null"`
-	LastReadSeq            int64   `gorm:"column:last_read_seq;not null"`
-	Title                  string  `gorm:"column:title;not null;default:''"`
-	Pinned                 int64   `gorm:"column:pinned;not null"`
-	Muted                  int64   `gorm:"column:muted;not null"`
-	ArchivedAt             *string `gorm:"column:archived_at"`
-	ModelOverride          *string `gorm:"column:model_override"`
-	EffortOverride         *string `gorm:"column:effort_override"`
-	FastOverride           *int64  `gorm:"column:fast_override"`
-	PermissionModeOverride *string `gorm:"column:permission_mode_override"`
-	ContextTokens          int64   `gorm:"column:context_tokens;not null"`
-	ContextPrevTokens      int64   `gorm:"column:context_prev_tokens;not null"`
-	ContextWindow          int64   `gorm:"column:context_window;not null"`
-	ContextBreakdownJSON   *string `gorm:"column:context_breakdown_json"`
-	LastSuggestion         *string `gorm:"column:last_suggestion"`
-	LastMessagePreview     string  `gorm:"column:last_message_preview;not null;default:''"`
-	OriginBotID            *string `gorm:"column:origin_bot_id"`
-	OriginAutomationID     *string `gorm:"column:origin_automation_id"`
-	Revision               int64   `gorm:"column:revision;not null;default:1"`
-	CreatedAt              string  `gorm:"column:created_at;not null"`
-	UpdatedAt              string  `gorm:"column:updated_at;not null"`
+	ID                        string  `gorm:"column:id;primaryKey"`
+	SessionKind               string  `gorm:"column:session_kind;not null"`
+	BotID                     string  `gorm:"column:bot_id;not null"`
+	ProjectID                 *string `gorm:"column:project_id"`
+	WorktreeID                *string `gorm:"column:worktree_id"`
+	HarnessID                 string  `gorm:"column:harness_id;not null"`
+	HarnessRef                *string `gorm:"column:harness_ref"`
+	HarnessRefStale           int64   `gorm:"column:harness_ref_stale;not null"`
+	PendingHarnessSwitch      *string `gorm:"column:pending_harness_switch"`
+	ParentSessionID           *string `gorm:"column:parent_session_id"`
+	ParentCallID              *string `gorm:"column:parent_call_id"`
+	ForkedFromSessionID       *string `gorm:"column:forked_from_session_id"`
+	ForkedAtNodeID            *string `gorm:"column:forked_at_node_id"`
+	ForkAnchorJSON            *string `gorm:"column:fork_anchor_json"`
+	Ephemeral                 int64   `gorm:"column:ephemeral;not null"`
+	ActiveHeadNodeID          *string `gorm:"column:active_head_node_id"`
+	LatestSeq                 int64   `gorm:"column:latest_seq;not null"`
+	LastReadSeq               int64   `gorm:"column:last_read_seq;not null"`
+	Title                     string  `gorm:"column:title;not null;default:''"`
+	Pinned                    int64   `gorm:"column:pinned;not null"`
+	Muted                     int64   `gorm:"column:muted;not null"`
+	ArchivedAt                *string `gorm:"column:archived_at"`
+	ModelOverride             *string `gorm:"column:model_override"`
+	EffortOverride            *string `gorm:"column:effort_override"`
+	FastOverride              *int64  `gorm:"column:fast_override"`
+	PermissionModeOverride    *string `gorm:"column:permission_mode_override"`
+	ContextTokens             int64   `gorm:"column:context_tokens;not null"`
+	ContextPrevTokens         int64   `gorm:"column:context_prev_tokens;not null"`
+	ContextWindow             int64   `gorm:"column:context_window;not null"`
+	ContextBreakdownJSON      *string `gorm:"column:context_breakdown_json"`
+	LastSuggestion            *string `gorm:"column:last_suggestion"`
+	LastMessagePreview        string  `gorm:"column:last_message_preview;not null;default:''"`
+	OriginBotID               *string `gorm:"column:origin_bot_id"`
+	OriginAutomationID        *string `gorm:"column:origin_automation_id"`
+	Revision                  int64   `gorm:"column:revision;not null;default:1"`
+	CreatedAt                 string  `gorm:"column:created_at;not null"`
+	UpdatedAt                 string  `gorm:"column:updated_at;not null"`
+	FrozenPromptText          string  `gorm:"column:frozen_prompt_text;not null;default:''"`
+	FrozenPromptMetaJSON      string  `gorm:"column:frozen_prompt_meta_json;not null;default:'{}'"`
+	LastSyncedContextMetaJSON string  `gorm:"column:last_synced_context_meta_json;not null;default:'{}'"`
 }
 
 // TableName returns the SQLite table name for Session.

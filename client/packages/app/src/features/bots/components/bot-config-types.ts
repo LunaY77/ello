@@ -1,3 +1,4 @@
+import type { MemoryCandidateData } from '@/features/approvals';
 import type { LocalizedText } from '@/lib/i18n';
 
 /** Bot 配置分区标识（配置页 4 个纵向分组与人设/记忆深链键）。 */
@@ -154,13 +155,18 @@ export interface BotConfigSkillItem {
   readonly enabled: boolean;
 }
 
-/** `MEMORY.md` 单行只读事实索引条目。 */
+/** `MEMORY.md` 单行只读派生索引条目。 */
 export interface BotConfigMemoryFact {
   readonly id: string;
   readonly date: string;
   readonly text: string | LocalizedText;
   readonly source: string | LocalizedText;
+  /** 若该行源自真实专题链接 `[slug](slug.md)`，记录专题名以触发真实归档/恢复。 */
+  readonly topicSlug?: string;
 }
+
+/** 记忆专题状态（对齐后端 `status` 字段）。 */
+export type BotConfigTopicStatus = 'active' | 'archived' | 'superseded';
 
 /** `memory/<slug>` 主题笔记条目。 */
 export interface BotConfigTopicNote {
@@ -169,15 +175,23 @@ export interface BotConfigTopicNote {
   readonly lines?: number;
   readonly updatedAt: string | LocalizedText;
   readonly locked: boolean;
+  readonly status?: BotConfigTopicStatus;
+  readonly supersededBy?: string | null;
+  readonly source?: string;
+  readonly codeRefs?: readonly string[];
   readonly content: string | LocalizedText;
 }
 
-/** 项目共享只读记忆条目。 */
+/** 项目共享记忆条目（`member` 授权可新建/编辑/归档，`readonly` 授权只读）。 */
 export interface BotConfigProjectMemory {
+  readonly projectId?: string;
   readonly project: string;
   readonly slug: string;
   readonly updatedAt: string | LocalizedText;
   readonly lines?: number;
+  readonly writable?: boolean;
+  readonly status?: BotConfigTopicStatus;
+  readonly source?: string;
   readonly content: string | LocalizedText;
 }
 
@@ -223,6 +237,7 @@ export interface BotConfigViewProps {
   readonly soulContent: string;
   readonly memoryFacts: readonly BotConfigMemoryFact[];
   readonly memoryLastTidiedLabel?: string | LocalizedText;
+  readonly memoryCandidates?: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
   readonly transferTargets?: readonly BotConfigTransferOption[];
@@ -279,15 +294,27 @@ export interface BotConfigViewProps {
     index: number,
   ) => void | Promise<void>;
   readonly onTidyMemory?: () => void | Promise<void>;
+  readonly onRebuildMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (
     slug: string,
     nextContent: string,
   ) => void | Promise<void>;
+  readonly onArchiveTopicNote?: (slug: string) => void | Promise<void>;
+  readonly onRestoreTopicNote?: (slug: string) => void | Promise<void>;
   readonly onDeleteTopicNote?: (slug: string) => void | Promise<void>;
   readonly onToggleTopicLock?: (
     slug: string,
     locked: boolean,
+  ) => void | Promise<void>;
+  readonly onSaveProjectMemory?: (
+    projectId: string,
+    slug: string,
+    nextContent: string,
+  ) => void | Promise<void>;
+  readonly onArchiveProjectMemory?: (
+    projectId: string,
+    slug: string,
   ) => void | Promise<void>;
 
   readonly className?: string;

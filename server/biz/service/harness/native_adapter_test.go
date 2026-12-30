@@ -1543,6 +1543,11 @@ func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testi
 		}); err != nil {
 			return nil, err
 		}
+		if err := tx.BotProject.WithContext(ctx).Create(&model.BotProject{
+			BotID: botID, ProjectID: projID, AccessRole: "member", CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
 		if err := tx.Session.WithContext(ctx).Create(&model.Session{
 			ID: sessID, SessionKind: "project", BotID: botID, ProjectID: &projID,
 			HarnessID: "native", ContextWindow: 128000,

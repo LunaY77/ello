@@ -65,6 +65,9 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 	_session.Revision = field.NewInt64(tableName, "revision")
 	_session.CreatedAt = field.NewString(tableName, "created_at")
 	_session.UpdatedAt = field.NewString(tableName, "updated_at")
+	_session.FrozenPromptText = field.NewString(tableName, "frozen_prompt_text")
+	_session.FrozenPromptMetaJSON = field.NewString(tableName, "frozen_prompt_meta_json")
+	_session.LastSyncedContextMetaJSON = field.NewString(tableName, "last_synced_context_meta_json")
 
 	_session.fillFieldMap()
 
@@ -74,44 +77,47 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 type session struct {
 	sessionDo sessionDo
 
-	ALL                    field.Asterisk
-	ID                     field.String
-	SessionKind            field.String
-	BotID                  field.String
-	ProjectID              field.String
-	WorktreeID             field.String
-	HarnessID              field.String
-	HarnessRef             field.String
-	HarnessRefStale        field.Int64
-	PendingHarnessSwitch   field.String
-	ParentSessionID        field.String
-	ParentCallID           field.String
-	ForkedFromSessionID    field.String
-	ForkedAtNodeID         field.String
-	ForkAnchorJSON         field.String
-	Ephemeral              field.Int64
-	ActiveHeadNodeID       field.String
-	LatestSeq              field.Int64
-	LastReadSeq            field.Int64
-	Title                  field.String
-	Pinned                 field.Int64
-	Muted                  field.Int64
-	ArchivedAt             field.String
-	ModelOverride          field.String
-	EffortOverride         field.String
-	FastOverride           field.Int64
-	PermissionModeOverride field.String
-	ContextTokens          field.Int64
-	ContextPrevTokens      field.Int64
-	ContextWindow          field.Int64
-	ContextBreakdownJSON   field.String
-	LastSuggestion         field.String
-	LastMessagePreview     field.String
-	OriginBotID            field.String
-	OriginAutomationID     field.String
-	Revision               field.Int64
-	CreatedAt              field.String
-	UpdatedAt              field.String
+	ALL                       field.Asterisk
+	ID                        field.String
+	SessionKind               field.String
+	BotID                     field.String
+	ProjectID                 field.String
+	WorktreeID                field.String
+	HarnessID                 field.String
+	HarnessRef                field.String
+	HarnessRefStale           field.Int64
+	PendingHarnessSwitch      field.String
+	ParentSessionID           field.String
+	ParentCallID              field.String
+	ForkedFromSessionID       field.String
+	ForkedAtNodeID            field.String
+	ForkAnchorJSON            field.String
+	Ephemeral                 field.Int64
+	ActiveHeadNodeID          field.String
+	LatestSeq                 field.Int64
+	LastReadSeq               field.Int64
+	Title                     field.String
+	Pinned                    field.Int64
+	Muted                     field.Int64
+	ArchivedAt                field.String
+	ModelOverride             field.String
+	EffortOverride            field.String
+	FastOverride              field.Int64
+	PermissionModeOverride    field.String
+	ContextTokens             field.Int64
+	ContextPrevTokens         field.Int64
+	ContextWindow             field.Int64
+	ContextBreakdownJSON      field.String
+	LastSuggestion            field.String
+	LastMessagePreview        field.String
+	OriginBotID               field.String
+	OriginAutomationID        field.String
+	Revision                  field.Int64
+	CreatedAt                 field.String
+	UpdatedAt                 field.String
+	FrozenPromptText          field.String
+	FrozenPromptMetaJSON      field.String
+	LastSyncedContextMetaJSON field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -165,6 +171,9 @@ func (s *session) updateTableName(table string) *session {
 	s.Revision = field.NewInt64(table, "revision")
 	s.CreatedAt = field.NewString(table, "created_at")
 	s.UpdatedAt = field.NewString(table, "updated_at")
+	s.FrozenPromptText = field.NewString(table, "frozen_prompt_text")
+	s.FrozenPromptMetaJSON = field.NewString(table, "frozen_prompt_meta_json")
+	s.LastSyncedContextMetaJSON = field.NewString(table, "last_synced_context_meta_json")
 
 	s.fillFieldMap()
 
@@ -189,7 +198,7 @@ func (s *session) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (s *session) fillFieldMap() {
-	s.fieldMap = make(map[string]field.Expr, 37)
+	s.fieldMap = make(map[string]field.Expr, 40)
 	s.fieldMap["id"] = s.ID
 	s.fieldMap["session_kind"] = s.SessionKind
 	s.fieldMap["bot_id"] = s.BotID
@@ -227,6 +236,9 @@ func (s *session) fillFieldMap() {
 	s.fieldMap["revision"] = s.Revision
 	s.fieldMap["created_at"] = s.CreatedAt
 	s.fieldMap["updated_at"] = s.UpdatedAt
+	s.fieldMap["frozen_prompt_text"] = s.FrozenPromptText
+	s.fieldMap["frozen_prompt_meta_json"] = s.FrozenPromptMetaJSON
+	s.fieldMap["last_synced_context_meta_json"] = s.LastSyncedContextMetaJSON
 }
 
 func (s session) clone(db *gorm.DB) session {

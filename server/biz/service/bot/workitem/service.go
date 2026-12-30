@@ -74,6 +74,19 @@ func WithActivityPublisher(pub sessjournal.ActivityPublisher) Option {
 	}
 }
 
+// TerminalHook is invoked post-commit whenever a work item transitions from a
+// non-terminal status (or a different status) into a terminal status (done or
+// cancelled), enabling decoupled zero-LLM monthly journal persistence without
+// coupling package workitem to package memory.
+type TerminalHook func(ctx context.Context, view View)
+
+// WithTerminalHook attaches an optional post-commit terminal transition hook.
+func WithTerminalHook(fn TerminalHook) Option {
+	return func(s *Service) {
+		s.terminalHookFn = fn
+	}
+}
+
 // WithArtifactsRoot configures the root directory for shared work item
 // artifacts (<itemsDir>/<item_id>/artifacts/). When omitted and attachmentsDir
 // ends with "attachments", Service derives filepath.Join(filepath.Dir(attachmentsDir), "items").
@@ -103,6 +116,29 @@ type Service struct {
 
 	activityMu sync.RWMutex
 	activity   sessjournal.ActivityPublisher
+
+	terminalMu     sync.RWMutex
+	terminalHookFn TerminalHook
+}
+
+// SetTerminalHook attaches or replaces the post-commit terminal transition hook.
+func (s *Service) SetTerminalHook(fn TerminalHook) {
+	if s == nil {
+		return
+	}
+	s.terminalMu.Lock()
+	s.terminalHookFn = fn
+	s.terminalMu.Unlock()
+}
+
+func (s *Service) terminalHook() TerminalHook {
+	if s == nil {
+		return nil
+	}
+	s.terminalMu.RLock()
+	fn := s.terminalHookFn
+	s.terminalMu.RUnlock()
+	return fn
 }
 
 // SetActivityPublisher attaches or replaces the session.activity publisher used
@@ -777,6 +813,11 @@ func (s *Service) updateItem(ctx context.Context, itemID string, in UpdateInput,
 				workItemTransitionSummary(prevStatus, view.Status, view.WaitingNote),
 			); node != nil && statusCommentID != "" {
 				s.backfillCommentSource(ctx, view.ID, statusCommentID, node.SessionID, node.NodeID, runIDPtr)
+			}
+		}
+		if IsTerminalStatus(view.Status) {
+			if hook := s.terminalHook(); hook != nil {
+				hook(ctx, *view)
 			}
 		}
 	}

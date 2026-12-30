@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/pkg/logger"
 )
 
 // SQLiteBundleConfig configures a self-contained SQLite-backed Bot domain bundle.
@@ -66,7 +68,9 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 		_ = pair.Close()
 		return nil, err
 	}
-	itemSvc, err := workitem.NewService(pair, cfg.AttachmentsDir, cfg.Logger)
+	itemSvc, err := workitem.NewService(pair, cfg.AttachmentsDir, cfg.Logger,
+		workitem.WithTerminalHook(NewWorkItemJournalHook(memSvc)),
+	)
 	if err != nil {
 		_ = pair.Close()
 		return nil, err
@@ -101,9 +105,30 @@ func (b *SQLiteBundle) Close() error {
 	return b.db.Close()
 }
 
+// NewWorkItemJournalHook constructs a decoupled workitem.TerminalHook that
+// appends zero-LLM monthly work item closure entries into the owning Bot's
+// memory/journal/YYYY-MM.md and updates SQLite FTS5.
+func NewWorkItemJournalHook(memSvc *memory.Service) workitem.TerminalHook {
+	return func(ctx context.Context, v workitem.View) {
+		if memSvc == nil || v.OwnerBotID == "" {
+			return
+		}
+		closedAt := v.UpdatedAt
+		if v.ClosedAt != nil && *v.ClosedAt != "" {
+			closedAt = *v.ClosedAt
+		}
+		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := memSvc.AppendWorkItemJournal(hookCtx, v.OwnerBotID, v.ID, string(v.Status), v.Title, closedAt); err != nil {
+			logger.WarnErr(hookCtx, "bot: failed to append work item closure journal", err,
+				"owner_bot_id", v.OwnerBotID, "item_id", v.ID, "status", v.Status)
+		}
+	}
+}
+
 // NewInboxCandidatePublisher returns a memory.CandidatePublisher that creates
 // pending memory_candidate approval cards in inboxSvc without introducing a
-// direct package dependency from bot/memory to bot/inbox.
+// direct package dependency from bot/memory to bot/inbox's service constructor.
 func NewInboxCandidatePublisher(inboxSvc *inbox.Service) memory.CandidatePublisher {
 	return &inboxCandidatePublisher{inbox: inboxSvc}
 }
@@ -125,16 +150,15 @@ func (p *inboxCandidatePublisher) PublishMemoryCandidate(
 		sessID = sessionID
 	}
 	conf := c.Confidence
-	payloadBytes, err := inbox.MarshalCanonicalJSON(struct {
-		BotID           string   `json:"bot_id"`
-		TopicName       string   `json:"topic_name"`
-		ProposedDiff    string   `json:"proposed_diff"`
-		SourceSessionID *string  `json:"source_session_id,omitempty"`
-		Confidence      *float64 `json:"confidence"`
-	}{
+	payloadBytes, err := inbox.MarshalCanonicalJSON(inbox.MemoryCandidatePayload{
 		BotID:           botID,
 		TopicName:       c.TopicName,
 		ProposedDiff:    c.Body,
+		Scope:           c.Scope,
+		ProjectID:       c.ProjectID,
+		MemoryType:      string(c.MemoryType),
+		Description:     c.Description,
+		Source:          c.Source,
 		SourceSessionID: sessID,
 		Confidence:      &conf,
 	})
@@ -145,7 +169,7 @@ func (p *inboxCandidatePublisher) PublishMemoryCandidate(
 		Kind:      inbox.KindMemoryCandidate,
 		BotID:     botID,
 		SessionID: sessID,
-		Title:     fmt.Sprintf("Review inferred memory: %s", c.TopicName),
+		Title:     fmt.Sprintf("Review memory candidate: %s", c.TopicName),
 		Summary:   c.Description,
 		Payload:   json.RawMessage(payloadBytes),
 	})

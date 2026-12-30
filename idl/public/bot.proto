@@ -389,19 +389,12 @@ message SoulDocument {
   optional string sha256 = 6;
 }
 
-// GetBotMemoryIndexRequest fetches a Bot's authoritative MEMORY.md document and strong ETag.
+// GetBotMemoryIndexRequest fetches a Bot's read-only derived MEMORY.md document and strong ETag.
 message GetBotMemoryIndexRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
 }
 
-// PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking.
-message PutBotMemoryIndexRequest {
-  string bot_id = 1 [(api.path) = "bot_id"];
-  string content = 2 [(api.body) = "content"];
-  string expected_etag = 3 [(api.body) = "expected_etag"];
-}
-
-// BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag.
+// BotMemoryIndexDocument represents a Bot's read-only derived MEMORY.md content and strong ETag.
 message BotMemoryIndexDocument {
   string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
   string content = 2 [(api.go_tag) = 'json:"content"'];
@@ -418,6 +411,10 @@ message MemoryTopicItem {
   string maintenance = 5 [(api.go_tag) = 'json:"maintenance"'];
   string revision = 6 [(api.go_tag) = 'json:"revision"'];
   string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  optional string superseded_by = 9 [(api.go_tag) = 'json:"superseded_by,omitempty"'];
+  string source = 10 [(api.go_tag) = 'json:"source"'];
+  repeated string code_refs = 11 [(api.go_tag) = 'json:"code_refs"'];
 }
 
 // MemoryTopicDetail extends MemoryTopicItem with the Markdown body.
@@ -430,6 +427,10 @@ message MemoryTopicDetail {
   string revision = 6 [(api.go_tag) = 'json:"revision"'];
   string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
   string body = 8 [(api.go_tag) = 'json:"body"'];
+  string status = 9 [(api.go_tag) = 'json:"status"'];
+  optional string superseded_by = 10 [(api.go_tag) = 'json:"superseded_by,omitempty"'];
+  string source = 11 [(api.go_tag) = 'json:"source"'];
+  repeated string code_refs = 12 [(api.go_tag) = 'json:"code_refs"'];
 }
 
 // MemoryProblemItem describes a corrupt or unreadable memory topic file.
@@ -494,6 +495,7 @@ message ListBotMemoryRequest {
     (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
   ];
   optional bool include_manual = 4 [(api.query) = "include_manual"];
+  optional bool include_archived = 5 [(api.query) = "include_archived"];
 }
 
 // BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory.
@@ -523,6 +525,49 @@ message PutBotMemoryTopicRequest {
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
   optional string content = 8 [(api.body) = "content"];
+  repeated string code_refs = 9 [(api.body) = "code_refs"];
+}
+
+// PatchBotMemoryTopicRequest performs an exact single-occurrence patch on a Bot memory topic.
+message PatchBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string old_text = 3 [(api.body) = "old_text"];
+  string new_text = 4 [(api.body) = "new_text"];
+  optional string expected_revision = 5 [(api.body) = "expected_revision"];
+}
+
+// ArchiveBotMemoryTopicRequest archives or supersedes a Bot memory topic into memory/archive/.
+message ArchiveBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+  optional string expected_revision = 3 [(api.body) = "expected_revision"];
+  optional string superseded_by = 4 [(api.body) = "superseded_by"];
+  optional string reason = 5 [(api.body) = "reason"];
+}
+
+// RestoreBotMemoryTopicRequest restores an archived Bot memory topic back to active status.
+message RestoreBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+  optional string expected_revision = 3 [(api.body) = "expected_revision"];
+}
+
+// RebuildBotMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Bot.
+message RebuildBotMemoryRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// MemoryRebuildResponse summarizes a deterministic SQLite FTS5 index rebuild from disk truth files.
+message MemoryRebuildResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  optional string bot_id = 3 [(api.go_tag) = 'json:"bot_id,omitempty"'];
+  optional string project_id = 4 [(api.go_tag) = 'json:"project_id,omitempty"'];
+  int32 topics_indexed = 5 [(api.go_tag) = 'json:"topics_indexed"'];
+  int32 journals_indexed = 6 [(api.go_tag) = 'json:"journals_indexed,omitempty"'];
+  int32 sessions_indexed = 7 [(api.go_tag) = 'json:"sessions_indexed,omitempty"'];
+  int32 chunks_indexed = 8 [(api.go_tag) = 'json:"chunks_indexed"'];
 }
 
 // DeleteBotMemoryTopicRequest deletes a single Bot memory topic under expected_revision.
@@ -604,6 +649,7 @@ message ListProjectMemoryRequest {
     (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
   ];
   optional bool include_manual = 4 [(api.query) = "include_manual"];
+  optional bool include_archived = 5 [(api.query) = "include_archived"];
 }
 
 // ProjectMemoryListView is returned by GET /v1/projects/{project_id}/memory.
@@ -631,6 +677,30 @@ message PutProjectMemoryTopicRequest {
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
   optional string content = 8 [(api.body) = "content"];
+  repeated string code_refs = 9 [(api.body) = "code_refs"];
+}
+
+// PatchProjectMemoryTopicRequest performs an exact single-occurrence patch on a shared Project memory topic.
+message PatchProjectMemoryTopicRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string old_text = 3 [(api.body) = "old_text"];
+  string new_text = 4 [(api.body) = "new_text"];
+  optional string expected_revision = 5 [(api.body) = "expected_revision"];
+}
+
+// ArchiveProjectMemoryTopicRequest archives or supersedes a shared Project memory topic.
+message ArchiveProjectMemoryTopicRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string topic = 2 [(api.path) = "topic"];
+  optional string expected_revision = 3 [(api.body) = "expected_revision"];
+  optional string superseded_by = 4 [(api.body) = "superseded_by"];
+  optional string reason = 5 [(api.body) = "reason"];
+}
+
+// RebuildProjectMemoryRequest rebuilds SQLite FTS5 derived tables and MEMORY.md for a Project.
+message RebuildProjectMemoryRequest {
+  string project_id = 1 [(api.path) = "project_id"];
 }
 
 // DeleteProjectMemoryTopicRequest deletes a shared Project memory topic under expected_revision.
@@ -650,9 +720,11 @@ message PublicMemorySearchRequest {
   string scope = 3 [(api.body) = "scope"];
   optional string bot_id = 4 [(api.body) = "bot_id"];
   optional string project_id = 5 [(api.body) = "project_id"];
+  optional bool include_archive = 6 [(api.body) = "include_archive"];
+  optional bool include_sessions = 7 [(api.body) = "include_sessions"];
 }
 
-// PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search.
+// PublicMemorySearchItem describes a matched topic, journal, or session turn returned by POST /v1/memory/search.
 message PublicMemorySearchItem {
   string topic = 1 [(api.go_tag) = 'json:"topic"'];
   string description = 2 [(api.go_tag) = 'json:"description"'];
@@ -660,6 +732,11 @@ message PublicMemorySearchItem {
   string revision = 4 [(api.go_tag) = 'json:"revision"'];
   string uri = 5 [(api.go_tag) = 'json:"uri"'];
   string scope = 6 [(api.go_tag) = 'json:"scope"'];
+  string status = 7 [(api.go_tag) = 'json:"status"'];
+  string source = 8 [(api.go_tag) = 'json:"source"'];
+  string l0_summary = 9 [(api.go_tag) = 'json:"l0_summary"'];
+  string l1_outline = 10 [(api.go_tag) = 'json:"l1_outline"'];
+  string kind = 11 [(api.go_tag) = 'json:"kind"'];
 }
 
 // PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search.
@@ -667,6 +744,11 @@ message PublicMemorySearchHit {
   string path = 1 [(api.go_tag) = 'json:"path"'];
   string snippet = 2 [(api.go_tag) = 'json:"snippet"'];
   double score = 3 [(api.go_tag) = 'json:"score"'];
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  string source = 5 [(api.go_tag) = 'json:"source"'];
+  string l0_summary = 6 [(api.go_tag) = 'json:"l0_summary"'];
+  string l1_outline = 7 [(api.go_tag) = 'json:"l1_outline"'];
+  string kind = 8 [(api.go_tag) = 'json:"kind"'];
 }
 
 // PublicMemorySearchResponse returns ranked memory items and snippets.
@@ -1666,7 +1748,7 @@ service BotService {
   }
 
   // Get Bot MEMORY.md index
-  // Reads the generated and curated MEMORY.md index document for a Bot.
+  // Reads the derived read-only MEMORY.md index document for a Bot.
   rpc GetBotMemoryIndex(GetBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
     option (api.get) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
@@ -1675,21 +1757,6 @@ service BotService {
     option (ello.auth.route_auth) = {
       roles: ["local_admin", "ui_client"]
       scope: "api:read"
-    };
-  }
-
-  // Update Bot MEMORY.md index
-  // Replaces the Bot's MEMORY.md index document under optimistic revision control.
-  rpc PutBotMemoryIndex(PutBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
-    option (api.put) = "/v1/bots/:bot_id/memory-index";
-    option (google.api.http) = {
-      put: "/v1/bots/{bot_id}/memory-index"
-      body: "*"
-    };
-    option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
-      idempotent: true
     };
   }
 
@@ -1715,8 +1782,23 @@ service BotService {
       body: "*"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Rebuild Bot memory FTS5 index
+  // Clears derived SQLite FTS5 tables for the Bot and rebuilds them deterministically from disk files.
+  rpc RebuildBotMemory(RebuildBotMemoryRequest) returns (MemoryRebuildResponse) {
+    option (api.post) = "/v1/bots/:bot_id/memory/rebuild";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/rebuild"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
       idempotent: true
     };
   }
@@ -1790,6 +1872,51 @@ service BotService {
     };
   }
 
+  // Patch Bot memory topic
+  // Performs a single exact substring replacement inside an active Bot memory topic.
+  rpc PatchBotMemoryTopic(PatchBotMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.post) = "/v1/bots/:bot_id/memory/:topic/patch";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/{topic}/patch"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Archive Bot memory topic
+  // Archives or supersedes an active Bot memory topic into memory/archive/ and recomputes MEMORY.md.
+  rpc ArchiveBotMemoryTopic(ArchiveBotMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.post) = "/v1/bots/:bot_id/memory/:topic/archive";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/{topic}/archive"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Restore Bot memory topic
+  // Restores an archived Bot memory topic back into active memory/ and recomputes MEMORY.md.
+  rpc RestoreBotMemoryTopic(RestoreBotMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.post) = "/v1/bots/:bot_id/memory/:topic/restore";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/{topic}/restore"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+
   // Delete Bot memory topic
   // Deletes a Bot memory topic under optional expected_revision check.
   rpc DeleteBotMemoryTopic(DeleteBotMemoryTopicRequest) returns (BotEmptyResponse) {
@@ -1836,6 +1963,51 @@ service BotService {
     option (api.put) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       put: "/v1/projects/{project_id}/memory/{topic}"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Patch Project memory topic
+  // Performs a single exact substring replacement inside an active shared project memory topic.
+  rpc PatchProjectMemoryTopic(PatchProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.post) = "/v1/projects/:project_id/memory/:topic/patch";
+    option (google.api.http) = {
+      post: "/v1/projects/{project_id}/memory/{topic}/patch"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Archive Project memory topic
+  // Archives or supersedes an active shared project memory topic into memory/archive/.
+  rpc ArchiveProjectMemoryTopic(ArchiveProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.post) = "/v1/projects/:project_id/memory/:topic/archive";
+    option (google.api.http) = {
+      post: "/v1/projects/{project_id}/memory/{topic}/archive"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
+  }
+
+  // Rebuild Project memory FTS5 index
+  // Clears derived SQLite FTS5 tables for the project and rebuilds them deterministically from disk files.
+  rpc RebuildProjectMemory(RebuildProjectMemoryRequest) returns (MemoryRebuildResponse) {
+    option (api.post) = "/v1/projects/:project_id/memory/rebuild";
+    option (google.api.http) = {
+      post: "/v1/projects/{project_id}/memory/rebuild"
       body: "*"
     };
     option (ello.auth.route_auth) = {

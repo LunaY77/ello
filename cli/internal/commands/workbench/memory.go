@@ -23,13 +23,18 @@ type memorySearchJSONOutput struct {
 func newMemoryCmd(rt *clictx.Runtime) *cobra.Command {
 	memCmd := &cobra.Command{
 		Use:   "memory",
-		Short: "List, search, read, write, and delete bot or project memory topics",
+		Short: "List, search, read, write, patch, archive, tidy, rebuild, and delete memory topics",
 	}
 	memCmd.AddCommand(
 		newMemoryListCmd(rt),
 		newMemorySearchCmd(rt),
 		newMemoryReadCmd(rt),
 		newMemoryWriteCmd(rt),
+		newMemoryPatchCmd(rt),
+		newMemoryArchiveCmd(rt),
+		newMemoryRestoreCmd(rt),
+		newMemoryTidyCmd(rt),
+		newMemoryRebuildCmd(rt),
 		newMemoryDeleteCmd(rt),
 	)
 	return memCmd
@@ -86,12 +91,13 @@ func memoryDryRunPath(scope, botRef, projectRef, topic string) string {
 
 func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		scope      string
-		botRef     string
-		projectRef string
-		page       clictx.PaginationFlags
+		scope           string
+		botRef          string
+		projectRef      string
+		includeArchived bool
+		page            clictx.PaginationFlags
 	)
-	const hint = "ello memory list [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 50] [--cursor <c>] [--fields <cols>]"
+	const hint = "ello memory list [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--include-archived] [--limit 50] [--cursor <c>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List memory topics within bot or project scope",
@@ -113,15 +119,20 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var includeArchPtr *bool
+			if includeArchived {
+				includeArchPtr = api.Ptr(true)
+			}
 			var (
 				payload    any
 				nextCursor string
 			)
 			if scope == "bot" {
 				resp, lErr := client.ListBotMemory(cmd.Context(), &api.ListBotMemoryRequest{
-					BotId:  botID,
-					Cursor: strings.TrimSpace(page.Cursor),
-					Limit:  api.PositiveInt32Ptr(page.Limit),
+					BotId:           botID,
+					Cursor:          strings.TrimSpace(page.Cursor),
+					Limit:           api.PositiveInt32Ptr(page.Limit),
+					IncludeArchived: includeArchPtr,
 				})
 				if lErr != nil {
 					return lErr
@@ -133,9 +144,10 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 				nextCursor = api.DerefStr(resp.NextCursor)
 			} else {
 				resp, lErr := client.ListProjectMemory(cmd.Context(), &api.ListProjectMemoryRequest{
-					ProjectId: projectID,
-					Cursor:    strings.TrimSpace(page.Cursor),
-					Limit:     api.PositiveInt32Ptr(page.Limit),
+					ProjectId:       projectID,
+					Cursor:          strings.TrimSpace(page.Cursor),
+					Limit:           api.PositiveInt32Ptr(page.Limit),
+					IncludeArchived: includeArchPtr,
 				})
 				if lErr != nil {
 					return lErr
@@ -152,19 +164,22 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
 	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
 	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	cmd.Flags().BoolVar(&includeArchived, "include-archived", false, "Include archived and superseded topics")
 	clictx.BindPaginationFlags(cmd, &page, 50, "Maximum topics to return (1-200)")
 	return cmd
 }
 
 func newMemorySearchCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		query      string
-		scope      string
-		botRef     string
-		projectRef string
-		limit      int32
+		query           string
+		scope           string
+		botRef          string
+		projectRef      string
+		limit           int32
+		includeArchive  bool
+		includeSessions bool
 	)
-	const hint = "ello memory search <query> [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 10] [--fields <cols>]"
+	const hint = "ello memory search <query> [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--include-archive] [--include-sessions] [--limit 10] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "search [query]",
 		Short: "Search memory entries within bot or project scope",
@@ -194,6 +209,12 @@ func newMemorySearchCmd(rt *clictx.Runtime) *cobra.Command {
 				Query: resolvedQuery,
 				Scope: scope,
 				Limit: api.PositiveInt32Ptr(limit),
+			}
+			if includeArchive {
+				req.IncludeArchive = api.Ptr(true)
+			}
+			if includeSessions {
+				req.IncludeSessions = api.Ptr(true)
 			}
 			if !caller.IsAgentRun {
 				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory search")
@@ -233,6 +254,8 @@ func newMemorySearchCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
 	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
 	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	cmd.Flags().BoolVar(&includeArchive, "include-archive", false, "Include archived and superseded memory topics in search results")
+	cmd.Flags().BoolVar(&includeSessions, "include-sessions", false, "Include indexed session dialogue transcripts in bot-scope search results")
 	cmd.Flags().Int32Var(&limit, "limit", 10, "Maximum results to return (1-50)")
 	return cmd
 }
@@ -439,6 +462,322 @@ func newMemoryDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Memory topic name")
 	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Optional expected revision for optimistic locking")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	return cmd
+}
+
+func newMemoryPatchCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		topic            string
+		oldText          string
+		oldTextFile      string
+		newText          string
+		newTextFile      string
+		expectedRevision string
+		scope            string
+		botRef           string
+		projectRef       string
+	)
+	const hint = "ello memory patch <topic> (--old-text '<str>' | --old-text-file <path>) (--new-text '<str>' | --new-text-file <path>) [--expected-revision '<rev>'] [--scope bot|project] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "patch [topic]",
+		Short: "Apply an exact single-occurrence text replacement to a memory topic",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
+			resolvedTopic, err := resolveMemoryTopicArg(cmd, args, topic)
+			if err != nil {
+				return err
+			}
+			resolvedOld, _, err := clictx.ResolveTextOrFile(cmd, "old-text", oldText, "old-text-file", oldTextFile, clictx.MaxLocalFileBytes)
+			if err != nil {
+				return clictx.ValidationErr(err.Error())
+			}
+			resolvedNew, _, err := clictx.ResolveTextOrFile(cmd, "new-text", newText, "new-text-file", newTextFile, clictx.MaxLocalFileBytes)
+			if err != nil {
+				return clictx.ValidationErr(err.Error())
+			}
+			if err := clictx.Check(
+				clictx.ResourceID("topic", resolvedTopic),
+				clictx.RequiredOneOf("--scope", scope, validMemoryScopes),
+				clictx.OptionalResourceID("--bot", botRef),
+				clictx.OptionalResourceID("--project", projectRef),
+				clictx.NoControl("--expected-revision", expectedRevision),
+				clictx.Reject(resolvedOld == "", "--old-text (or --old-text-file) is required."),
+				clictx.TextInput("--old-text", resolvedOld),
+				clictx.TextInput("--new-text", resolvedNew),
+			); err != nil {
+				return err
+			}
+
+			cleanRev := strings.TrimSpace(expectedRevision)
+			dryBody := map[string]any{
+				"old_text": resolvedOld,
+				"new_text": resolvedNew,
+			}
+			if cleanRev != "" {
+				dryBody["expected_revision"] = cleanRev
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   memoryDryRunPath(scope, botRef, projectRef, resolvedTopic) + "/patch",
+				Body:   dryBody,
+			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory patch")
+				if rErr != nil {
+					return nil, rErr
+				}
+				if scope == "bot" {
+					return client.PatchBotMemoryTopic(cmd.Context(), &api.PatchBotMemoryTopicRequest{
+						BotId:            botID,
+						Topic:            resolvedTopic,
+						OldText:          resolvedOld,
+						NewText:          resolvedNew,
+						ExpectedRevision: api.NonEmptyPtr(cleanRev),
+					})
+				}
+				return client.PatchProjectMemoryTopic(cmd.Context(), &api.PatchProjectMemoryTopicRequest{
+					ProjectId:        projectID,
+					Topic:            resolvedTopic,
+					OldText:          resolvedOld,
+					NewText:          resolvedNew,
+					ExpectedRevision: api.NonEmptyPtr(cleanRev),
+				})
+			})
+		}),
+	}
+	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Target memory topic name")
+	cmd.Flags().StringVar(&oldText, "old-text", "", "Exact substring to replace (must occur once)")
+	cmd.Flags().StringVar(&oldTextFile, "old-text-file", "", "Path to a local file containing the exact substring to replace")
+	cmd.Flags().StringVar(&newText, "new-text", "", "Replacement text")
+	cmd.Flags().StringVar(&newTextFile, "new-text-file", "", "Path to a local file containing replacement text")
+	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected revision for optimistic locking")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	return cmd
+}
+
+func newMemoryArchiveCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		topic            string
+		supersededBy     string
+		reason           string
+		expectedRevision string
+		scope            string
+		botRef           string
+		projectRef       string
+	)
+	const hint = "ello memory archive <topic> [--superseded-by <slug>] [--reason '<text>'] [--expected-revision '<rev>'] [--scope bot|project] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "archive [topic]",
+		Short: "Archive or supersede a memory topic into memory/archive/",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
+			resolvedTopic, err := resolveMemoryTopicArg(cmd, args, topic)
+			if err != nil {
+				return err
+			}
+			if err := clictx.Check(
+				clictx.ResourceID("topic", resolvedTopic),
+				clictx.RequiredOneOf("--scope", scope, validMemoryScopes),
+				clictx.OptionalResourceID("--bot", botRef),
+				clictx.OptionalResourceID("--project", projectRef),
+				clictx.OptionalResourceID("--superseded-by", supersededBy),
+				clictx.NoControl("--reason", reason),
+				clictx.NoControl("--expected-revision", expectedRevision),
+			); err != nil {
+				return err
+			}
+
+			cleanRev := strings.TrimSpace(expectedRevision)
+			cleanSuperseded := strings.TrimSpace(supersededBy)
+			cleanReason := strings.TrimSpace(reason)
+			dryBody := map[string]any{}
+			if cleanRev != "" {
+				dryBody["expected_revision"] = cleanRev
+			}
+			if cleanSuperseded != "" {
+				dryBody["superseded_by"] = cleanSuperseded
+			}
+			if cleanReason != "" {
+				dryBody["reason"] = cleanReason
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   memoryDryRunPath(scope, botRef, projectRef, resolvedTopic) + "/archive",
+				Body:   dryBody,
+			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory archive")
+				if rErr != nil {
+					return nil, rErr
+				}
+				if scope == "bot" {
+					return client.ArchiveBotMemoryTopic(cmd.Context(), &api.ArchiveBotMemoryTopicRequest{
+						BotId:            botID,
+						Topic:            resolvedTopic,
+						ExpectedRevision: api.NonEmptyPtr(cleanRev),
+						SupersededBy:     api.NonEmptyPtr(cleanSuperseded),
+						Reason:           api.NonEmptyPtr(cleanReason),
+					})
+				}
+				return client.ArchiveProjectMemoryTopic(cmd.Context(), &api.ArchiveProjectMemoryTopicRequest{
+					ProjectId:        projectID,
+					Topic:            resolvedTopic,
+					ExpectedRevision: api.NonEmptyPtr(cleanRev),
+					SupersededBy:     api.NonEmptyPtr(cleanSuperseded),
+					Reason:           api.NonEmptyPtr(cleanReason),
+				})
+			})
+		}),
+	}
+	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Memory topic name to archive")
+	cmd.Flags().StringVar(&supersededBy, "superseded-by", "", "Optional replacement topic slug (marks status=superseded)")
+	cmd.Flags().StringVar(&reason, "reason", "", "Optional note appended to memory/archive.md")
+	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected revision for optimistic locking")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	return cmd
+}
+
+func newMemoryRestoreCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		topic            string
+		expectedRevision string
+		botRef           string
+	)
+	const hint = "ello memory restore <topic> [--bot <name|id>] [--expected-revision '<rev>'] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "restore [topic]",
+		Short: "Restore an archived Bot memory topic back to active status",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
+			resolvedTopic, err := resolveMemoryTopicArg(cmd, args, topic)
+			if err != nil {
+				return err
+			}
+			if err := clictx.Check(
+				clictx.ResourceID("topic", resolvedTopic),
+				clictx.OptionalResourceID("--bot", botRef),
+				clictx.NoControl("--expected-revision", expectedRevision),
+			); err != nil {
+				return err
+			}
+			cleanRev := strings.TrimSpace(expectedRevision)
+			dryBody := map[string]any{}
+			if cleanRev != "" {
+				dryBody["expected_revision"] = cleanRev
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   memoryDryRunPath("bot", botRef, "", resolvedTopic) + "/restore",
+				Body:   dryBody,
+			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				botID, _, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, "bot", botRef, "", "ello memory restore")
+				if rErr != nil {
+					return nil, rErr
+				}
+				return client.RestoreBotMemoryTopic(cmd.Context(), &api.RestoreBotMemoryTopicRequest{
+					BotId:            botID,
+					Topic:            resolvedTopic,
+					ExpectedRevision: api.NonEmptyPtr(cleanRev),
+				})
+			})
+		}),
+	}
+	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Archived Bot memory topic name")
+	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected revision for optimistic locking")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (outside Agent runs)")
+	return cmd
+}
+
+func newMemoryTidyCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		botRef    string
+		sessionID string
+	)
+	const hint = "ello memory tidy [--bot <name|id>] [--session <session_id>] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "tidy",
+		Short: "Trigger a snapshot-backed structured memory tidy run for a Bot",
+		Args:  cobra.NoArgs,
+		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
+			if err := clictx.Check(
+				clictx.OptionalResourceID("--bot", botRef),
+				clictx.OptionalResourceID("--session", sessionID),
+			); err != nil {
+				return err
+			}
+			cleanSession := strings.TrimSpace(sessionID)
+			dryBody := map[string]any{}
+			if cleanSession != "" {
+				dryBody["session_id"] = cleanSession
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   fmt.Sprintf("/v1/bots/%s/memory/tidy", clictx.FirstNonEmpty(strings.TrimSpace(botRef), "<bot_id>")),
+				Body:   dryBody,
+			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				botID, _, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, "bot", botRef, "", "ello memory tidy")
+				if rErr != nil {
+					return nil, rErr
+				}
+				return client.TriggerBotMemoryTidy(cmd.Context(), &api.TriggerBotMemoryTidyRequest{
+					BotId:     botID,
+					SessionId: api.NonEmptyPtr(cleanSession),
+				})
+			})
+		}),
+	}
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (outside Agent runs)")
+	cmd.Flags().StringVar(&sessionID, "session", "", "Optional specific session ID to inspect")
+	return cmd
+}
+
+func newMemoryRebuildCmd(rt *clictx.Runtime) *cobra.Command {
+	var (
+		scope      string
+		botRef     string
+		projectRef string
+	)
+	const hint = "ello memory rebuild [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--dry-run]"
+	cmd := &cobra.Command{
+		Use:   "rebuild",
+		Short: "Deterministically rebuild SQLite FTS5 derived tables and MEMORY.md from Markdown sources",
+		Args:  cobra.NoArgs,
+		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
+			if err := clictx.Check(
+				clictx.RequiredOneOf("--scope", scope, validMemoryScopes),
+				clictx.OptionalResourceID("--bot", botRef),
+				clictx.OptionalResourceID("--project", projectRef),
+			); err != nil {
+				return err
+			}
+			dryPath := fmt.Sprintf("/v1/bots/%s/memory/rebuild", clictx.FirstNonEmpty(strings.TrimSpace(botRef), "<bot_id>"))
+			if scope == "project" {
+				dryPath = fmt.Sprintf("/v1/projects/%s/memory/rebuild", clictx.FirstNonEmpty(strings.TrimSpace(projectRef), "<project_id>"))
+			}
+			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   dryPath,
+			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory rebuild")
+				if rErr != nil {
+					return nil, rErr
+				}
+				if scope == "bot" {
+					return client.RebuildBotMemory(cmd.Context(), &api.RebuildBotMemoryRequest{
+						BotId: botID,
+					})
+				}
+				return client.RebuildProjectMemory(cmd.Context(), &api.RebuildProjectMemoryRequest{
+					ProjectId: projectID,
+				})
+			})
+		}),
+	}
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
 	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
 	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")

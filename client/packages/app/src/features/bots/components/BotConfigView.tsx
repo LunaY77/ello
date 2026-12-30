@@ -63,6 +63,7 @@ export function BotConfigView({
   soulContent,
   memoryFacts,
   memoryLastTidiedLabel,
+  memoryCandidates,
   topicNotes,
   projectMemories,
   transferTargets,
@@ -91,10 +92,15 @@ export function BotConfigView({
   onForgetMemoryFact,
   onRestoreMemoryFact,
   onTidyMemory,
+  onRebuildMemory,
   onCreateTopicNote,
   onSaveTopicNote,
+  onArchiveTopicNote,
+  onRestoreTopicNote,
   onDeleteTopicNote,
   onToggleTopicLock,
+  onSaveProjectMemory,
+  onArchiveProjectMemory,
   className,
 }: BotConfigViewProps) {
   const { pick } = useChromeI18n();
@@ -336,6 +342,7 @@ export function BotConfigView({
             onSaveSoul={onSaveSoul}
             facts={memoryFacts}
             lastTidiedLabel={memoryLastTidiedLabel}
+            memoryCandidates={memoryCandidates}
             topicNotes={topicNotes}
             projectMemories={projectMemories}
             initialSelectedItem={resolvedInitialMemoryItem}
@@ -343,10 +350,15 @@ export function BotConfigView({
             onForgetFact={onForgetMemoryFact}
             onRestoreFact={onRestoreMemoryFact}
             onTidyMemory={onTidyMemory}
+            onRebuildMemory={onRebuildMemory}
             onCreateTopicNote={onCreateTopicNote}
             onSaveTopicNote={onSaveTopicNote}
+            onArchiveTopicNote={onArchiveTopicNote}
+            onRestoreTopicNote={onRestoreTopicNote}
             onDeleteTopicNote={onDeleteTopicNote}
             onToggleTopicLock={onToggleTopicLock}
+            onSaveProjectMemory={onSaveProjectMemory}
+            onArchiveProjectMemory={onArchiveProjectMemory}
           />
         ) : (
           <div
