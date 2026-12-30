@@ -30,6 +30,7 @@ import {
 import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
+import { useConnectionPhase } from '@/store/connection';
 import {
   getPrefsState,
   hostProfileToConnection,
@@ -206,6 +207,7 @@ export function useLiveProviderQuota(
   const { locale } = useI18n();
   const queryClient = useQueryClient();
   const api = useResolvedProviderQuotaApi(explicitApi);
+  const connectionPhase = useConnectionPhase();
 
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
@@ -324,8 +326,65 @@ export function useLiveProviderQuota(
       return api.getUsage({ window: '24h' }, signal);
     },
     enabled: queriesEnabled,
-    staleTime: 60_000,
+    staleTime: 15_000,
   });
+
+  // 监听同一 QueryClient 内的 Run 结束 / 会话刷新 / 引擎变更事件，防抖即时刷新近 24h 费用（无需切会话）。
+  useEffect(() => {
+    if (!queriesEnabled) return;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleUsageRefresh = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (!mountedRef.current) return;
+        void queryClient.invalidateQueries({
+          queryKey: PROVIDER_QUOTA_QUERY_KEYS.usage24h,
+        });
+      }, 120);
+    };
+
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated') return;
+      const queryKey: readonly unknown[] = Array.isArray(event.query.queryKey)
+        ? event.query.queryKey
+        : [];
+      const rootKey = queryKey[0];
+      if (event.action.type === 'invalidate') {
+        if (
+          rootKey === 'session' ||
+          rootKey === 'sessions' ||
+          rootKey === 'transcript' ||
+          rootKey === 'harnesses'
+        ) {
+          scheduleUsageRefresh();
+        }
+        return;
+      }
+      // Run 终态由 ChangeSyncBridge 原地 setQueryData `['session', sid]` 清除 active_run 时同步刷新 24h 费用
+      if (
+        event.action.type === 'success' &&
+        event.action.manual === true &&
+        rootKey === 'session' &&
+        event.query.state.data &&
+        typeof event.query.state.data === 'object' &&
+        'active_run' in event.query.state.data &&
+        (event.query.state.data as { active_run?: unknown }).active_run === null
+      ) {
+        scheduleUsageRefresh();
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    };
+  }, [queriesEnabled, queryClient]);
 
   const agyQueryErrorText = useMemo(() => {
     if (agyRefreshError) return agyRefreshError;
@@ -347,9 +406,12 @@ export function useLiveProviderQuota(
     (!agyQueriesEnabled ||
       (agyQuotaQuery.isPending && !agyQuotaQuery.isFetching));
 
-  const loading =
-    queriesEnabled &&
-    ((harnessesQuery.isLoading && !harnessesQuery.data) || agyLoading);
+  const initialProbing =
+    enabled &&
+    ((api === null && connectionPhase === 'connecting') ||
+      (queriesEnabled && harnessesQuery.isPending));
+
+  const loading = initialProbing || agyLoading;
 
   const normalizedActiveId = useMemo(
     () => normalizeProviderKey(activeProviderId),

@@ -497,4 +497,62 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     expect(screen.getByTestId('provider-quota-refresh-all')).toBeDisabled();
     expect(screen.getByTestId('provider-retry-openai')).toBeDisabled();
   });
+
+  it('uses 100% opaque bg-popover across panel and renders neutral pulsing skeleton during cold-start probing without flashing "未配置供应商"', () => {
+    const { container, rerender } = render(
+      <>
+        <ProviderQuotaTrigger
+          variant="expanded"
+          providers={[]}
+          loading
+          nowMsOverride={NOW_MS}
+        />
+        <ProviderQuotaPopoverPanel
+          providers={[]}
+          loading
+          nowMsOverride={NOW_MS}
+        />
+      </>,
+    );
+
+    // 1. 冷启动探活期渲染中性脉冲骨架条，绝不闪现假报错「未配置供应商」
+    const trigger = screen.getByTestId('provider-quota-trigger-expanded');
+    expect(trigger).toHaveAttribute('data-quota-provider', 'probing');
+    expect(trigger).toHaveTextContent('探测中');
+    expect(trigger.textContent).not.toContain('未配置供应商');
+    expect(
+      screen.getByTestId('provider-quota-trigger-skeleton'),
+    ).toBeInTheDocument();
+
+    const panel = screen.getByTestId('provider-quota-popover');
+    expect(
+      screen.getByTestId('provider-quota-loading-skeleton'),
+    ).toHaveTextContent('探测中');
+    expect(screen.queryByTestId('provider-quota-empty')).toBeNull();
+
+    // 2. 整张浮层（含顶栏、主体与底栏）100% 实底 bg-popover，严禁 bg-card/70 等半透明背景
+    expect(panel.className).toContain('bg-popover');
+    for (const child of Array.from(panel.children)) {
+      expect(child.className).toContain('bg-popover');
+      expect(child.className).not.toMatch(/\bbg-(?:card|popover|background)\//);
+    }
+    expect(container.querySelectorAll('[class*="bg-card/"]')).toHaveLength(0);
+
+    // 3. 折叠态冷启动探活同样展示中性骨架，绝不闪现未配置
+    rerender(
+      <ProviderQuotaTrigger
+        variant="collapsed"
+        providers={[]}
+        loading
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    const collapsedTrigger = screen.getByTestId(
+      'provider-quota-trigger-collapsed',
+    );
+    expect(collapsedTrigger).toHaveAttribute('data-quota-provider', 'probing');
+    expect(
+      screen.getByTestId('provider-quota-trigger-skeleton'),
+    ).toBeInTheDocument();
+  });
 });

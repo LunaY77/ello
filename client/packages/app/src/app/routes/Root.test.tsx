@@ -951,6 +951,12 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
   });
 
   it('wires LiveAppSidebar + LiveTopBar + LiveProviderQuota, syncs [data-bot-floor], and routes to embedded /settings/usage', async () => {
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const shell = createTestShell(backend);
@@ -1131,6 +1137,11 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       });
       expect(await screen.findByTestId('usage-section')).toBeInTheDocument();
     } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: prevInnerWidth,
+      });
       unregister();
     }
   });

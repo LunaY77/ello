@@ -50,6 +50,8 @@ export interface ProviderQuotaTriggerButtonProps extends Omit<
   activeProviderId?: string | null;
   /** 读数视角，默认 `remaining`（剩余）；健康色档位始终按已用率判定。 */
   displayMode?: QuotaDisplayMode;
+  /** 冷启动首次探活尚未返回时的加载状态（展示中性骨架条，严禁闪现假报错「未配置供应商」）。 */
+  loading?: boolean;
   /** Popover 展开时高亮触发器，避免视觉割裂。 */
   active?: boolean;
   /** 供单测与 Storybook 注入稳定时间戳。 */
@@ -73,6 +75,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
     providers,
     activeProviderId,
     displayMode = 'remaining',
+    loading = false,
     active = false,
     nowMsOverride,
     className,
@@ -82,6 +85,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
 ) {
   const { pick } = useI18n();
   const nowMs = nowMsOverride ?? Date.now();
+  const isColdStartProbing = loading && providers.length === 0;
 
   const summary = useMemo(
     () => selectPrimaryQuotaSummary(providers, activeProviderId),
@@ -102,6 +106,33 @@ export const ProviderQuotaTriggerButton = forwardRef<
   );
 
   if (variant === 'collapsed') {
+    if (isColdStartProbing) {
+      const probingText = pick({ zh: '探测中…', en: 'Probing…' });
+      return (
+        <button
+          ref={ref}
+          type="button"
+          data-testid="provider-quota-trigger-collapsed"
+          data-quota-severity="healthy"
+          data-quota-provider="probing"
+          aria-label={probingText}
+          className={cn(
+            'ello-press-subtle relative mx-auto flex h-9 w-[44px] flex-col items-center justify-center gap-1 rounded-[var(--r-sm)] text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground',
+            active && 'bg-accent text-foreground',
+            FOCUS_RING,
+            className,
+          )}
+          {...buttonProps}
+        >
+          <span
+            aria-hidden="true"
+            data-testid="provider-quota-trigger-skeleton"
+            className="h-[8px] w-[26px] animate-breathe rounded-[var(--r-sm)] bg-muted"
+          />
+        </button>
+      );
+    }
+
     const collapsedDisplay = resolveCollapsedDisplay(
       summary,
       displayPercent,
@@ -116,7 +147,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
         data-quota-severity={summary.severity}
         data-quota-provider={summary.provider?.providerId ?? 'none'}
         className={cn(
-          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[var(--radius-md)] text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
+          'ello-press-subtle relative mx-auto flex h-9 w-[44px] flex-col items-center justify-center gap-1 rounded-[var(--r-sm)] text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground',
           active && 'bg-accent text-foreground',
           FOCUS_RING,
           className,
@@ -199,7 +230,36 @@ export const ProviderQuotaTriggerButton = forwardRef<
     );
   }
 
-  // Expanded (272px sidebar) single compact summary row
+  if (isColdStartProbing) {
+    const probingText = pick({ zh: '探测中…', en: 'Probing…' });
+    return (
+      <button
+        ref={ref}
+        type="button"
+        data-testid="provider-quota-trigger-expanded"
+        data-quota-severity="healthy"
+        data-quota-provider="probing"
+        className={cn(
+          'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[8px] rounded-[var(--r-sm)] px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground',
+          active && 'bg-accent text-foreground',
+          FOCUS_RING,
+          className,
+        )}
+        {...buttonProps}
+      >
+        <span
+          aria-hidden="true"
+          data-testid="provider-quota-trigger-skeleton"
+          className="h-[10px] w-16 shrink-0 animate-breathe rounded-[var(--r-sm)] bg-muted"
+        />
+        <span className="ml-auto truncate text-2xs text-muted-foreground">
+          {probingText}
+        </span>
+      </button>
+    );
+  }
+
+  // Expanded (260px sidebar) single compact summary row
   const provider = summary.provider;
   const showBar =
     !summary.isRateLimited &&
@@ -633,6 +693,8 @@ export interface ProviderQuotaTriggerProps {
   activeProviderId?: string | null;
   /** 读数视角，默认 `remaining`。 */
   displayMode?: QuotaDisplayMode;
+  /** 冷启动首次探活尚未返回时的加载状态。 */
+  loading?: boolean;
   /** 展开态按需出现的服务降级 / 断线诊断行；正常在线时传 `null` 不占位。 */
   diagnostic?: ServiceDiagnosticNotice | null;
   /** 主机连接信息（收起态显示居中 7px 圆点，展开态显示左下 HostSwitcher）。 */
@@ -668,6 +730,7 @@ export function ProviderQuotaTrigger({
   providers,
   activeProviderId,
   displayMode = 'remaining',
+  loading = false,
   diagnostic = null,
   host,
   dndEnabled = false,
@@ -697,6 +760,7 @@ export function ProviderQuotaTrigger({
       providers={providers}
       activeProviderId={activeProviderId}
       displayMode={displayMode}
+      loading={loading}
       active={quotaActive}
       nowMsOverride={nowMsOverride}
       onClick={onQuotaClick}

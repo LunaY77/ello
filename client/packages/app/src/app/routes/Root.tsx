@@ -151,6 +151,7 @@ import {
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
+import { countPanes } from '@/store/workbench-layout';
 import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 import { cn } from '@/utils/cn';
 
@@ -1537,6 +1538,14 @@ export default function RootRoute() {
       };
     }, [pendingCloseTerminal, resolvedSpaceKey, terminalRuntimeIndex]);
 
+  const activePaneCount = useMemo(() => {
+    if (!showingForegroundSession || !activeSpace || !routeSessionId) {
+      return 1;
+    }
+    const layout = activeSpace.layoutsBySessionId[routeSessionId];
+    return layout ? countPanes(layout) : 1;
+  }, [activeSpace, routeSessionId, showingForegroundSession]);
+
   const activeProviderId =
     resolvedForegroundSession?.harness_id ??
     activeFloorBot?.default_harness_id ??
@@ -1597,6 +1606,7 @@ export default function RootRoute() {
               bots={allBots}
               sessions={allSessions}
               allSessionsLoaded={!sessionsPending}
+              paneCount={activePaneCount}
               lockExpanded={quotaPopoverOpen}
               onAnimationTransition={(phase) => {
                 setSidebarAnimating(phase === 'start');

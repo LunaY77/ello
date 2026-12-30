@@ -8,7 +8,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -342,8 +342,14 @@ function createMockChromeApi(data: {
 
 describe('LiveAppSidebar & LiveTopBar', () => {
   const originalDesktop = window.elloDesktop;
+  const originalInnerWidth = window.innerWidth;
 
   beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
     resetPrefsState();
     resetOverlaysState();
     resetNavHistoryState();
@@ -359,6 +365,11 @@ describe('LiveAppSidebar & LiveTopBar', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: originalInnerWidth,
+    });
     if (originalDesktop === undefined) {
       delete (window as { elloDesktop?: ElloDesktopBridge }).elloDesktop;
     } else {
@@ -538,18 +549,21 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       { api },
     );
 
-    // 1. 等待真实查询落地：去重后仅 2 条 Needs you，主控名称零 @ 前缀
+    // 1. 等待真实查询落地：去重后仅 2 条 Needs you（单行启动条展示「2 项」），主控名称零 @ 前缀
     expect(
       await screen.findByTestId('chrome-needs-you-count'),
-    ).toHaveTextContent('2');
+    ).toHaveTextContent('2 项');
     const leadRow = screen.getByTestId('chrome-bot-row-bot-lead');
     expect(leadRow).toHaveTextContent('主控');
     expect(leadRow.textContent).not.toContain('@');
 
-    // 2. 仅露出活态会话（waiting_for_user / running），静默未读与空闲历史收进 /b/:botId
+    // 2. 仅露出活态会话（waiting_for_user / running），静默未读与空闲历史不撑爆侧栏
     expect(
       screen.getByTestId('chrome-bot-session-sess-lead-needs-you'),
     ).toHaveTextContent('排期评审会');
+    expect(
+      screen.getByTestId('chrome-bot-session-dot-sess-lead-needs-you'),
+    ).toHaveAttribute('data-dot-tone', 'amber');
     expect(
       screen.queryByTestId('chrome-bot-session-sess-lead-quiet-unread'),
     ).not.toBeInTheDocument();
@@ -563,14 +577,14 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       screen.queryByTestId('chrome-bot-session-sess-fe-closed-idle'),
     ).not.toBeInTheDocument();
 
-    // 2b. 点击 Bot 折叠钮持久化至 prefs.sidebarCollapsedBotIds，并切出汇总未读与摘要胶囊
+    // 2b. 点击 Bot 折叠钮持久化至 prefs.sidebarCollapsedBotIds，并切出阻塞待拍板微丸（不显示原始未读计数）
     await user.click(screen.getByTestId('chrome-bot-collapse-bot-lead'));
     expect(getPrefsState().sidebarCollapsedBotIds).toContain('bot-lead');
     expect(
       screen.queryByTestId('chrome-bot-session-sess-lead-needs-you'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('chrome-bot-unread-bot-lead')).toHaveTextContent(
-      '3',
+    expect(screen.getByTestId('chrome-bot-pending-bot-lead')).toHaveTextContent(
+      '1',
     );
     await user.click(screen.getByTestId('chrome-bot-collapse-bot-lead'));
     expect(getPrefsState().sidebarCollapsedBotIds).not.toContain('bot-lead');
@@ -593,15 +607,30 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       'Quota Mini',
     );
 
-    // 5. 切回展开并验证新建 Bot / 任务中心 / 设置 / 点击 Needs you 唤起 Deck / 点击子会话跳转
+    // 5. 切回展开并验证新建 Bot / 单行待办条唤起 Deck / 点 Bot 直达活跃会话 / + 与 ⚙ 动作
     act(() => {
       getPrefsActions().setSidebarCollapsed(false);
     });
     await user.click(screen.getByTestId('chrome-create-bot'));
     expect(getOverlaysState().dialog).toBe('new-bot');
 
-    await user.click(screen.getByTestId('chrome-needs-you-row-work_item:wi-1'));
+    await user.click(screen.getByTestId('chrome-attn-launcher'));
     expect(getOverlaysState().deck?.itemId).toBe('wi-1');
+
+    // 点击 Bot 行直接路由至其最近活跃会话（绝不跳 /b/:botId 中转厅）
+    await user.click(screen.getByTestId('chrome-bot-row-bot-lead'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/s/sess-lead-needs-you',
+    );
+
+    // 点击 Bot 行右侧 + 新建并行话题，点击 ⚙ 进入 /b/:botId 档案配置页
+    await user.click(screen.getByTestId('chrome-bot-new-session-bot-lead'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent('/new');
+
+    await user.click(screen.getByTestId('chrome-bot-profile-bot-lead'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/b/bot-lead',
+    );
 
     await user.click(screen.getByTestId('chrome-nav-tasks'));
     expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
@@ -621,7 +650,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     );
   });
 
-  it('connects against real FakeBackend ApiClient, opens host switcher with balanced native browser occlusion, and omits duplicate sidebar create-group/theme controls', async () => {
+  it('connects against real FakeBackend ApiClient, opens host switcher with balanced native browser occlusion, and cycles theme via footer button', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const api = new ApiClient(
@@ -636,7 +665,19 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(botRows.length).toBeGreaterThan(0);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     expect(screen.queryByTestId('chrome-create-group')).toBeNull();
-    expect(screen.queryByTestId('chrome-toggle-theme')).toBeNull();
+
+    // 底部主题切换按钮支持 light -> dark -> system 一键循环
+    const themeBtn = screen.getByTestId('chrome-toggle-theme');
+    act(() => {
+      getPrefsActions().setTheme('light');
+    });
+    expect(themeBtn).toHaveAttribute('data-theme-mode', 'light');
+    await user.click(themeBtn);
+    expect(getPrefsState().theme).toBe('dark');
+    await user.click(themeBtn);
+    expect(getPrefsState().theme).toBe('system');
+    await user.click(themeBtn);
+    expect(getPrefsState().theme).toBe('light');
 
     // 1. 打开主机切换器弹层 -> 遮罩计数 +1，Escape 关闭 -> 严格归零
     await user.click(screen.getByTestId('chrome-host-switcher'));
@@ -656,6 +697,85 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('auto-collapses sidebar at <1180px and at <1440px with >=3 panes, respects in-band manual toggle, and re-evaluates across breakpoints', () => {
+    const setViewport = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: width,
+      });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    };
+
+    let setPaneCountExternal!: (next: number) => void;
+    function ResponsiveHarness() {
+      const [paneCount, setPaneCount] = useState(1);
+      setPaneCountExternal = setPaneCount;
+      return (
+        <div className="flex">
+          <LiveAppSidebar
+            bots={[]}
+            folders={[]}
+            sessions={[]}
+            paneCount={paneCount}
+          />
+          <LiveTopBar bots={[]} sessions={[]} hasLeadingSidebar />
+        </div>
+      );
+    }
+
+    renderInChromeProviders(<ResponsiveHarness />);
+
+    const sidebar = screen.getByTestId('chrome-sidebar');
+    // >= 1440px 默认展开 260px
+    expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
+    expect(sidebar.className).toContain('w-[260px]');
+
+    // 缩至 1280px（1..2 格仍展开），切到 3 格自动收起为 56px 窄轨
+    setViewport(1280);
+    expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
+
+    act(() => {
+      setPaneCountExternal(3);
+    });
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'collapsed',
+    );
+    expect(screen.getByTestId('chrome-sidebar').className).toContain(
+      'w-[56px]',
+    );
+
+    // 当前断点区间内手动点击 TopBar Toggle 展开，尊重用户选择不立刻反弹
+    fireEvent.click(screen.getByTestId('chrome-toggle-sidebar'));
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'pinned',
+    );
+
+    // 跨越断点到 <1180px（如 960px）自动重评收起为 56px 窄轨
+    setViewport(960);
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'collapsed',
+    );
+    expect(screen.getByTestId('chrome-sidebar').className).toContain(
+      'w-[56px]',
+    );
+
+    // 回到 >=1440px 自动重评恢复展开 260px
+    setViewport(1500);
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'pinned',
+    );
+    expect(screen.getByTestId('chrome-sidebar').className).toContain(
+      'w-[260px]',
+    );
   });
 
   it('maintains balanced native browser occlusion during sidebar hover-peek lifecycle and keyboard arrow navigation', () => {

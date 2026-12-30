@@ -5,20 +5,74 @@ import type { LocalizedText } from '@/lib/i18n';
 /** 全站顶部 Chrome 统一高度（px），侧栏顶带与主顶栏齐平（垂直中轴 y = 22px）。 */
 export const CHROME_TOP_HEIGHT = 44;
 
-/** 推开式侧栏收起宽度（px），与 macOS 红绿灯（x: 12..64px）保持 8px 净留白。 */
-export const SIDEBAR_COLLAPSED_WIDTH = 72;
+/** 收起态紧凑窄轨宽度（px），悬停时不改变 DOM 布局占位。 */
+export const SIDEBAR_COLLAPSED_WIDTH = 56;
 
-/** 推开式侧栏展开宽度（px），与设置目录态保持单轨等宽。 */
-export const SIDEBAR_EXPANDED_WIDTH = 272;
+/** 展开态左侧栏宽度（px），与独立悬浮卡片保持等宽。 */
+export const SIDEBAR_EXPANDED_WIDTH = 260;
 
-/** 侧栏悬停临时展开延迟（ms）。 */
-export const SIDEBAR_HOVER_OPEN_DELAY_MS = 110;
+/** 侧栏窄轨（56px）与独立悬浮卡片（left: 64px）之间的水平呼吸缝（px）。 */
+export const SIDEBAR_FLOATING_GAP = 8;
 
-/** 侧栏悬停离开收回延迟（ms）。 */
-export const SIDEBAR_HOVER_CLOSE_DELAY_MS = 220;
+/** 独立悬浮卡片固定左偏移（px）：`56px + 8px = 64px`。 */
+export const SIDEBAR_FLOATING_LEFT =
+  SIDEBAR_COLLAPSED_WIDTH + SIDEBAR_FLOATING_GAP;
 
-/** 侧栏推开展收动画时长（ms），曲线复用 `--ease-drawer`。 */
-export const SIDEBAR_TRANSITION_MS = 240;
+/** 独立悬浮卡片宽度（px）。 */
+export const SIDEBAR_FLOATING_CARD_WIDTH = SIDEBAR_EXPANDED_WIDTH;
+
+/** 侧栏窄轨悬停触发独立悬浮卡片延迟（ms）。 */
+export const SIDEBAR_HOVER_OPEN_DELAY_MS = 90;
+
+/** 指针离开窄轨、桥接热区与悬浮卡片后的收回延迟（ms）。 */
+export const SIDEBAR_HOVER_CLOSE_DELAY_MS = 160;
+
+/** 独立悬浮卡片纯淡入淡出过渡时长（ms）。 */
+export const SIDEBAR_TRANSITION_MS = 130;
+
+/** 窄视口自动收起侧栏断点（px）：`< 1180px` 自动收起为 `56px` 窄轨。 */
+export const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1180;
+
+/** 中屏多分屏自动收起断点（px）：`< 1440px` 且工作台面板数 `>= 3` 自动收起为 `56px` 窄轨。 */
+export const SIDEBAR_MULTI_PANE_COLLAPSE_WIDTH = 1440;
+
+/** 触发中屏自动收起的工作台最小分屏面板数。 */
+export const SIDEBAR_MULTI_PANE_THRESHOLD = 3;
+
+/** 响应式自动收起断点区间标识。 */
+export type SidebarBreakpointBand = 'narrow' | 'medium-crowded' | 'wide';
+
+/** 根据视口宽度与当前工作台分屏面板数计算所处响应式断点区间。 */
+export function classifySidebarBreakpoint(
+  viewportWidth: number,
+  paneCount: number,
+): SidebarBreakpointBand {
+  if (viewportWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH) {
+    return 'narrow';
+  }
+  if (
+    viewportWidth < SIDEBAR_MULTI_PANE_COLLAPSE_WIDTH &&
+    paneCount >= SIDEBAR_MULTI_PANE_THRESHOLD
+  ) {
+    return 'medium-crowded';
+  }
+  return 'wide';
+}
+
+/** 判断给定视口宽度与分屏面板数下左侧栏是否应自动收起为 `56px` 紧凑窄轨。 */
+export function shouldAutoCollapseSidebar(
+  viewportWidth: number,
+  paneCount: number,
+): boolean {
+  return classifySidebarBreakpoint(viewportWidth, paneCount) !== 'wide';
+}
+
+/** 在 Light / Dark / System 三态间一键循环切换主题。 */
+export function cycleThemeMode(current: ThemeMode): ThemeMode {
+  if (current === 'light') return 'dark';
+  if (current === 'dark') return 'system';
+  return 'light';
+}
 
 /** 「等你处理」区默认最多展示条数，超出部分折叠为「还有 N 项」。 */
 export const NEEDS_YOU_MAX_VISIBLE = 4;
@@ -35,9 +89,9 @@ export type SidebarMode = 'workspace' | 'settings';
 
 /**
  * 侧栏三态：
- * - `collapsed`: 收起态（72px），Toggle Sidebar 位于主顶栏最左；
- * - `hover-peek`: 悬停临时展开态（272px，未固定），Toggle Sidebar 位于侧栏顶栏最右（空心图标）；
- * - `pinned`: 固定展开态（272px，已固定），Toggle Sidebar 位于侧栏顶栏最右（实心左侧槽图标）。
+ * - `collapsed`: 收起态（56px 紧凑窄轨），Toggle Sidebar 位于主顶栏最左；
+ * - `hover-peek`: 收起态窄轨（56px DOM 占位严格不变）+ 右侧 `left: 64px` 独立悬浮卡片展开态；
+ * - `pinned`: 固定展开态（260px），Toggle Sidebar 位于侧栏顶栏最右（实心左侧槽图标）。
  */
 export type SidebarVisualState = 'collapsed' | 'hover-peek' | 'pinned';
 
@@ -121,6 +175,9 @@ export interface SidebarBotSession {
   id: string;
   title: string | LocalizedText;
   status?: SidebarBotStatus;
+  /** 存在未读新回复时置为 `true`（渲染层仅以 6px 静冷蓝圆点表达，绝不渲染原始序列号差值气泡）。 */
+  unread?: boolean;
+  /** 可选数字输入：仅作为未读圆点真值回退，渲染层绝不输出未读数字气泡。 */
   unreadCount?: number;
   /** 若由其他 Bot 委派/交接投递，记录源 Bot 纯名（零 `@` 前缀）。 */
   delegatedFromBotName?: string | null;
@@ -138,13 +195,19 @@ export interface SidebarBot {
   /** 最近活跃相对时间（如 `刚刚` / `2m` / `12m`）。 */
   lastActivityTime?: string | LocalizedText;
   status?: SidebarBotStatus;
-  /** 该 Bot 下当前待处理事项数（用于分组折叠态与角标汇总展示）。 */
+  /** 当前活跃运行数（`> 0` 时头像外圈渲染 `1.5px` 专属色细环）。 */
+  activeRunCount?: number;
+  /** 该 Bot 下当前阻塞待拍板事项数（折叠态与顶导角标唯一计数口径）。 */
   pendingCount?: number;
-  /** 该 Bot 下当前未静音未读会话数。 */
+  /** 该 Bot 下当前未静音未读会话数（仅用于派生无数字蓝圆点，不输出数字微丸）。 */
   unreadCount?: number;
   /** 所属分组 ID；为 `null` 或 `undefined` 时归入顶层未分组列表。 */
   groupId?: string | null;
   unread?: boolean;
+  /** 点击侧栏 Bot 行一步直达的目标会话 ID（优先活跃会话，次选最近有消息会话，再回退主对话）。 */
+  latestSessionId?: string | null;
+  /** Bot 关联主对话 ID（兜底直达干净对话态）。 */
+  homeSessionId?: string | null;
   /** 可选活态子会话列表（当前打开 / Needs you / 运行中，硬上限 3 条）。 */
   activeSessions?: readonly SidebarBotSession[];
   /** 超出单 Bot 露出硬上限的其余活态会话条数。 */
@@ -224,16 +287,22 @@ export interface AppSidebarProps {
   /** 顶部全局导航当前激活项。 */
   activeNavId?: SidebarNavItemId | null;
   onSelectNav?: (id: SidebarNavItemId) => void;
-  /** 「等你处理」待办列表（空数组时整块不渲染，超过 4 条自动截断并显示「还有 N 项」）。 */
+  /** 「等你拍板」待办列表（空数组时整块不渲染；展开态与独立悬浮卡均收敛为单行启动条）。 */
   needsYouItems?: readonly NeedsYouItem[];
   onSelectNeedsYou?: (item: NeedsYouItem) => void;
   onViewAllNeedsYou?: () => void;
+  /** 点击侧栏单行「等你拍板 · [一叠 ⌘⇧D]」启动条时的直达回调（缺省回退 `onViewAllNeedsYou`）。 */
+  onOpenDeck?: () => void;
   /** 未分组 Bot 列表。 */
   ungroupedBots?: readonly SidebarBot[];
   /** 可折叠 Bot 分组列表（折叠态仍保留成员头像叠层与待处理计数）。 */
   groups?: readonly BotGroup[];
   activeBotId?: string | null;
   onSelectBot?: (bot: SidebarBot) => void;
+  /** 点击 Bot 行 hover 右侧 `+` 按钮新建并行话题回调。 */
+  onCreateBotSession?: (bot: SidebarBot) => void;
+  /** 点击 Bot 行 hover 右侧 `⚙` 按钮进入 Bot 档案与配置页回调。 */
+  onOpenBotProfile?: (bot: SidebarBot) => void;
   /** 点击 Bot 下方的活跃/跨 Bot 子会话行时的回调。 */
   onSelectSession?: (session: SidebarBotSession, bot: SidebarBot) => void;
   /** 受控已折叠活态会话列表的 Bot ID 集合（未传时组件内部非受控管理）。 */

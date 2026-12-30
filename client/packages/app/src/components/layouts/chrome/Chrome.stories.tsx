@@ -129,14 +129,14 @@ const SAMPLE_UNGROUPED_BOTS: readonly SidebarBot[] = [
         id: 'sess-lead-1',
         title: { zh: '连接器拆分评审', en: 'Connector split review' },
         status: 'needs_you',
-        unreadCount: 2,
+        unread: true,
         active: true,
       },
       {
         id: 'sess-lead-2',
         title: { zh: '双端契约巡检', en: 'Dual-end contract check' },
         status: 'running',
-        unreadCount: 1,
+        unread: true,
       },
       {
         id: 'sess-lead-3',
@@ -186,7 +186,7 @@ const SAMPLE_GROUPS: readonly BotGroup[] = [
             title: { zh: '侧栏对齐检查', en: 'Sidebar axis audit' },
             status: 'running',
             delegatedFromBotName: '主控',
-            unreadCount: 2,
+            unread: true,
           },
           {
             id: 'sess-fe-2',
@@ -1446,12 +1446,54 @@ export const ActiveSummaryAndCollapsedBots: Story = {
             isMac
           />
           <main className="flex flex-1 flex-col gap-3 rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
-            Expanded live tree (single-highlight on active child, guide rail at
-            x=36px, overflow jump) alongside collapsed Bot summary pills and
-            TopBar single + button with reconnecting indicator.
+            Expanded live tree with single-line pending launcher, denoised 6px
+            semantic dots, bot accent rail, and footer theme switch.
           </main>
         </div>
       </WindowFrame>
     );
   },
+};
+
+export const DetachedFloatingRail: Story = {
+  render: () => (
+    <WindowFrame
+      botAvatar="preset:lead"
+      showTrafficLights
+      width={1180}
+      height={680}
+    >
+      <AppSidebar
+        pinned={false}
+        hoverPeek
+        needsYouItems={SAMPLE_NEEDS_YOU}
+        ungroupedBots={SAMPLE_UNGROUPED_BOTS}
+        groups={SAMPLE_GROUPS}
+        activeBotId="bot-lead"
+        themeMode="dark"
+        quotaSlot={(ctx) => <QuotaSlotStub {...ctx} />}
+        host={{
+          id: 'local',
+          label: { zh: '本机服务', en: 'Local service' },
+          status: 'online',
+        }}
+        simulateMacTrafficLights
+        isMac
+      />
+      <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
+        <TopBar
+          sidebarVisualState="hover-peek"
+          canGoBack
+          canGoForward={false}
+          zoomLevel="all-bots"
+          backgroundProcessCount={2}
+          isMac
+        />
+        <main className="flex flex-1 flex-col gap-3 rounded-paper bg-paper p-6 text-sm text-muted-foreground shadow-paper-lift">
+          56px compact rail with 8px breathing gap and detached 260px solid
+          floating card at left: 64px (0px horizontal shift on main stage).
+        </main>
+      </div>
+    </WindowFrame>
+  ),
 };

@@ -19,13 +19,17 @@ import {
 } from './chrome-live-queries';
 import { setChromeHoverPeek, useChromeHoverPeek } from './chrome-shell-state';
 import {
+  classifySidebarBreakpoint,
+  cycleThemeMode,
   deriveSidebarVisualState,
+  shouldAutoCollapseSidebar,
   type AppSidebarProps,
   type HostStatus,
   type NeedsYouItem,
   type QuotaSlotContext,
   type SidebarBot,
   type SidebarBotSession,
+  type SidebarBreakpointBand,
   type SidebarNavItemId,
   type SidebarVisualState,
 } from './chrome-types';
@@ -66,6 +70,7 @@ import {
   usePrefsActions,
   useSidebarCollapsedBotIds,
   useSidebarPrefs,
+  useTheme,
   type SavedHostProfile,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
@@ -100,11 +105,18 @@ export interface LiveAppSidebarProps {
   onAnimationTransition?: (phase: 'start' | 'end') => void;
   onSelectNav?: (id: SidebarNavItemId) => void;
   onSelectBot?: (bot: SidebarBot) => void;
+  onCreateBotSession?: (bot: SidebarBot) => void;
+  onOpenBotProfile?: (bot: SidebarBot) => void;
   onSelectSession?: (session: SidebarBotSession, bot: SidebarBot) => void;
   onSelectNeedsYou?: (item: NeedsYouItem) => void;
   onViewAllNeedsYou?: () => void;
+  onOpenDeck?: () => void;
   onCreateBot?: () => void;
   onOpenSettings?: () => void;
+  /** 当前工作台分屏面板数（用于 `< 1440px && paneCount >= 3` 自动收起为 `56px` 窄轨）。 */
+  paneCount?: number;
+  /** 显式关闭视口断点自动收起（默认 `false` 开启）。 */
+  disableResponsiveAutoCollapse?: boolean;
   /** 切换已保存主机书签的回调（支持同步或异步 Promise，由连接层注入）。 */
   onSwitchHostProfile?: (profile: SavedHostProfile) => void | Promise<void>;
   /** 打开添加主机流程的回调。 */
@@ -165,11 +177,16 @@ function LiveAppSidebarInner({
   onAnimationTransition,
   onSelectNav,
   onSelectBot,
+  onCreateBotSession,
+  onOpenBotProfile,
   onSelectSession,
   onSelectNeedsYou,
   onViewAllNeedsYou,
+  onOpenDeck,
   onCreateBot,
   onOpenSettings,
+  paneCount = 1,
+  disableResponsiveAutoCollapse = false,
   onSwitchHostProfile,
   onAddHost,
   probeFetchOverride,
@@ -190,6 +207,7 @@ function LiveAppSidebarInner({
   const collapsedFolderIds = useCollapsedFolderIds();
   const collapsedBotIds = useSidebarCollapsedBotIds();
   const dndActive = useIsDndActive();
+  const themeMode = useTheme();
   const hostProfiles = useHostProfiles();
   const activeHostProfile = useActiveHostProfile();
   const prefsActions = usePrefsActions();
@@ -198,8 +216,104 @@ function LiveAppSidebarInner({
   const deckOverlay = useDeckOverlay();
   const overlaysActions = useOverlaysActions();
 
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  const breakpointBand: SidebarBreakpointBand = classifySidebarBreakpoint(
+    viewportWidth,
+    paneCount,
+  );
+  const autoCollapseActive =
+    !disableResponsiveAutoCollapse &&
+    shouldAutoCollapseSidebar(viewportWidth, paneCount);
+
+  const [manualBandOverride, setManualBandOverride] = useState<{
+    band: SidebarBreakpointBand;
+    pinned: boolean;
+  } | null>(null);
+  const [prevBreakpointBand, setPrevBreakpointBand] =
+    useState<SidebarBreakpointBand>(breakpointBand);
+  const lastAutoAppliedCollapsedRef = useRef<boolean | null>(null);
+  const prevPrefsCollapsedRef = useRef<boolean>(sidebarPrefs.collapsed);
+
+  if (prevBreakpointBand !== breakpointBand) {
+    setPrevBreakpointBand(breakpointBand);
+    if (manualBandOverride !== null) {
+      setManualBandOverride(null);
+    }
+  }
+
+  // 监测来自 TopBar 按钮或 ⌘B 快捷键的外部 prefs.sidebar.collapsed 切换，将其记为当前断点区间内的用户手动选择。
+  useEffect(() => {
+    if (controlledPinned !== undefined || disableResponsiveAutoCollapse) {
+      prevPrefsCollapsedRef.current = sidebarPrefs.collapsed;
+      return;
+    }
+    if (prevPrefsCollapsedRef.current === sidebarPrefs.collapsed) return;
+    prevPrefsCollapsedRef.current = sidebarPrefs.collapsed;
+    if (lastAutoAppliedCollapsedRef.current === sidebarPrefs.collapsed) {
+      lastAutoAppliedCollapsedRef.current = null;
+      return;
+    }
+    setManualBandOverride({
+      band: breakpointBand,
+      pinned: !sidebarPrefs.collapsed,
+    });
+  }, [
+    breakpointBand,
+    controlledPinned,
+    disableResponsiveAutoCollapse,
+    sidebarPrefs.collapsed,
+  ]);
+
+  // 跨越断点时自动重评并同步 prefs（窄窗/拥挤多分屏自动收起，回到宽窗自动恢复展开）。
+  const prevEffectBandRef = useRef<SidebarBreakpointBand>(breakpointBand);
+  useEffect(() => {
+    if (controlledPinned !== undefined || disableResponsiveAutoCollapse) return;
+    const prevBand = prevEffectBandRef.current;
+    if (prevBand !== breakpointBand) {
+      prevEffectBandRef.current = breakpointBand;
+      const targetCollapsed = breakpointBand !== 'wide';
+      if (sidebarPrefs.collapsed !== targetCollapsed) {
+        lastAutoAppliedCollapsedRef.current = targetCollapsed;
+        prefsActions.setSidebarCollapsed(targetCollapsed);
+      }
+      return;
+    }
+    // 首帧在窄视口或拥挤多分屏下自动收起至 56px 窄轨
+    if (autoCollapseActive && !sidebarPrefs.collapsed && !manualBandOverride) {
+      lastAutoAppliedCollapsedRef.current = true;
+      prefsActions.setSidebarCollapsed(true);
+    }
+  }, [
+    autoCollapseActive,
+    breakpointBand,
+    controlledPinned,
+    disableResponsiveAutoCollapse,
+    manualBandOverride,
+    prefsActions,
+    sidebarPrefs.collapsed,
+  ]);
+
   const sharedHoverPeek = useChromeHoverPeek();
-  const pinned = controlledPinned ?? !sidebarPrefs.collapsed;
+  const effectiveAutoPinned =
+    manualBandOverride !== null && manualBandOverride.band === breakpointBand
+      ? manualBandOverride.pinned
+      : autoCollapseActive
+        ? false
+        : !sidebarPrefs.collapsed;
+  const pinned = controlledPinned ?? effectiveAutoPinned;
   const hoverPeek = controlledHoverPeek ?? sharedHoverPeek;
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
@@ -367,11 +481,12 @@ function LiveAppSidebarInner({
     (nextPinned: boolean) => {
       setChromeHoverPeek(false);
       if (controlledPinned === undefined) {
+        setManualBandOverride({ band: breakpointBand, pinned: nextPinned });
         prefsActions.setSidebarCollapsed(!nextPinned);
       }
       onPinnedChange?.(nextPinned);
     },
-    [controlledPinned, onPinnedChange, prefsActions],
+    [breakpointBand, controlledPinned, onPinnedChange, prefsActions],
   );
 
   const handleHoverPeekChange = useCallback(
@@ -412,9 +527,36 @@ function LiveAppSidebarInner({
         onSelectBot(bot);
         return;
       }
-      navigateHref(paths.bot.getHref(bot.id));
+      const targetSessionId = bot.latestSessionId ?? bot.homeSessionId ?? null;
+      if (targetSessionId) {
+        navigateHref(paths.session.getHref(targetSessionId));
+        return;
+      }
+      navigateHref(paths.newChat.getHref(bot.id));
     },
     [navigateHref, onSelectBot],
+  );
+
+  const handleCreateBotSession = useCallback(
+    (bot: SidebarBot) => {
+      if (onCreateBotSession) {
+        onCreateBotSession(bot);
+        return;
+      }
+      navigateHref(paths.newChat.getHref(bot.id));
+    },
+    [navigateHref, onCreateBotSession],
+  );
+
+  const handleOpenBotProfile = useCallback(
+    (bot: SidebarBot) => {
+      if (onOpenBotProfile) {
+        onOpenBotProfile(bot);
+        return;
+      }
+      navigateHref(paths.bot.getHref(bot.id));
+    },
+    [navigateHref, onOpenBotProfile],
   );
 
   const handleSelectSession = useCallback(
@@ -454,6 +596,38 @@ function LiveAppSidebarInner({
       overlaysActions,
     ],
   );
+
+  const handleOpenDeck = useCallback(() => {
+    if (onOpenDeck) {
+      onOpenDeck();
+      return;
+    }
+    const firstWorkItemId = attention.workItemQueueOrder[0];
+    if (firstWorkItemId) {
+      overlaysActions.openDeckItem(
+        firstWorkItemId,
+        attention.workItemQueueOrder,
+      );
+      return;
+    }
+    const firstItem = attention.items[0];
+    if (firstItem?.sessionId) {
+      navigateHref(paths.session.getHref(firstItem.sessionId));
+      return;
+    }
+    if (onViewAllNeedsYou) {
+      onViewAllNeedsYou();
+      return;
+    }
+    navigateHref(paths.missionControl.getHref());
+  }, [
+    attention.items,
+    attention.workItemQueueOrder,
+    navigateHref,
+    onOpenDeck,
+    onViewAllNeedsYou,
+    overlaysActions,
+  ]);
 
   const handleViewAllNeedsYou = useCallback(() => {
     if (onViewAllNeedsYou) {
@@ -544,6 +718,10 @@ function LiveAppSidebarInner({
       untilIso: null,
     });
   }, [dndActive, prefsActions]);
+
+  const handleToggleTheme = useCallback(() => {
+    prefsActions.setTheme(cycleThemeMode(themeMode));
+  }, [prefsActions, themeMode]);
 
   const handleOpenSettings = useCallback(() => {
     if (onOpenSettings) {
@@ -757,10 +935,13 @@ function LiveAppSidebarInner({
       needsYouItems={attention.items}
       onSelectNeedsYou={handleSelectNeedsYou}
       onViewAllNeedsYou={handleViewAllNeedsYou}
+      onOpenDeck={handleOpenDeck}
       ungroupedBots={workspace.ungroupedBots}
       groups={workspace.groups}
       activeBotId={activeBotId}
       onSelectBot={handleSelectBot}
+      onCreateBotSession={handleCreateBotSession}
+      onOpenBotProfile={handleOpenBotProfile}
       onSelectSession={handleSelectSession}
       collapsedBotIds={collapsedBotIds}
       onToggleBotCollapsed={handleToggleBotCollapsed}
@@ -770,13 +951,16 @@ function LiveAppSidebarInner({
       host={{
         id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
         label:
-          resolvedHostProfile?.name ?? pick({ zh: '本机', en: 'This Mac' }),
+          resolvedHostProfile?.name ??
+          pick({ zh: '本机服务', en: 'Local service' }),
         status: activeHostStatus,
       }}
       hostMenuOpen={hostMenuOpen}
       hostSlot={renderHostSlot}
       dndEnabled={dndActive}
       onToggleDnd={handleToggleDnd}
+      themeMode={themeMode}
+      onToggleTheme={handleToggleTheme}
       onOpenSettings={handleOpenSettings}
       simulateMacTrafficLights={simulateMacTrafficLights}
       isMac={isMac}

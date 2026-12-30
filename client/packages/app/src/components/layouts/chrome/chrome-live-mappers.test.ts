@@ -7,10 +7,16 @@ import {
   projectChromeAttention,
   projectSidebarWorkspace,
   projectTopBarRoute,
+  resolveBotDirectSessionId,
   resolveSessionOriginBotName,
   sanitizeChromeAvatarRef,
 } from './chrome-live-mappers';
-import { MAX_VISIBLE_LIVE_SESSIONS } from './chrome-types';
+import {
+  classifySidebarBreakpoint,
+  cycleThemeMode,
+  MAX_VISIBLE_LIVE_SESSIONS,
+  shouldAutoCollapseSidebar,
+} from './chrome-types';
 
 import type { Bot, InboxItem, Session, WorkItemView } from '@/lib/api';
 
@@ -846,5 +852,82 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     expect(leadView?.totalLiveSessionCount).toBe(5);
     expect(leadView?.runningSessionCount).toBe(3);
     expect(leadView?.totalSessionCount).toBe(14);
+    expect(leadView?.latestSessionId).toBe('s-active');
+  });
+
+  it('resolves direct Bot session navigation targets, breakpoint auto-collapse bands, and theme cycling', () => {
+    const bot = buildBot({
+      id: 'bot-direct',
+      name: 'Direct',
+      home_session_id: 's-home-direct',
+    });
+
+    // 1. Active live session wins first
+    expect(
+      resolveBotDirectSessionId(
+        bot,
+        [
+          buildSession({
+            id: 's-old',
+            bot_id: bot.id,
+            title: 'Old',
+            latest_seq: 10,
+            updated_at: '2026-12-23T09:50:00.000Z',
+          }),
+        ],
+        [{ id: 's-live', title: 'Live', status: 'running' }],
+      ),
+    ).toBe('s-live');
+
+    // 2. Otherwise most recently updated session with real messages wins over empty home
+    expect(
+      resolveBotDirectSessionId(
+        bot,
+        [
+          buildSession({
+            id: 's-empty',
+            bot_id: bot.id,
+            title: 'Empty',
+            latest_seq: 0,
+            updated_at: '2026-12-23T09:59:00.000Z',
+          }),
+          buildSession({
+            id: 's-msg',
+            bot_id: bot.id,
+            title: 'Messaged',
+            latest_seq: 4,
+            updated_at: '2026-12-23T09:40:00.000Z',
+          }),
+        ],
+        [],
+      ),
+    ).toBe('s-msg');
+
+    // 3. No messaged sessions -> falls back to home_session_id for clean direct chat input
+    expect(resolveBotDirectSessionId(bot, [], [])).toBe('s-home-direct');
+
+    // 4. No home_session_id and no sessions -> null (caller routes to /new?bot=...)
+    expect(
+      resolveBotDirectSessionId(
+        { id: 'bot-bare', home_session_id: '' },
+        [],
+        [],
+      ),
+    ).toBeNull();
+
+    // 5. Responsive breakpoint auto-collapse rules
+    expect(classifySidebarBreakpoint(960, 1)).toBe('narrow');
+    expect(shouldAutoCollapseSidebar(1179, 1)).toBe(true);
+    expect(classifySidebarBreakpoint(1280, 2)).toBe('wide');
+    expect(shouldAutoCollapseSidebar(1280, 2)).toBe(false);
+    expect(classifySidebarBreakpoint(1280, 3)).toBe('medium-crowded');
+    expect(shouldAutoCollapseSidebar(1280, 3)).toBe(true);
+    expect(classifySidebarBreakpoint(1440, 4)).toBe('wide');
+    expect(shouldAutoCollapseSidebar(1440, 4)).toBe(false);
+
+    // 6. Theme cycle helper
+    expect(cycleThemeMode('light')).toBe('dark');
+    expect(cycleThemeMode('dark')).toBe('system');
+    expect(cycleThemeMode('system')).toBe('light');
   });
 });

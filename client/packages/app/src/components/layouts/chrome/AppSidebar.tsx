@@ -8,10 +8,13 @@ import {
   Folder,
   FolderOpen,
   ListChecks,
+  Monitor,
+  Moon,
   Plug,
   Plus,
   Search,
   Settings,
+  Sun,
 } from 'lucide-react';
 import {
   useCallback,
@@ -19,6 +22,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -30,20 +34,21 @@ import {
   deriveSidebarVisualState,
   formatBotDisplayName,
   isImeComposingEvent,
-  NEEDS_YOU_MAX_VISIBLE,
   SIDEBAR_HOVER_CLOSE_DELAY_MS,
   SIDEBAR_HOVER_OPEN_DELAY_MS,
   SIDEBAR_TRANSITION_MS,
   sortNeedsYouItems,
   type AppSidebarProps,
   type SidebarBot,
+  type SidebarBotSession,
   type SidebarBotStatus,
   type SidebarNavItemId,
   type SidebarVisualState,
+  type ThemeMode,
 } from './chrome-types';
 import { ToggleSidebarButton } from './ToggleSidebarButton';
 
-import { BotAvatar } from '@/components/bot-avatar';
+import { BotAvatar, getAvatarHueSync } from '@/components/bot-avatar';
 import { useMacTrafficLightInset } from '@/components/layouts/use-mac-traffic-lights';
 import { Kbd } from '@/components/ui/kbd';
 import {
@@ -87,14 +92,73 @@ function isEditableControl(target: HTMLElement): boolean {
   );
 }
 
+function resolveBotAccentHue(bot: SidebarBot): number {
+  if (typeof bot.botHue === 'number' && Number.isFinite(bot.botHue)) {
+    return ((Math.round(bot.botHue) % 360) + 360) % 360;
+  }
+  return getAvatarHueSync(bot.avatar, bot.id)?.hue ?? 260;
+}
+
+function isBotRunning(bot: SidebarBot): boolean {
+  return (
+    (typeof bot.activeRunCount === 'number' && bot.activeRunCount > 0) ||
+    bot.status === 'running'
+  );
+}
+
+function resolveBotPendingCount(bot: SidebarBot): number {
+  if (typeof bot.pendingCount === 'number' && bot.pendingCount > 0) {
+    return bot.pendingCount;
+  }
+  return bot.status === 'needs_you' ? 1 : 0;
+}
+
+function hasBotUnread(bot: SidebarBot): boolean {
+  return (
+    (bot.unread ?? false) ||
+    (typeof bot.unreadCount === 'number' && bot.unreadCount > 0)
+  );
+}
+
+function hasSessionUnread(session: SidebarBotSession): boolean {
+  return (
+    (session.unread ?? false) ||
+    (typeof session.unreadCount === 'number' && session.unreadCount > 0)
+  );
+}
+
+function resolveSessionSemanticDot(
+  session: SidebarBotSession,
+): 'amber' | 'blue' | null {
+  if (session.status === 'needs_you') return 'amber';
+  if (hasSessionUnread(session)) return 'blue';
+  return null;
+}
+
+function ThemeModeIcon({
+  mode,
+  className,
+}: {
+  mode: ThemeMode;
+  className?: string;
+}) {
+  if (mode === 'light') {
+    return <Sun aria-hidden="true" className={className} />;
+  }
+  if (mode === 'dark') {
+    return <Moon aria-hidden="true" className={className} />;
+  }
+  return <Monitor aria-hidden="true" className={className} />;
+}
+
 /**
- * 推开式桌面左侧栏（收起 `72px` ↔ 展开 `272px`）：
- * - 收起与展开共享 `x = 36px` 视觉中轴（30px 头像固定 `x: 21..51px`，22px 头像 `x: 25..47px`，
- *   16px 导航图标 `x: 28..44px`，14px 分组图标 `x: 29..43px`），展收水平位移严格 `0.0px`；
- * - 顶部始终保留 `44px` macOS 红绿灯安全区（`x: 12..64px` 留白 `8px` 零碰撞）；
- * - 悬停 `110ms` 临时展开、`220ms` 移出收回，焦点进入 / 菜单展开 / 输入框聚焦 / 拖拽期间锁住不收回；
- * - 固定态点击收起后置 `suppressHoverUntilLeave`，防止指针仍停留在侧栏内时即刻重弹；
- * - 展开态在侧栏顶栏最右（`right: 10px`）渲染 `Toggle Sidebar`，收起态由 `TopBar` 承接唯一开关。
+ * 桌面左侧栏（固定展开 `260px` ↔ 收起 `56px` 紧凑窄轨 + `left: 64px` 独立悬浮卡片）：
+ * - 彻底废除推挤式 `hoverPeek`：收起态窄轨 DOM 占位恒定 `56px`，悬停窄轨满 `90ms` 后在右侧 `8px` 呼吸缝外
+ *   以 `position: fixed; left: 64px; z-index: var(--z-floating-rail)` 纯淡入淡出（`130ms opacity`）弹出 `260px` 独立圆角卡片，
+ *   右侧主工作区横向位移严格为 `0px`，并在 `56px–68px` 铺设 `12px` 透明悬停桥接热区防止斜移断触；
+ * - 展开态顶部「等你拍板」收敛为 `36px` 单行启动条（`● 等你拍板 N 项 · [一叠 ⌘⇧D]`），消除与首页聚光灯的逐字复读；
+ * - 子会话行彻底移除未读数字气泡，统一改用 `6px` 语义圆点（待拍板琥珀点 / 普通未读静冷蓝点 / 已读无点）；
+ * - 侧栏激活行配 `2px` Bot 专属色竖轨、运行中头像配 `1.5px` 专属色细环，底栏配一键 Light/Dark/System 主题切换。
  */
 export function AppSidebar({
   pinned: controlledPinned,
@@ -110,12 +174,14 @@ export function AppSidebar({
   activeNavId = null,
   onSelectNav,
   needsYouItems = [],
-  onSelectNeedsYou,
   onViewAllNeedsYou,
+  onOpenDeck,
   ungroupedBots = [],
   groups = [],
   activeBotId = null,
   onSelectBot,
+  onCreateBotSession,
+  onOpenBotProfile,
   onSelectSession,
   collapsedBotIds,
   onToggleBotCollapsed,
@@ -128,6 +194,8 @@ export function AppSidebar({
   hostSlot,
   dndEnabled = false,
   onToggleDnd,
+  themeMode = 'dark',
+  onToggleTheme,
   onOpenSettings,
   simulateMacTrafficLights,
   isMac,
@@ -139,6 +207,8 @@ export function AppSidebar({
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const mac = isMac ?? detectIsMac();
   const searchShortcut = mac ? '⌘K' : 'Ctrl+K';
+  const deckShortcut = mac ? '⌘⇧D' : 'Ctrl+Shift+D';
+  const pinShortcut = mac ? '⌘B' : 'Ctrl+B';
 
   const [uncontrolledPinned, setUncontrolledPinned] = useState(defaultPinned);
   const [uncontrolledHoverPeek, setUncontrolledHoverPeek] = useState(false);
@@ -156,6 +226,33 @@ export function AppSidebar({
     }
     return initial;
   });
+
+  const allBotsOrdered = useMemo(() => {
+    const list: SidebarBot[] = [...ungroupedBots];
+    for (const group of groups) {
+      for (const bot of group.bots) {
+        list.push(bot);
+      }
+    }
+    return list;
+  }, [groups, ungroupedBots]);
+
+  const [focusedFloatingBotId, setFocusedFloatingBotId] = useState<
+    string | null
+  >(() => activeBotId ?? allBotsOrdered[0]?.id ?? null);
+
+  const resolvedFocusedFloatingBotId = useMemo(() => {
+    if (
+      focusedFloatingBotId &&
+      allBotsOrdered.some((b) => b.id === focusedFloatingBotId)
+    ) {
+      return focusedFloatingBotId;
+    }
+    if (activeBotId && allBotsOrdered.some((b) => b.id === activeBotId)) {
+      return activeBotId;
+    }
+    return allBotsOrdered[0]?.id ?? null;
+  }, [activeBotId, allBotsOrdered, focusedFloatingBotId]);
 
   const collapsedBotIdSet = useMemo(
     () =>
@@ -184,7 +281,6 @@ export function AppSidebar({
   );
 
   const pinned = controlledPinned ?? uncontrolledPinned;
-  // 外部切换 `pinned` 时在同一次渲染内清除非受控 `hoverPeek`，防止切回非固定态时残留一帧悬停展开。
   const [prevPinnedState, setPrevPinnedState] = useState(pinned);
   if (prevPinnedState !== pinned) {
     setPrevPinnedState(pinned);
@@ -194,14 +290,17 @@ export function AppSidebar({
   }
 
   const hoverPeek = controlledHoverPeek ?? uncontrolledHoverPeek;
-
   const visualState: SidebarVisualState = deriveSidebarVisualState(
     pinned,
     hoverPeek,
   );
-  const isExpanded = visualState !== 'collapsed';
+  // 展开态仅在 pinned === true 时占 260px；收起态无论独立悬浮卡是否打开均严格保持 56px 窄轨占位。
+  const isExpanded = pinned;
+  const floatingOpen = !pinned && hoverPeek;
 
   const sidebarRef = useRef<HTMLElement | null>(null);
+  const floatingCardRef = useRef<HTMLDivElement | null>(null);
+  const floatingScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -215,7 +314,7 @@ export function AppSidebar({
   const focusWithinRef = useRef(false);
   const draggingRef = useRef(false);
   const prevPinnedEffectRef = useRef(pinned);
-  const prevExpandedRef = useRef(isExpanded);
+  const prevVisualStateRef = useRef(visualState);
   const animationActiveRef = useRef(false);
   const lastReportedVisualStateRef = useRef<SidebarVisualState>(visualState);
   const onAnimationTransitionRef = useRef(onAnimationTransition);
@@ -278,6 +377,14 @@ export function AppSidebar({
     }
   }, []);
 
+  const containsSurfaceNode = useCallback((node: Node | null): boolean => {
+    if (!node) return false;
+    return Boolean(
+      sidebarRef.current?.contains(node) ||
+      floatingCardRef.current?.contains(node),
+    );
+  }, []);
+
   /** 判断当前是否存在任何锁展守卫（外部锁定、主机菜单打开、键盘焦点/输入控件聚焦、子菜单展开或正在拖拽）。 */
   const hasActiveCollapseGuard = useCallback((): boolean => {
     if (lockExpanded || hostMenuOpen || draggingRef.current) {
@@ -286,24 +393,26 @@ export function AppSidebar({
     if (focusWithinRef.current) {
       return true;
     }
-    const root = sidebarRef.current;
-    if (!root) return false;
     const activeEl =
       typeof document !== 'undefined' ? document.activeElement : null;
-    if (activeEl instanceof HTMLElement && root.contains(activeEl)) {
+    if (activeEl instanceof HTMLElement && containsSurfaceNode(activeEl)) {
       if (isEditableControl(activeEl)) {
         return true;
       }
     }
-    if (
-      root.querySelector(
-        '[aria-expanded="true"][aria-haspopup], [data-state="open"][data-slot="popover-trigger"]',
-      ) !== null
-    ) {
-      return true;
+    const roots = [sidebarRef.current, floatingCardRef.current];
+    for (const root of roots) {
+      if (
+        root?.querySelector(
+          '[aria-expanded="true"][aria-haspopup], [data-state="open"][data-slot="popover-trigger"]',
+        ) !== null &&
+        root !== null
+      ) {
+        return true;
+      }
     }
     return false;
-  }, [hostMenuOpen, lockExpanded]);
+  }, [containsSurfaceNode, hostMenuOpen, lockExpanded]);
 
   const scheduleClose = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -371,10 +480,10 @@ export function AppSidebar({
     pinned,
   ]);
 
-  // 宽变化触发原生浏览器冻结帧钩子，确保 start/end 在减动效、cancel 与卸载下严格成对释放。
+  // 视觉状态切换（固定展开切换 / 独立悬浮卡淡入淡出）时成对通知外部冻结帧钩子。
   useEffect(() => {
-    if (prevExpandedRef.current === isExpanded) return;
-    prevExpandedRef.current = isExpanded;
+    if (prevVisualStateRef.current === visualState) return;
+    prevVisualStateRef.current = visualState;
     if (!animationActiveRef.current) {
       animationActiveRef.current = true;
       onAnimationTransitionRef.current?.('start');
@@ -392,10 +501,10 @@ export function AppSidebar({
     }
     animationFallbackTimerRef.current = setTimeout(() => {
       releaseAnimation();
-    }, SIDEBAR_TRANSITION_MS + 80);
-  }, [isExpanded, releaseAnimation]);
+    }, SIDEBAR_TRANSITION_MS + 60);
+  }, [releaseAnimation, visualState]);
 
-  // 外部守卫（lockExpanded / hostMenuOpen）释放时，若指针已离开且未固定则延时收回。
+  // 外部守卫（lockExpanded / hostMenuOpen）释放时，若指针已离开且未固定则延时收回悬浮卡片。
   useEffect(() => {
     if (
       !lockExpanded &&
@@ -416,13 +525,13 @@ export function AppSidebar({
     scheduleClose,
   ]);
 
-  // 触屏点击侧栏外部时收回临时展开态。
+  // 触屏点击侧栏与悬浮卡外部时收回独立悬浮卡片。
   useEffect(() => {
     if (!hoverPeek || pinned) return;
     const handleDocumentPointerDown = (event: PointerEvent) => {
-      const root = sidebarRef.current;
-      if (!root) return;
-      if (event.target instanceof Node && root.contains(event.target)) return;
+      if (event.target instanceof Node && containsSurfaceNode(event.target)) {
+        return;
+      }
       if (hasActiveCollapseGuard()) return;
       pointerInsideRef.current = false;
       clearTimers();
@@ -432,7 +541,14 @@ export function AppSidebar({
     return () => {
       document.removeEventListener('pointerdown', handleDocumentPointerDown);
     };
-  }, [clearTimers, hasActiveCollapseGuard, hoverPeek, pinned, setHoverPeek]);
+  }, [
+    clearTimers,
+    containsSurfaceNode,
+    hasActiveCollapseGuard,
+    hoverPeek,
+    pinned,
+    setHoverPeek,
+  ]);
 
   // 组件卸载时彻底清理所有定时器并成对释放进行中的冻结帧，杜绝泄漏。
   useEffect(
@@ -443,7 +559,7 @@ export function AppSidebar({
     [clearTimers, releaseAnimation],
   );
 
-  const handlePointerEnter = useCallback(
+  const handleSurfacePointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       if (event.pointerType === 'touch') return;
       pointerInsideRef.current = true;
@@ -465,9 +581,13 @@ export function AppSidebar({
     [hoverOpenDelayMs, hoverPeek, pinned, setHoverPeek],
   );
 
-  const handlePointerLeave = useCallback(
+  const handleSurfacePointerLeave = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       if (event.pointerType === 'touch') return;
+      const related = event.relatedTarget;
+      if (related instanceof Node && containsSurfaceNode(related)) {
+        return;
+      }
       pointerInsideRef.current = false;
       suppressHoverUntilLeaveRef.current = false;
       if (openTimerRef.current !== null) {
@@ -478,7 +598,7 @@ export function AppSidebar({
         scheduleClose();
       }
     },
-    [hoverPeek, pinned, scheduleClose],
+    [containsSurfaceNode, hoverPeek, pinned, scheduleClose],
   );
 
   const handlePointerDownCapture = useCallback(
@@ -533,10 +653,7 @@ export function AppSidebar({
   const handleBlurCapture = useCallback(
     (event: ReactFocusEvent<HTMLElement>) => {
       const nextFocused = event.relatedTarget;
-      if (
-        nextFocused instanceof Node &&
-        sidebarRef.current?.contains(nextFocused)
-      ) {
+      if (nextFocused instanceof Node && containsSurfaceNode(nextFocused)) {
         return;
       }
       focusWithinRef.current = false;
@@ -544,7 +661,7 @@ export function AppSidebar({
         scheduleClose();
       }
     },
-    [hoverPeek, pinned, scheduleClose],
+    [containsSurfaceNode, hoverPeek, pinned, scheduleClose],
   );
 
   const handleDragStartCapture = useCallback(() => {
@@ -586,7 +703,9 @@ export function AppSidebar({
       ) {
         return;
       }
-      const container = scrollBodyRef.current;
+      const container = floatingCardRef.current?.contains(target)
+        ? floatingScrollRef.current
+        : scrollBodyRef.current;
       if (!container || !container.contains(target)) return;
 
       const items = Array.from(
@@ -618,7 +737,6 @@ export function AppSidebar({
   const handleTogglePin = useCallback(() => {
     clearTimers();
     if (pinned) {
-      // 仅当指针当前位于侧栏内时抑制即刻重弹；键盘触发且指针在侧栏外时不误锁下次悬停。
       suppressHoverUntilLeaveRef.current = pointerInsideRef.current;
       focusWithinRef.current = false;
       setHoverPeek(false);
@@ -630,18 +748,39 @@ export function AppSidebar({
     }
   }, [clearTimers, pinned, setHoverPeek, setPinned]);
 
+  const handleFocusBotFromRail = useCallback((botId: string) => {
+    setFocusedFloatingBotId(botId);
+    const scroller = floatingScrollRef.current;
+    if (!scroller) return;
+    const candidates = scroller.querySelectorAll<HTMLElement>(
+      '[data-floating-bot-id]',
+    );
+    for (const candidate of candidates) {
+      if (candidate.dataset.floatingBotId === botId) {
+        if (typeof candidate.scrollIntoView === 'function') {
+          candidate.scrollIntoView({ block: 'nearest' });
+        }
+        break;
+      }
+    }
+  }, []);
+
+  const handleOpenDeckAction = useCallback(() => {
+    if (!pinned && hoverPeek) {
+      setHoverPeek(false);
+    }
+    if (onOpenDeck) {
+      onOpenDeck();
+      return;
+    }
+    onViewAllNeedsYou?.();
+  }, [hoverPeek, onOpenDeck, onViewAllNeedsYou, pinned, setHoverPeek]);
+
   const sortedNeedsYou = useMemo(
     () => sortNeedsYouItems(needsYouItems),
     [needsYouItems],
   );
-  const visibleNeedsYou = useMemo(
-    () => sortedNeedsYou.slice(0, NEEDS_YOU_MAX_VISIBLE),
-    [sortedNeedsYou],
-  );
-  const hiddenNeedsYouCount = Math.max(
-    0,
-    sortedNeedsYou.length - NEEDS_YOU_MAX_VISIBLE,
-  );
+  const pendingCount = sortedNeedsYou.length;
 
   const navItems: readonly {
     id: SidebarNavItemId;
@@ -658,7 +797,7 @@ export function AppSidebar({
       },
       {
         id: 'tasks',
-        label: pick({ zh: '任务', en: 'Tasks' }),
+        label: pick({ zh: '全局舞台', en: 'Stage' }),
         icon: ListChecks,
       },
       {
@@ -679,7 +818,7 @@ export function AppSidebar({
     (status: SidebarBotStatus): string => {
       switch (status) {
         case 'needs_you':
-          return pick({ zh: '等你处理', en: 'Needs you' });
+          return pick({ zh: '等你拍板', en: 'Needs you' });
         case 'running':
           return pick({ zh: '运行中', en: 'Running' });
         case 'failed':
@@ -691,27 +830,39 @@ export function AppSidebar({
     [pick],
   );
 
-  const renderBotRow = (bot: SidebarBot) => {
+  const newTopicLabel = pick({ zh: '新建并行话题', en: 'New parallel topic' });
+  const botProfileLabel = pick({
+    zh: 'Bot 档案、记忆与技能',
+    en: 'Bot profile, memory & skills',
+  });
+  const themeLabel =
+    themeMode === 'light'
+      ? pick({ zh: '切换主题（当前浅色）', en: 'Switch theme (Light)' })
+      : themeMode === 'dark'
+        ? pick({ zh: '切换主题（当前深色）', en: 'Switch theme (Dark)' })
+        : pick({
+            zh: '切换主题（跟随系统）',
+            en: 'Switch theme (System)',
+          });
+
+  const renderExpandedBotRow = (bot: SidebarBot) => {
     const cleanName = formatBotDisplayName(bot.name);
-    const timeLabel = pick(bot.lastActivityTime);
     const status = bot.status ?? 'idle';
     const dotTone = statusDotClass(status);
     const isActiveBot = activeBotId === bot.id;
-    const unreadCount =
-      typeof bot.unreadCount === 'number' && bot.unreadCount > 0
-        ? bot.unreadCount
-        : 0;
+    const running = isBotRunning(bot);
+    const botPendingCount = resolveBotPendingCount(bot);
+    const botUnread = hasBotUnread(bot);
+    const accentStyle = {
+      '--bot-accent-hue': String(resolveBotAccentHue(bot)),
+    } as CSSProperties;
+
     const activeSessions = bot.activeSessions ?? [];
     const overflowCount = Math.max(0, bot.overflowCount ?? 0);
     const hasLiveSessions = activeSessions.length > 0;
     const totalLiveCount = Math.max(
       activeSessions.length + overflowCount,
       bot.totalLiveSessionCount ?? 0,
-    );
-    const runningSessionCount = Math.max(
-      0,
-      bot.runningSessionCount ??
-        activeSessions.filter((s) => s.status === 'running').length,
     );
     const totalSessionCount = Math.max(
       totalLiveCount,
@@ -723,69 +874,65 @@ export function AppSidebar({
         ? collapsedBotIdSet.has(bot.id)
         : uncontrolledCollapsedBots.has(bot.id));
     const hasActiveChildSession = activeSessions.some((s) => s.active);
-    const isTreeExpanded = isExpanded && hasLiveSessions && !isBotCollapsed;
-    // 单高亮原则：仅在 /b/:botId 或 Bot 处于折叠/侧栏收起态时高亮父行；展开且子会话激活时仅高亮子行。
+    const isTreeExpanded = hasLiveSessions && !isBotCollapsed;
     const highlightParentRow =
       isActiveBot && !(isTreeExpanded && hasActiveChildSession);
-    const hasNeedsYou =
-      status === 'needs_you' ||
-      (typeof bot.pendingCount === 'number' && bot.pendingCount > 0) ||
-      activeSessions.some((s) => s.status === 'needs_you');
-    const showCollapsedLiveSummary =
-      isExpanded && hasLiveSessions && isBotCollapsed;
-    const allLiveAreRunning =
-      !hasNeedsYou &&
-      runningSessionCount > 0 &&
-      runningSessionCount === totalLiveCount;
-    const liveSummaryLabel = allLiveAreRunning
-      ? t('sidebar.liveRunningCount', { count: runningSessionCount })
-      : t('sidebar.liveActiveCount', { count: totalLiveCount });
+    const showCollapsedIndicator = !isTreeExpanded;
 
     return (
-      <div key={bot.id} className="flex flex-col gap-[1px]">
+      <div key={bot.id} className="flex flex-col gap-[1px]" style={accentStyle}>
         <div
           data-testid={`${testIdPrefix}-bot-shell-${bot.id}`}
           data-bot-collapsed={
             hasLiveSessions && isBotCollapsed ? 'true' : 'false'
           }
           className={cn(
-            'group/bot flex min-h-[38px] items-center rounded-[var(--radius-md)] transition-colors duration-[120ms]',
+            'group/bot relative flex h-[34px] items-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
             highlightParentRow
-              ? 'bg-foreground/[0.075] text-foreground'
-              : 'text-foreground hover:bg-foreground/[0.05]',
+              ? 'bg-accent text-foreground'
+              : 'text-foreground hover:bg-accent-subtle',
           )}
         >
+          {/* 激活行左侧 2px Bot 专属色竖轨 */}
+          {isActiveBot ? (
+            <span
+              aria-hidden="true"
+              data-testid={`${testIdPrefix}-bot-accent-${bot.id}`}
+              className="pointer-events-none absolute top-[7px] bottom-[7px] left-0 w-[2px] rounded-full bg-[var(--bot-accent)]"
+            />
+          ) : null}
+
           <button
             type="button"
             data-sidebar-focus-item="true"
             data-testid={`${testIdPrefix}-bot-row-${bot.id}`}
             data-bot-id={bot.id}
-            data-unread={bot.unread || unreadCount > 0 ? 'true' : 'false'}
+            data-unread={botUnread ? 'true' : 'false'}
             aria-current={highlightParentRow ? 'page' : undefined}
-            aria-label={!isExpanded ? cleanName : undefined}
             onClick={() => onSelectBot?.(bot)}
-            className={cn(
-              'ello-press-subtle flex min-w-0 flex-1 items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[4px] pl-[13px] text-left',
-              isExpanded && hasLiveSessions ? 'pr-[6px]' : 'pr-[10px]',
-            )}
+            className="ello-press-subtle flex min-w-0 flex-1 items-center gap-[8px] overflow-hidden rounded-[var(--r-sm)] py-[4px] pr-[4px] pl-[8px] text-left"
           >
             <span
               data-slot={`${testIdPrefix}-bot-avatar-box`}
-              className="relative inline-flex size-[30px] shrink-0 items-center justify-center"
+              data-running-ring={running ? 'true' : 'false'}
+              className={cn(
+                'relative inline-flex size-[22px] shrink-0 items-center justify-center rounded-full',
+                running && 'ring-[1.5px] ring-[var(--bot-accent)]',
+              )}
             >
               <BotAvatar
                 botId={bot.id}
                 avatar={bot.avatar}
                 name={cleanName}
-                size="md"
-                className="size-[30px] rounded-[var(--radius-md)]"
+                size="sm"
+                className="size-[22px] rounded-full"
               />
               {dotTone ? (
                 <>
                   <span
                     aria-hidden="true"
                     className={cn(
-                      'pointer-events-none absolute -right-[2px] -bottom-[2px] box-content size-[8px] rounded-full border-2 border-floor',
+                      'pointer-events-none absolute -right-[1px] -bottom-[1px] box-content size-[6px] rounded-full border border-sidebar',
                       dotTone,
                     )}
                   />
@@ -795,129 +942,119 @@ export function AppSidebar({
             </span>
 
             <span
-              aria-hidden={!isExpanded}
               className={cn(
-                'flex min-w-0 flex-1 items-center justify-between gap-[6px] overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-                isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+                'min-w-0 flex-1 truncate text-sm leading-[18px]',
+                isActiveBot || botPendingCount > 0 || botUnread
+                  ? 'font-semibold text-foreground'
+                  : 'font-medium text-foreground',
               )}
             >
-              <span
-                className={cn(
-                  'truncate text-sm leading-[18px]',
-                  isActiveBot ||
-                    hasLiveSessions ||
-                    bot.unread ||
-                    unreadCount > 0
-                    ? 'font-semibold'
-                    : 'font-medium',
-                )}
-              >
-                {cleanName}
-              </span>
-              <span className="flex shrink-0 items-center gap-[5px]">
-                {showCollapsedLiveSummary ? (
-                  <>
-                    <span
-                      data-testid={`${testIdPrefix}-bot-live-summary-${bot.id}`}
-                      className={cn(
-                        'inline-flex h-[16px] items-center rounded-full px-[6px] text-2xs leading-none whitespace-nowrap tabular-nums',
-                        hasNeedsYou && unreadCount === 0
-                          ? 'bg-warning-surface font-semibold text-warning'
-                          : 'bg-foreground/[0.06] font-medium text-muted-foreground',
-                      )}
-                    >
-                      {liveSummaryLabel}
-                    </span>
-                    {unreadCount > 0 ? (
-                      <span
-                        data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
-                        className={cn(
-                          'inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-[5px] text-2xs leading-none font-semibold tabular-nums',
-                          hasNeedsYou
-                            ? 'bg-warning-surface text-warning'
-                            : 'bg-foreground/[0.09] text-foreground',
-                        )}
-                      >
-                        {unreadCount}
-                      </span>
-                    ) : null}
-                  </>
-                ) : (
-                  <>
-                    {!hasLiveSessions && unreadCount > 0 ? (
-                      <span
-                        data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
-                        className={cn(
-                          'inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-[5px] text-2xs leading-none font-semibold tabular-nums',
-                          hasNeedsYou
-                            ? 'bg-warning-surface text-warning'
-                            : 'bg-foreground/[0.09] text-foreground',
-                        )}
-                      >
-                        {unreadCount}
-                      </span>
-                    ) : null}
-                    {timeLabel ? (
-                      <span className="shrink-0 text-2xs leading-[16px] text-muted-foreground tabular-nums">
-                        {timeLabel}
-                      </span>
-                    ) : null}
-                  </>
-                )}
-              </span>
+              {cleanName}
             </span>
+
+            {showCollapsedIndicator && botPendingCount > 0 ? (
+              <span
+                data-testid={`${testIdPrefix}-bot-pending-${bot.id}`}
+                className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-warning-pill-bg px-[5px] text-2xs leading-none font-semibold text-warning tabular-nums"
+              >
+                {botPendingCount}
+              </span>
+            ) : null}
+
+            {showCollapsedIndicator && botPendingCount === 0 && botUnread ? (
+              <span
+                aria-hidden="true"
+                data-testid={`${testIdPrefix}-bot-unread-dot-${bot.id}`}
+                className="size-[6px] shrink-0 rounded-full bg-running"
+              />
+            ) : null}
           </button>
 
-          {isExpanded && hasLiveSessions ? (
-            <button
-              type="button"
-              data-sidebar-focus-item="true"
-              data-testid={`${testIdPrefix}-bot-collapse-${bot.id}`}
-              aria-expanded={!isBotCollapsed}
-              aria-label={
-                isBotCollapsed
-                  ? t('sidebar.expandBotLiveChats', { bot: cleanName })
-                  : t('sidebar.collapseBotLiveChats', { bot: cleanName })
-              }
-              onClick={() => {
-                handleToggleBotCollapsed(bot.id);
-              }}
-              className="ello-press mr-[4px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.08] hover:text-foreground"
-            >
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  'size-[13px] transition-transform duration-[150ms] ease-[var(--ease-out)]',
-                  !isBotCollapsed && 'rotate-90',
-                )}
-              />
-            </button>
-          ) : null}
+          {/* Hover / 激活右侧直觉微钮：+（新建并行话题）与 ⚙（Bot 档案与配置） */}
+          <span
+            className={cn(
+              'mr-[4px] flex shrink-0 items-center gap-[2px] transition-opacity duration-[120ms]',
+              highlightParentRow
+                ? 'opacity-100'
+                : 'opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100',
+            )}
+          >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-bot-new-session-${bot.id}`}
+                  aria-label={`${newTopicLabel} · ${cleanName}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    (onCreateBotSession ?? onSelectBot)?.(bot);
+                  }}
+                  className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground"
+                >
+                  <Plus aria-hidden="true" className="size-[12px]" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{newTopicLabel}</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-bot-profile-${bot.id}`}
+                  aria-label={`${botProfileLabel} · ${cleanName}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenBotProfile?.(bot);
+                  }}
+                  className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground"
+                >
+                  <Settings aria-hidden="true" className="size-[12px]" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{botProfileLabel}</TooltipContent>
+            </Tooltip>
+
+            {hasLiveSessions ? (
+              <button
+                type="button"
+                data-sidebar-focus-item="true"
+                data-testid={`${testIdPrefix}-bot-collapse-${bot.id}`}
+                aria-expanded={!isBotCollapsed}
+                aria-label={
+                  isBotCollapsed
+                    ? t('sidebar.expandBotLiveChats', { bot: cleanName })
+                    : t('sidebar.collapseBotLiveChats', { bot: cleanName })
+                }
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleToggleBotCollapsed(bot.id);
+                }}
+                className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground"
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={cn(
+                    'size-[12px] transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                    !isBotCollapsed && 'rotate-90',
+                  )}
+                />
+              </button>
+            ) : null}
+          </span>
         </div>
 
         {isTreeExpanded ? (
           <div
             data-testid={`${testIdPrefix}-bot-sessions-${bot.id}`}
-            className="relative flex flex-col gap-[1px] pt-[1px] pb-[4px]"
+            className="flex flex-col gap-[1px] pt-[1px] pb-[3px]"
           >
-            {/* 1px 竖向导轨正对 x = 36px 头像中轴（8px 滚动区边距 + 28px = 36px） */}
-            <span
-              aria-hidden="true"
-              data-slot={`${testIdPrefix}-session-guide-rail`}
-              className="pointer-events-none absolute top-[2px] bottom-[6px] left-[28px] w-px rounded-full bg-foreground/[0.10]"
-            />
             {activeSessions.map((session) => {
               const sessionTitle = pick(session.title);
-              const sessionStatus = session.status ?? 'idle';
-              const sessionTone = statusDotClass(sessionStatus);
+              const semanticDot = resolveSessionSemanticDot(session);
               const delegatedFrom = session.delegatedFromBotName
                 ? formatBotDisplayName(session.delegatedFromBotName)
                 : null;
-              const sessionUnread =
-                typeof session.unreadCount === 'number' &&
-                session.unreadCount > 0
-                  ? session.unreadCount
-                  : 0;
               return (
                 <button
                   key={session.id}
@@ -927,26 +1064,18 @@ export function AppSidebar({
                   aria-current={session.active ? 'page' : undefined}
                   onClick={() => onSelectSession?.(session, bot)}
                   className={cn(
-                    'ello-press-subtle mr-[2px] ml-[36px] flex h-[27px] items-center gap-[7px] overflow-hidden rounded-[var(--radius-sm)] px-[8px] text-left text-xs transition-colors duration-[120ms]',
+                    'ello-press-subtle flex h-[28px] w-full items-center gap-[7px] overflow-hidden rounded-[var(--r-sm)] pr-[8px] pl-[32px] text-left text-xs transition-colors duration-[120ms]',
                     session.active
-                      ? 'bg-foreground/[0.085] font-medium text-foreground'
-                      : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                      ? 'bg-accent font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-accent-subtle hover:text-foreground',
                   )}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex size-[12px] shrink-0 items-center justify-center"
-                  >
-                    {sessionTone ? (
-                      <span
-                        className={cn('size-[6px] rounded-full', sessionTone)}
-                      />
-                    ) : delegatedFrom ? (
-                      <CornerDownRight className="size-[11px] text-muted-foreground" />
-                    ) : (
-                      <span className="size-[4px] rounded-full bg-foreground/[0.24]" />
-                    )}
-                  </span>
+                  {delegatedFrom ? (
+                    <CornerDownRight
+                      aria-hidden="true"
+                      className="size-[11px] shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
                   <span className="min-w-0 flex-1 truncate">
                     {sessionTitle}
                   </span>
@@ -961,13 +1090,18 @@ export function AppSidebar({
                       })}
                     </span>
                   ) : null}
-                  {sessionUnread > 0 ? (
+                  {semanticDot ? (
                     <span
-                      data-testid={`${testIdPrefix}-bot-session-unread-${session.id}`}
-                      className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums"
-                    >
-                      {sessionUnread}
-                    </span>
+                      aria-hidden="true"
+                      data-testid={`${testIdPrefix}-bot-session-dot-${session.id}`}
+                      data-dot-tone={semanticDot}
+                      className={cn(
+                        'size-[6px] shrink-0 rounded-full',
+                        semanticDot === 'amber'
+                          ? 'bg-warning-dot'
+                          : 'bg-running',
+                      )}
+                    />
                   ) : null}
                 </button>
               );
@@ -977,8 +1111,8 @@ export function AppSidebar({
                 type="button"
                 data-sidebar-focus-item="true"
                 data-testid={`${testIdPrefix}-bot-sessions-more-${bot.id}`}
-                onClick={() => onSelectBot?.(bot)}
-                className="ello-press-subtle mr-[2px] ml-[36px] flex h-[25px] items-center justify-between gap-[6px] rounded-[var(--radius-sm)] px-[8px] text-left text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.045] hover:text-foreground"
+                onClick={() => onOpenBotProfile?.(bot)}
+                className="ello-press-subtle flex h-[25px] w-full items-center justify-between gap-[6px] rounded-[var(--r-sm)] pr-[8px] pl-[32px] text-left text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent-subtle hover:text-foreground"
               >
                 <span className="truncate">
                   {t('sidebar.overflowLive', {
@@ -998,6 +1132,192 @@ export function AppSidebar({
     );
   };
 
+  /** 独立悬浮卡片内的 Bot 与活跃子会话渲染（全员头像严格 opacity: 1，绝不洗白非悬停行）。 */
+  const renderFloatingBotBlock = (bot: SidebarBot) => {
+    const cleanName = formatBotDisplayName(bot.name);
+    const status = bot.status ?? 'idle';
+    const dotTone = statusDotClass(status);
+    const isFocused = resolvedFocusedFloatingBotId === bot.id;
+    const running = isBotRunning(bot);
+    const botPendingCount = resolveBotPendingCount(bot);
+    const botUnread = hasBotUnread(bot);
+    const activeSessions = bot.activeSessions ?? [];
+    const accentStyle = {
+      '--bot-accent-hue': String(resolveBotAccentHue(bot)),
+    } as CSSProperties;
+
+    return (
+      <div
+        key={bot.id}
+        data-floating-bot-id={bot.id}
+        data-testid={`${testIdPrefix}-floating-bot-${bot.id}`}
+        className="flex flex-col gap-[1px]"
+        style={accentStyle}
+      >
+        <div
+          onPointerEnter={() => {
+            setFocusedFloatingBotId(bot.id);
+          }}
+          className={cn(
+            'group/fbot relative flex h-[34px] items-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
+            isFocused
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:bg-accent-subtle hover:text-foreground',
+          )}
+        >
+          {isFocused ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-[7px] bottom-[7px] left-0 w-[2px] rounded-full bg-[var(--bot-accent)]"
+            />
+          ) : null}
+
+          <button
+            type="button"
+            data-sidebar-focus-item="true"
+            data-testid={`${testIdPrefix}-floating-bot-btn-${bot.id}`}
+            onClick={() => {
+              setHoverPeek(false);
+              onSelectBot?.(bot);
+            }}
+            className="ello-press-subtle flex min-w-0 flex-1 items-center gap-[8px] overflow-hidden rounded-[var(--r-sm)] py-[4px] pr-[4px] pl-[8px] text-left"
+          >
+            <span
+              data-slot={`${testIdPrefix}-floating-avatar-box`}
+              data-running-ring={running ? 'true' : 'false'}
+              className={cn(
+                'relative inline-flex size-[22px] shrink-0 items-center justify-center rounded-full',
+                running && 'ring-[1.5px] ring-[var(--bot-accent)]',
+              )}
+            >
+              <BotAvatar
+                botId={bot.id}
+                avatar={bot.avatar}
+                name={cleanName}
+                size="sm"
+                className="size-[22px] rounded-full"
+              />
+              {dotTone ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'pointer-events-none absolute -right-[1px] -bottom-[1px] box-content size-[6px] rounded-full border border-popover',
+                    dotTone,
+                  )}
+                />
+              ) : null}
+            </span>
+
+            <span
+              className={cn(
+                'min-w-0 flex-1 truncate text-sm leading-[18px]',
+                isFocused
+                  ? 'font-semibold text-foreground'
+                  : 'font-medium text-muted-foreground group-hover/fbot:font-semibold group-hover/fbot:text-foreground',
+              )}
+            >
+              {cleanName}
+            </span>
+
+            {!isFocused &&
+            activeSessions.length === 0 &&
+            botPendingCount > 0 ? (
+              <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-warning-pill-bg px-[5px] text-2xs leading-none font-semibold text-warning tabular-nums">
+                {botPendingCount}
+              </span>
+            ) : null}
+
+            {!isFocused &&
+            activeSessions.length === 0 &&
+            botPendingCount === 0 &&
+            botUnread ? (
+              <span
+                aria-hidden="true"
+                className="size-[6px] shrink-0 rounded-full bg-running"
+              />
+            ) : null}
+          </button>
+
+          {isFocused ? (
+            <span className="mr-[4px] flex shrink-0 items-center gap-[2px]">
+              <button
+                type="button"
+                data-testid={`${testIdPrefix}-floating-bot-new-${bot.id}`}
+                aria-label={`${newTopicLabel} · ${cleanName}`}
+                title={newTopicLabel}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setHoverPeek(false);
+                  (onCreateBotSession ?? onSelectBot)?.(bot);
+                }}
+                className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground"
+              >
+                <Plus aria-hidden="true" className="size-[12px]" />
+              </button>
+              <button
+                type="button"
+                data-testid={`${testIdPrefix}-floating-bot-profile-${bot.id}`}
+                aria-label={`${botProfileLabel} · ${cleanName}`}
+                title={botProfileLabel}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setHoverPeek(false);
+                  onOpenBotProfile?.(bot);
+                }}
+                className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground"
+              >
+                <Settings aria-hidden="true" className="size-[12px]" />
+              </button>
+            </span>
+          ) : null}
+        </div>
+
+        {activeSessions.length > 0 ? (
+          <div className="flex flex-col gap-[1px] pb-[2px]">
+            {activeSessions.map((session) => {
+              const sessionTitle = pick(session.title);
+              const semanticDot = resolveSessionSemanticDot(session);
+              return (
+                <button
+                  key={session.id}
+                  type="button"
+                  data-sidebar-focus-item="true"
+                  data-testid={`${testIdPrefix}-floating-session-${session.id}`}
+                  onClick={() => {
+                    setHoverPeek(false);
+                    onSelectSession?.(session, bot);
+                  }}
+                  className={cn(
+                    'ello-press-subtle flex h-[28px] w-full items-center gap-[7px] overflow-hidden rounded-[var(--r-sm)] pr-[8px] pl-[34px] text-left text-xs transition-colors duration-[120ms]',
+                    session.active
+                      ? 'bg-accent-subtle font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-accent-subtle hover:text-foreground',
+                  )}
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {sessionTitle}
+                  </span>
+                  {semanticDot ? (
+                    <span
+                      aria-hidden="true"
+                      data-dot-tone={semanticDot}
+                      className={cn(
+                        'size-[6px] shrink-0 rounded-full',
+                        semanticDot === 'amber'
+                          ? 'bg-warning-dot'
+                          : 'bg-running',
+                      )}
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const slotContext = { collapsed: !isExpanded, visualState };
   const renderedQuota =
     typeof quotaSlot === 'function' ? quotaSlot(slotContext) : quotaSlot;
@@ -1006,7 +1326,7 @@ export function AppSidebar({
 
   const hostLabel = host
     ? pick(host.label)
-    : pick({ zh: '本机', en: 'This Mac' });
+    : pick({ zh: '本机服务', en: 'Local service' });
   const hostStatus = host?.status ?? 'online';
   const hostStatusText =
     hostStatus === 'online'
@@ -1020,261 +1340,182 @@ export function AppSidebar({
     : pick({ zh: '开启免打扰', en: 'Do Not Disturb' });
   const settingsLabel = pick({ zh: '设置', en: 'Settings' });
   const createBotLabel = pick({ zh: '新建 Bot', en: 'New Bot' });
-  const needsYouTitle = pick({ zh: '等你处理', en: 'Needs you' });
+  const needsYouTitle = pick({ zh: '等你拍板', en: 'Needs you' });
   const botsTitle = pick({ zh: 'Bots', en: 'Bots' });
   const sidebarAriaLabel =
     ariaLabel ?? pick({ zh: '工作区侧栏', en: 'Workspace sidebar' });
 
-  const hasAnyBots = ungroupedBots.length > 0 || groups.length > 0;
+  const hasAnyBots = allBotsOrdered.length > 0;
+  const floatingSummary =
+    groups.length > 0
+      ? pick({
+          zh: `共 ${allBotsOrdered.length} 位专家 · ${groups.length} 分组`,
+          en: `${allBotsOrdered.length} bots · ${groups.length} groups`,
+        })
+      : pick({
+          zh: `共 ${allBotsOrdered.length} 位专家`,
+          en: `${allBotsOrdered.length} bots`,
+        });
 
   return (
-    <aside
-      ref={sidebarRef}
-      data-landmark="sidebar"
-      data-testid={`${testIdPrefix}-sidebar`}
-      data-visual-state={visualState}
-      data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
-      aria-label={sidebarAriaLabel}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      onPointerDownCapture={handlePointerDownCapture}
-      onPointerUpCapture={handlePointerUpCapture}
-      onFocusCapture={handleFocusCapture}
-      onBlurCapture={handleBlurCapture}
-      onDragStartCapture={handleDragStartCapture}
-      onDragEndCapture={handleDragEndCapture}
-      onKeyDown={handleKeyDown}
-      onTransitionEnd={(event) => {
-        if (
-          event.target === sidebarRef.current &&
-          event.propertyName === 'width'
-        ) {
-          releaseAnimation();
-        }
-      }}
-      onTransitionCancel={(event) => {
-        if (
-          event.target === sidebarRef.current &&
-          event.propertyName === 'width'
-        ) {
-          releaseAnimation();
-        }
-      }}
-      className={cn(
-        'relative z-[var(--z-sidebar)] flex h-full shrink-0 flex-col overflow-hidden bg-transparent select-none',
-        'transition-[width] duration-[240ms] ease-[var(--ease-drawer)] motion-reduce:transition-none',
-        isExpanded ? 'w-[272px]' : 'w-[72px]',
-        visualState === 'hover-peek' &&
-          'shadow-[inset_-1px_0_0_color-mix(in_srgb,var(--foreground)_10%,transparent)]',
-        className,
-      )}
-    >
-      {/* 顶部 44px 拖拽与红绿灯安全区：收起态纯留白（x: 12..64px 红绿灯 + 8px 净间隙），展开态最右放 Toggle Sidebar */}
-      <div
-        data-testid={`${testIdPrefix}-sidebar-top`}
-        className="app-drag-region flex h-[44px] shrink-0 items-center justify-end pr-[10px] pl-[72px]"
+    <>
+      <aside
+        ref={sidebarRef}
+        data-landmark="sidebar"
+        data-testid={`${testIdPrefix}-sidebar`}
+        data-visual-state={visualState}
+        data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
+        aria-label={sidebarAriaLabel}
+        onPointerEnter={handleSurfacePointerEnter}
+        onPointerLeave={handleSurfacePointerLeave}
+        onPointerDownCapture={handlePointerDownCapture}
+        onPointerUpCapture={handlePointerUpCapture}
+        onFocusCapture={handleFocusCapture}
+        onBlurCapture={handleBlurCapture}
+        onDragStartCapture={handleDragStartCapture}
+        onDragEndCapture={handleDragEndCapture}
+        onKeyDown={handleKeyDown}
+        className={cn(
+          'relative z-[var(--z-sidebar)] flex h-full shrink-0 flex-col overflow-hidden border-r border-border-subtle bg-sidebar select-none',
+          isExpanded
+            ? 'w-[260px] max-w-[260px] min-w-[260px]'
+            : 'w-[56px] max-w-[56px] min-w-[56px] items-center',
+          className,
+        )}
       >
-        {isExpanded ? (
-          <ToggleSidebarButton
-            visualState={visualState}
-            onClick={handleTogglePin}
-            isMac={mac}
-            testIdPrefix={testIdPrefix}
-          />
-        ) : null}
-      </div>
-
-      {/* 主滚动体：外侧固定 8px 水平边距，内部所有行共享 x = 36px 严格锁轴 */}
-      <div
-        ref={scrollBodyRef}
-        className="flex min-h-0 flex-1 flex-col gap-[10px] overflow-x-hidden overflow-y-auto px-[8px] pt-[2px] pb-[8px]"
-      >
-        {/* 1. 全局快捷导航（搜索 / 任务 / 自动化 / 连接器） */}
-        <nav
-          aria-label={pick({ zh: '全局导航', en: 'Global navigation' })}
-          className="flex flex-col gap-[1px]"
+        {/* 顶部 44px 拖拽与红绿灯安全区：固定展开态最右放 Toggle Sidebar；收起态 56px 窄轨由 TopBar 承接唯一 Toggle 按钮 */}
+        <div
+          data-testid={`${testIdPrefix}-sidebar-top`}
+          className={cn(
+            'app-drag-region flex h-[44px] shrink-0 items-center',
+            isExpanded
+              ? 'w-full justify-end pr-[10px] pl-[72px]'
+              : 'w-[56px] justify-center px-0',
+          )}
         >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeNavId === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-sidebar-focus-item="true"
-                data-testid={`${testIdPrefix}-nav-${item.id}`}
-                aria-current={isActive ? 'page' : undefined}
-                aria-label={!isExpanded ? item.label : undefined}
-                aria-keyshortcuts={
-                  item.id === 'search'
-                    ? mac
-                      ? 'Meta+K'
-                      : 'Control+K'
-                    : undefined
-                }
-                onClick={() => onSelectNav?.(item.id)}
-                className={cn(
-                  'ello-press-subtle flex h-[31px] w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] pr-[10px] pl-[20px] text-sm whitespace-nowrap transition-colors duration-[120ms]',
-                  isActive
-                    ? 'bg-foreground/[0.085] font-medium text-foreground'
-                    : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
-                )}
-              >
-                <Icon
-                  aria-hidden="true"
-                  className="size-[16px] shrink-0 stroke-[1.8]"
-                />
-                <span
-                  aria-hidden={!isExpanded}
-                  className={cn(
-                    'flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-                    isExpanded
-                      ? 'opacity-100'
-                      : 'pointer-events-none opacity-0',
-                  )}
-                >
-                  <span className="truncate">{item.label}</span>
-                  {item.shortcut ? (
-                    <Kbd aria-hidden="true" className="ml-auto shrink-0">
-                      {item.shortcut}
-                    </Kbd>
-                  ) : null}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
+          {isExpanded ? (
+            <ToggleSidebarButton
+              visualState={visualState}
+              onClick={handleTogglePin}
+              isMac={mac}
+              testIdPrefix={testIdPrefix}
+            />
+          ) : null}
+        </div>
 
-        {/* 2. 等你处理区（0 条时整块不渲染；收起态仅显顶部暖琥珀数字徽标，展开态最多 4 条 + 「还有 N 项」） */}
-        {sortedNeedsYou.length > 0 ? (
-          <section
-            data-testid={`${testIdPrefix}-needs-you-section`}
-            aria-label={needsYouTitle}
-            className="flex flex-col gap-[2px]"
+        {isExpanded ? (
+          /* ======================== 260px 展开态主导航 ======================== */
+          <div
+            ref={scrollBodyRef}
+            className="flex min-h-0 flex-1 flex-col gap-[8px] overflow-x-hidden overflow-y-auto px-[8px] pt-[2px] pb-[10px]"
           >
-            {isExpanded ? (
-              <>
-                <div className="flex h-[24px] items-center gap-[6px] pr-[10px] pl-[13px] text-2xs font-medium text-muted-foreground">
-                  <span className="truncate">{needsYouTitle}</span>
-                  <span
-                    data-testid={`${testIdPrefix}-needs-you-count`}
-                    className="font-semibold text-warning tabular-nums"
-                  >
-                    {sortedNeedsYou.length}
-                  </span>
-                </div>
-
-                {visibleNeedsYou.map((item) => {
-                  const titleText = pick(item.title);
-                  const durationText = pick(item.waitingDuration);
-                  const botName = formatBotDisplayName(item.botName);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-sidebar-focus-item="true"
-                      data-testid={`${testIdPrefix}-needs-you-row-${item.id}`}
-                      onClick={() => onSelectNeedsYou?.(item)}
-                      className={cn(
-                        'ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[6px] pr-[10px] pl-[17px] text-left transition-colors duration-[120ms]',
-                        item.active
-                          ? 'bg-foreground/[0.085] text-foreground'
-                          : 'text-foreground hover:bg-foreground/[0.05]',
-                      )}
-                    >
-                      <BotAvatar
-                        botId={item.botId}
-                        avatar={item.botAvatar}
-                        name={botName}
-                        size="sm"
-                        className="size-[22px] shrink-0 rounded-[var(--radius-sm)]"
-                      />
-                      <span className="min-w-0 flex-1 overflow-hidden">
-                        <span className="block truncate text-xs leading-[17px] font-medium text-foreground">
-                          {titleText}
-                        </span>
-                        <span className="flex items-center gap-[6px] text-2xs leading-[16px]">
-                          <span className="truncate text-muted-foreground">
-                            {botName}
-                          </span>
-                          <span className="shrink-0 font-medium text-warning tabular-nums">
-                            {durationText}
-                          </span>
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-
-                {hiddenNeedsYouCount > 0 ? (
+            {/* 1. 全局快捷导航 */}
+            <nav
+              aria-label={pick({ zh: '全局导航', en: 'Global navigation' })}
+              className="flex flex-col gap-[2px]"
+            >
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeNavId === item.id;
+                return (
                   <button
+                    key={item.id}
                     type="button"
                     data-sidebar-focus-item="true"
-                    data-testid={`${testIdPrefix}-needs-you-more`}
-                    onClick={onViewAllNeedsYou}
-                    className="ello-press-subtle flex h-[26px] w-full items-center rounded-[var(--radius-sm)] pr-[10px] pl-[49px] text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+                    data-testid={`${testIdPrefix}-nav-${item.id}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    aria-keyshortcuts={
+                      item.id === 'search'
+                        ? mac
+                          ? 'Meta+K'
+                          : 'Control+K'
+                        : undefined
+                    }
+                    onClick={() => onSelectNav?.(item.id)}
+                    className={cn(
+                      'ello-press-subtle flex h-[32px] w-full items-center gap-[9px] overflow-hidden rounded-[var(--r-sm)] px-[8px] text-sm whitespace-nowrap transition-colors duration-[120ms]',
+                      isActive
+                        ? 'bg-accent font-medium text-foreground'
+                        : 'text-muted-foreground hover:bg-accent-subtle hover:text-foreground',
+                    )}
                   >
-                    <span className="truncate">
+                    <Icon
+                      aria-hidden="true"
+                      className="size-[15px] shrink-0 stroke-[1.8]"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {item.label}
+                    </span>
+                    {item.shortcut ? (
+                      <Kbd aria-hidden="true" className="ml-auto shrink-0">
+                        {item.shortcut}
+                      </Kbd>
+                    ) : null}
+                    {item.id === 'tasks' && pendingCount > 0 ? (
+                      <span
+                        data-testid={`${testIdPrefix}-stage-pending-badge`}
+                        className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-warning-pill-bg px-[7px] text-xs leading-none font-semibold text-warning tabular-nums"
+                      >
+                        {pendingCount}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* 2. 单行「等你拍板」启动条（36px，点击直接打开全局一叠 LiveDeckOverlay，零多行复读） */}
+            {pendingCount > 0 ? (
+              <section
+                data-testid={`${testIdPrefix}-needs-you-section`}
+                aria-label={needsYouTitle}
+              >
+                <button
+                  type="button"
+                  data-sidebar-focus-item="true"
+                  data-testid={`${testIdPrefix}-attn-launcher`}
+                  onClick={handleOpenDeckAction}
+                  className="ello-press-subtle flex h-[36px] w-full items-center justify-between gap-[8px] rounded-[var(--r-sm)] border border-border bg-card px-[10px] pr-[8px] text-left transition-colors duration-[120ms] hover:border-input hover:bg-accent-subtle"
+                >
+                  <span className="flex min-w-0 items-center gap-[7px] text-sm font-medium text-foreground">
+                    <span
+                      aria-hidden="true"
+                      className="size-[7px] shrink-0 rounded-full bg-warning-dot"
+                    />
+                    <span className="truncate">{needsYouTitle}</span>
+                    <span
+                      data-testid={`${testIdPrefix}-needs-you-count`}
+                      className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-warning-pill-bg px-[7px] text-xs leading-none font-semibold text-warning tabular-nums"
+                    >
                       {pick({
-                        zh: `还有 ${hiddenNeedsYouCount} 项`,
-                        en: `${hiddenNeedsYouCount} more`,
+                        zh: `${pendingCount} 项`,
+                        en: String(pendingCount),
                       })}
                     </span>
-                  </button>
-                ) : null}
-              </>
-            ) : (
-              <div className="flex justify-center">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      data-sidebar-focus-item="true"
-                      data-testid={`${testIdPrefix}-needs-you-collapsed-trigger`}
-                      aria-label={pick({
-                        zh: `等你处理 ${sortedNeedsYou.length} 项`,
-                        en: `${sortedNeedsYou.length} items need you`,
-                      })}
-                      onClick={onViewAllNeedsYou}
-                      className="ello-press-subtle inline-flex h-[28px] w-full items-center justify-center rounded-[var(--radius-md)] transition-colors duration-[120ms] hover:bg-foreground/[0.05]"
-                    >
-                      <span
-                        data-testid={`${testIdPrefix}-needs-you-count`}
-                        className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-warning-surface px-[6px] text-2xs font-semibold text-warning tabular-nums"
-                      >
-                        {sortedNeedsYou.length}
-                      </span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="right">
+                  </span>
+                  <span className="inline-flex h-[22px] shrink-0 items-center rounded-[var(--r-sm)] border border-border bg-paper px-[7px] font-mono text-2xs text-muted-foreground">
                     {pick({
-                      zh: `等你处理 · ${sortedNeedsYou.length} 项`,
-                      en: `Needs you · ${sortedNeedsYou.length}`,
+                      zh: `一叠 ${deckShortcut}`,
+                      en: `Deck ${deckShortcut}`,
                     })}
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            )}
-          </section>
-        ) : null}
+                  </span>
+                </button>
+              </section>
+            ) : null}
 
-        {/* 3. Bots 区（标题右侧保留轻量新建 Bot `+`，文件夹管理归位首页右上角；支持未分组 + 可折叠分组） */}
-        <section
-          data-testid={`${testIdPrefix}-bots-section`}
-          aria-label={botsTitle}
-          className="flex flex-col gap-[2px]"
-        >
-          <div
-            className={cn(
-              'flex h-[24px] items-center text-2xs font-medium text-muted-foreground',
-              isExpanded
-                ? 'justify-between pr-[4px] pl-[13px]'
-                : 'justify-center px-0',
-            )}
-          >
-            {isExpanded ? (
-              <>
-                <span className="truncate">{botsTitle}</span>
+            {/* 3. Bots 树（未分组 + 可折叠分组） */}
+            <section
+              data-testid={`${testIdPrefix}-bots-section`}
+              aria-label={botsTitle}
+              className="flex flex-col gap-[2px] pt-[4px]"
+            >
+              <div className="flex h-[24px] items-center justify-between pr-[4px] pl-[8px] text-xs font-medium text-muted-foreground">
+                <span className="inline-flex items-center gap-[6px] truncate">
+                  <span>{botsTitle}</span>
+                  <span className="text-muted-faint tabular-nums">
+                    {allBotsOrdered.length}
+                  </span>
+                </span>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -1282,7 +1523,7 @@ export function AppSidebar({
                       data-testid={`${testIdPrefix}-create-bot`}
                       aria-label={createBotLabel}
                       onClick={onCreateBot}
-                      className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                      className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       <Plus aria-hidden="true" className="size-[13px]" />
                     </button>
@@ -1291,184 +1532,290 @@ export function AppSidebar({
                     {createBotLabel}
                   </TooltipContent>
                 </Tooltip>
-              </>
-            ) : (
-              <span
-                aria-hidden="true"
-                className="h-px w-[20px] rounded-full bg-foreground/[0.12]"
-              />
-            )}
-          </div>
+              </div>
 
-          {!hasAnyBots && isExpanded ? (
-            <div
-              data-testid={`${testIdPrefix}-bots-empty`}
-              className="flex items-center justify-between gap-2 overflow-hidden rounded-[var(--radius-md)] px-[13px] py-[10px] text-xs whitespace-nowrap text-muted-foreground"
-            >
-              <span className="truncate whitespace-nowrap">
-                {pick({ zh: '还没有 Bot', en: 'No bots yet' })}
-              </span>
-              {onCreateBot ? (
-                <button
-                  type="button"
-                  onClick={onCreateBot}
-                  className="ello-press shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-foreground hover:bg-foreground/[0.05]"
+              {!hasAnyBots ? (
+                <div
+                  data-testid={`${testIdPrefix}-bots-empty`}
+                  className="flex items-center justify-between gap-2 overflow-hidden rounded-[var(--r-sm)] px-[8px] py-[10px] text-xs whitespace-nowrap text-muted-foreground"
                 >
-                  {createBotLabel}
-                </button>
+                  <span className="truncate whitespace-nowrap">
+                    {pick({ zh: '还没有 Bot', en: 'No bots yet' })}
+                  </span>
+                  {onCreateBot ? (
+                    <button
+                      type="button"
+                      onClick={onCreateBot}
+                      className="ello-press shrink-0 rounded-[var(--r-sm)] px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-foreground hover:bg-accent"
+                    >
+                      {createBotLabel}
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
+
+              {ungroupedBots.map(renderExpandedBotRow)}
+
+              {groups.map((group) => {
+                const groupName = pick(group.name);
+                const isGroupCollapsed = Boolean(group.collapsed);
+                const groupPending = countGroupPending(group);
+                const previewBots = group.bots.slice(0, 3);
+                const FolderIcon = isGroupCollapsed ? Folder : FolderOpen;
+
+                return (
+                  <div
+                    key={group.id}
+                    data-testid={`${testIdPrefix}-bot-group-${group.id}`}
+                    data-collapsed={isGroupCollapsed ? 'true' : 'false'}
+                    className="flex flex-col gap-[1px] pt-[4px]"
+                  >
+                    <button
+                      type="button"
+                      data-sidebar-focus-item="true"
+                      data-testid={`${testIdPrefix}-bot-group-toggle-${group.id}`}
+                      aria-expanded={!isGroupCollapsed}
+                      onClick={() => onToggleGroup?.(group.id)}
+                      className="ello-press-subtle flex h-[28px] w-full items-center gap-[6px] overflow-hidden rounded-[var(--r-sm)] px-[8px] text-left text-xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent-subtle hover:text-foreground"
+                    >
+                      <FolderIcon
+                        aria-hidden="true"
+                        className="size-[13px] shrink-0 stroke-[1.8]"
+                      />
+                      <span className="truncate">{groupName}</span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className={cn(
+                          'size-[12px] shrink-0 opacity-70 transition-transform duration-[150ms]',
+                          !isGroupCollapsed && 'rotate-90',
+                        )}
+                      />
+                      {isGroupCollapsed ? (
+                        <span
+                          data-testid={`${testIdPrefix}-group-collapsed-meta-${group.id}`}
+                          className="ml-auto flex shrink-0 items-center gap-[6px]"
+                        >
+                          {previewBots.length > 0 ? (
+                            <span className="flex items-center -space-x-[4px]">
+                              {previewBots.map((member) => (
+                                <BotAvatar
+                                  key={member.id}
+                                  botId={member.id}
+                                  avatar={member.avatar}
+                                  name={formatBotDisplayName(member.name)}
+                                  size="2xs"
+                                  className="size-[16px] rounded-full ring-1 ring-sidebar"
+                                />
+                              ))}
+                            </span>
+                          ) : null}
+                          {groupPending > 0 ? (
+                            <span
+                              data-testid={`${testIdPrefix}-group-pending-${group.id}`}
+                              className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning-pill-bg px-[5px] text-2xs font-semibold text-warning tabular-nums"
+                            >
+                              {groupPending}
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </button>
+
+                    {!isGroupCollapsed
+                      ? group.bots.map(renderExpandedBotRow)
+                      : null}
+                  </div>
+                );
+              })}
+            </section>
+          </div>
+        ) : (
+          /* ======================== 56px 紧凑窄轨 ======================== */
+          <div
+            ref={scrollBodyRef}
+            className="flex min-h-0 w-[56px] flex-1 flex-col items-center gap-[4px] overflow-x-hidden overflow-y-auto pt-[6px] pb-[10px]"
+          >
+            <nav
+              aria-label={pick({ zh: '全局导航', en: 'Global navigation' })}
+              className="flex flex-col items-center gap-[4px]"
+            >
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeNavId === item.id;
+                const showPendingBadge =
+                  item.id === 'tasks' && pendingCount > 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-sidebar-focus-item="true"
+                    data-testid={`${testIdPrefix}-nav-${item.id}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    aria-label={
+                      showPendingBadge
+                        ? `${item.label} ${pendingCount}`
+                        : item.label
+                    }
+                    aria-keyshortcuts={
+                      item.id === 'search'
+                        ? mac
+                          ? 'Meta+K'
+                          : 'Control+K'
+                        : undefined
+                    }
+                    onClick={() => onSelectNav?.(item.id)}
+                    className={cn(
+                      'ello-press-subtle relative flex size-[36px] shrink-0 items-center justify-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
+                      isActive
+                        ? 'bg-accent text-foreground'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                    )}
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      className="size-[16px] shrink-0 stroke-[1.8]"
+                    />
+                    {showPendingBadge ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`${testIdPrefix}-needs-you-count`}
+                        className="absolute top-[2px] right-[2px] inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full border border-warning-dot/40 bg-warning-pill-bg px-[4px] text-2xs leading-none font-semibold text-warning tabular-nums"
+                      >
+                        {pendingCount}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <span
+              aria-hidden="true"
+              className="my-[4px] h-px w-[24px] shrink-0 bg-border"
+            />
+
+            <div className="flex w-full flex-col items-center gap-[2px]">
+              {allBotsOrdered.map((bot) => {
+                const cleanName = formatBotDisplayName(bot.name);
+                const status = bot.status ?? 'idle';
+                const dotTone = statusDotClass(status);
+                const isActiveBot = activeBotId === bot.id;
+                const running = isBotRunning(bot);
+                const accentStyle = {
+                  '--bot-accent-hue': String(resolveBotAccentHue(bot)),
+                } as CSSProperties;
+
+                return (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    data-sidebar-focus-item="true"
+                    data-testid={`${testIdPrefix}-bot-row-${bot.id}`}
+                    data-bot-id={bot.id}
+                    aria-current={isActiveBot ? 'page' : undefined}
+                    aria-label={cleanName}
+                    style={accentStyle}
+                    onPointerEnter={() => {
+                      handleFocusBotFromRail(bot.id);
+                    }}
+                    onClick={() => {
+                      setHoverPeek(false);
+                      onSelectBot?.(bot);
+                    }}
+                    className="group/rbot relative flex h-[38px] w-[56px] shrink-0 items-center justify-center"
+                  >
+                    {isActiveBot ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`${testIdPrefix}-bot-accent-${bot.id}`}
+                        className="pointer-events-none absolute top-[8px] bottom-[8px] left-0 w-[2px] rounded-full bg-[var(--bot-accent)]"
+                      />
+                    ) : null}
+                    <span
+                      className={cn(
+                        'inline-flex size-[36px] items-center justify-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
+                        isActiveBot || resolvedFocusedFloatingBotId === bot.id
+                          ? 'bg-accent'
+                          : 'group-hover/rbot:bg-accent',
+                      )}
+                    >
+                      <span
+                        data-slot={`${testIdPrefix}-bot-avatar-box`}
+                        data-running-ring={running ? 'true' : 'false'}
+                        className={cn(
+                          'relative inline-flex size-[28px] shrink-0 items-center justify-center rounded-full',
+                          running && 'ring-[1.5px] ring-[var(--bot-accent)]',
+                        )}
+                      >
+                        <BotAvatar
+                          botId={bot.id}
+                          avatar={bot.avatar}
+                          name={cleanName}
+                          size="md"
+                          className="size-[28px] rounded-full"
+                        />
+                        {dotTone ? (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'pointer-events-none absolute -right-[1px] -bottom-[1px] box-content size-[7px] rounded-full border border-sidebar',
+                                dotTone,
+                              )}
+                            />
+                            <span className="sr-only">
+                              {renderStatusText(status)}
+                            </span>
+                          </>
+                        ) : null}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ======================== 底部区域 ======================== */}
+        <div
+          data-testid={`${testIdPrefix}-sidebar-footer`}
+          className={cn(
+            'flex shrink-0 flex-col border-t border-border-subtle pt-[8px] pb-[10px]',
+            isExpanded
+              ? 'w-full gap-[6px] px-[8px]'
+              : 'w-[56px] items-center gap-[4px] px-0',
+          )}
+        >
+          {renderedQuota ? (
+            <div
+              data-testid={`${testIdPrefix}-sidebar-quota-slot`}
+              className={isExpanded ? 'w-full' : undefined}
+            >
+              {renderedQuota}
             </div>
           ) : null}
 
-          {ungroupedBots.map(renderBotRow)}
-
-          {groups.map((group) => {
-            const groupName = pick(group.name);
-            const isGroupCollapsed = Boolean(group.collapsed);
-            const groupPending = countGroupPending(group);
-            const previewBots = group.bots.slice(0, 3);
-            const FolderIcon = isGroupCollapsed ? Folder : FolderOpen;
-
-            return (
-              <div
-                key={group.id}
-                data-testid={`${testIdPrefix}-bot-group-${group.id}`}
-                data-collapsed={isGroupCollapsed ? 'true' : 'false'}
-                className="flex flex-col gap-[1px]"
-              >
-                <button
-                  type="button"
-                  data-sidebar-focus-item="true"
-                  data-testid={`${testIdPrefix}-bot-group-toggle-${group.id}`}
-                  aria-expanded={!isGroupCollapsed}
-                  aria-label={
-                    !isExpanded
-                      ? groupPending > 0
-                        ? pick({
-                            zh: `${groupName}，${groupPending} 项待处理`,
-                            en: `${groupName}, ${groupPending} pending`,
-                          })
-                        : groupName
-                      : undefined
-                  }
-                  onClick={() => onToggleGroup?.(group.id)}
-                  className="ello-press-subtle group/folder relative flex h-[28px] w-full items-center gap-[8px] overflow-hidden rounded-[var(--radius-md)] pr-[8px] pl-[21px] text-left text-xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
-                >
-                  <span className="relative inline-flex size-[14px] shrink-0 items-center justify-center">
-                    <FolderIcon
-                      aria-hidden="true"
-                      className="size-[14px] stroke-[1.8]"
-                    />
-                    {!isExpanded && isGroupCollapsed && groupPending > 0 ? (
+          {isExpanded ? (
+            <div className="flex h-[32px] items-center justify-between gap-[4px]">
+              {renderedHost ?? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-host-switcher`}
+                      aria-haspopup="menu"
+                      aria-expanded={hostMenuOpen}
+                      onClick={onOpenHostSwitcher}
+                      className="ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[var(--r-sm)] px-[8px] text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent-subtle"
+                    >
                       <span
                         aria-hidden="true"
-                        className="absolute -top-[2px] -right-[3px] size-[6px] rounded-full bg-warning-dot ring-2 ring-floor"
+                        className={cn(
+                          'size-[6px] shrink-0 rounded-full',
+                          hostDotClass(hostStatus),
+                        )}
                       />
-                    ) : null}
-                  </span>
-
-                  <span
-                    aria-hidden={!isExpanded}
-                    className={cn(
-                      'flex min-w-0 flex-1 items-center gap-[6px] transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-                      isExpanded
-                        ? 'opacity-100'
-                        : 'pointer-events-none opacity-0',
-                    )}
-                  >
-                    <span className="truncate">{groupName}</span>
-                    <ChevronRight
-                      aria-hidden="true"
-                      className={cn(
-                        'size-[12px] shrink-0 opacity-70 transition-transform duration-[150ms]',
-                        !isGroupCollapsed && 'rotate-90',
-                      )}
-                    />
-                    {/* 分组折叠态仍显成员缩略头像栈与待处理数 */}
-                    {isGroupCollapsed ? (
-                      <span
-                        data-testid={`${testIdPrefix}-group-collapsed-meta-${group.id}`}
-                        className="ml-auto flex shrink-0 items-center gap-[6px]"
-                      >
-                        {previewBots.length > 0 ? (
-                          <span className="flex items-center -space-x-[4px]">
-                            {previewBots.map((member) => (
-                              <BotAvatar
-                                key={member.id}
-                                botId={member.id}
-                                avatar={member.avatar}
-                                name={formatBotDisplayName(member.name)}
-                                size="2xs"
-                                className="size-[16px] rounded-[var(--radius-xs)] ring-1 ring-floor"
-                              />
-                            ))}
-                          </span>
-                        ) : null}
-                        {groupPending > 0 ? (
-                          <span
-                            data-testid={`${testIdPrefix}-group-pending-${group.id}`}
-                            className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning-surface px-[5px] text-2xs font-semibold text-warning tabular-nums"
-                          >
-                            {groupPending}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-
-                {!isGroupCollapsed ? group.bots.map(renderBotRow) : null}
-              </div>
-            );
-          })}
-        </section>
-      </div>
-
-      {/* 底部两行区：通用额度插槽 `quotaSlot` + 主机切换/免打扰/设置 */}
-      <div
-        data-testid={`${testIdPrefix}-sidebar-footer`}
-        className="flex shrink-0 flex-col gap-[4px] border-t border-foreground/[0.08] px-[8px] pt-[8px] pb-[10px]"
-      >
-        {renderedQuota ? (
-          <div data-testid={`${testIdPrefix}-sidebar-quota-slot`}>
-            {renderedQuota}
-          </div>
-        ) : null}
-
-        <div
-          className={cn(
-            'flex h-[32px] items-center gap-[4px]',
-            !isExpanded && 'justify-center',
-          )}
-        >
-          {renderedHost ?? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  data-testid={`${testIdPrefix}-host-switcher`}
-                  aria-label={
-                    !isExpanded ? `${hostLabel} (${hostStatusText})` : undefined
-                  }
-                  aria-haspopup="menu"
-                  aria-expanded={hostMenuOpen}
-                  onClick={onOpenHostSwitcher}
-                  className={cn(
-                    'ello-press-subtle flex items-center rounded-[var(--radius-sm)] text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05]',
-                    isExpanded
-                      ? 'h-[30px] min-w-0 flex-1 gap-[7px] px-[8px]'
-                      : 'size-[32px] shrink-0 justify-center p-0',
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'size-[7px] shrink-0 rounded-full',
-                      hostDotClass(hostStatus),
-                    )}
-                  />
-                  {isExpanded ? (
-                    <>
                       <span className="min-w-0 flex-1 truncate text-left">
                         {hostLabel}
                         <span className="sr-only"> ({hostStatusText})</span>
@@ -1477,41 +1824,89 @@ export function AppSidebar({
                         aria-hidden="true"
                         className="size-[12px] shrink-0 text-muted-foreground"
                       />
-                    </>
-                  ) : null}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                {hostLabel} · {hostStatusText}
-              </TooltipContent>
-            </Tooltip>
-          )}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {hostLabel} · {hostStatusText}
+                  </TooltipContent>
+                </Tooltip>
+              )}
 
-          {isExpanded ? (
-            <div className="flex shrink-0 items-center gap-[1px]">
+              <div className="flex shrink-0 items-center gap-[2px]">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-toggle-dnd`}
+                      aria-label={dndLabel}
+                      aria-pressed={dndEnabled}
+                      onClick={onToggleDnd}
+                      className={cn(
+                        'ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
+                        dndEnabled
+                          ? 'bg-accent text-foreground'
+                          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )}
+                    >
+                      {dndEnabled ? (
+                        <BellOff aria-hidden="true" className="size-[14px]" />
+                      ) : (
+                        <Bell aria-hidden="true" className="size-[14px]" />
+                      )}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{dndLabel}</TooltipContent>
+                </Tooltip>
+
+                {/* 一键明暗主题切换（严格位于免打扰铃铛与设置齿轮之间） */}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-toggle-theme`}
+                      data-theme-mode={themeMode}
+                      aria-label={themeLabel}
+                      onClick={onToggleTheme}
+                      className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground"
+                    >
+                      <ThemeModeIcon mode={themeMode} className="size-[14px]" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{themeLabel}</TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-open-settings`}
+                      aria-label={settingsLabel}
+                      onClick={onOpenSettings}
+                      className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground"
+                    >
+                      <Settings aria-hidden="true" className="size-[14px]" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{settingsLabel}</TooltipContent>
+                </Tooltip>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-[4px]">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    data-testid={`${testIdPrefix}-toggle-dnd`}
-                    aria-label={dndLabel}
-                    aria-pressed={dndEnabled}
-                    onClick={onToggleDnd}
-                    className={cn(
-                      'ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
-                      dndEnabled
-                        ? 'bg-foreground/[0.085] text-foreground'
-                        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
-                    )}
+                    data-testid={`${testIdPrefix}-toggle-theme`}
+                    data-theme-mode={themeMode}
+                    aria-label={themeLabel}
+                    onClick={onToggleTheme}
+                    className="ello-press inline-flex size-[36px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground"
                   >
-                    {dndEnabled ? (
-                      <BellOff aria-hidden="true" className="size-[14px]" />
-                    ) : (
-                      <Bell aria-hidden="true" className="size-[14px]" />
-                    )}
+                    <ThemeModeIcon mode={themeMode} className="size-[15px]" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent side="top">{dndLabel}</TooltipContent>
+                <TooltipContent side="right">{themeLabel}</TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -1521,17 +1916,181 @@ export function AppSidebar({
                     data-testid={`${testIdPrefix}-open-settings`}
                     aria-label={settingsLabel}
                     onClick={onOpenSettings}
-                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+                    className="ello-press inline-flex size-[36px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground"
                   >
-                    <Settings aria-hidden="true" className="size-[14px]" />
+                    <Settings aria-hidden="true" className="size-[15px]" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent side="top">{settingsLabel}</TooltipContent>
+                <TooltipContent side="right">{settingsLabel}</TooltipContent>
               </Tooltip>
             </div>
-          ) : null}
+          )}
         </div>
-      </div>
-    </aside>
+      </aside>
+
+      {/* ======================== 56px + 8px 独立悬浮卡片（left: 64px） ======================== */}
+      {!pinned ? (
+        <>
+          {/* 56px–68px 之间 12px 透明悬停桥接热区：仅在悬浮卡开启时接收指针事件，防斜移断触且不拦截主画布左缘点击 */}
+          <div
+            aria-hidden="true"
+            data-testid={`${testIdPrefix}-floating-hover-bridge`}
+            onPointerEnter={handleSurfacePointerEnter}
+            onPointerLeave={handleSurfacePointerLeave}
+            className={cn(
+              'fixed top-[44px] bottom-[44px] left-[56px] z-[calc(var(--z-floating-rail)-1)] w-[12px]',
+              floatingOpen ? 'pointer-events-auto' : 'pointer-events-none',
+            )}
+          />
+
+          <div
+            ref={floatingCardRef}
+            data-testid="detached-floating-card"
+            data-chrome-floating-card={`${testIdPrefix}-floating-card`}
+            data-open={floatingOpen ? 'true' : 'false'}
+            aria-hidden={!floatingOpen}
+            inert={!floatingOpen}
+            onPointerEnter={handleSurfacePointerEnter}
+            onPointerLeave={handleSurfacePointerLeave}
+            onPointerDownCapture={handlePointerDownCapture}
+            onPointerUpCapture={handlePointerUpCapture}
+            onFocusCapture={handleFocusCapture}
+            onBlurCapture={handleBlurCapture}
+            onDragStartCapture={handleDragStartCapture}
+            onDragEndCapture={handleDragEndCapture}
+            onKeyDown={handleKeyDown}
+            onTransitionEnd={(event) => {
+              if (
+                event.target === floatingCardRef.current &&
+                event.propertyName === 'opacity'
+              ) {
+                releaseAnimation();
+              }
+            }}
+            onTransitionCancel={(event) => {
+              if (
+                event.target === floatingCardRef.current &&
+                event.propertyName === 'opacity'
+              ) {
+                releaseAnimation();
+              }
+            }}
+            className={cn(
+              'fixed top-[52px] left-[64px] z-[var(--z-floating-rail)] flex max-h-[calc(100vh-104px)] w-[260px] flex-col overflow-hidden rounded-[var(--r-md)] border border-border bg-popover text-popover-foreground shadow-[var(--shadow-float)] select-none',
+              'transition-opacity duration-[130ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+              floatingOpen
+                ? 'pointer-events-auto opacity-100'
+                : 'pointer-events-none opacity-0',
+            )}
+          >
+            {/* 顶部固定单行待办启动条 */}
+            <div className="flex shrink-0 items-center justify-between gap-[8px] border-b border-border-subtle px-[12px] py-[10px]">
+              {pendingCount > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    data-sidebar-focus-item="true"
+                    data-testid={`${testIdPrefix}-floating-attn-launcher`}
+                    onClick={handleOpenDeckAction}
+                    className="flex min-w-0 items-center gap-[7px] text-sm font-semibold text-foreground"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="size-[7px] shrink-0 rounded-full bg-warning-dot"
+                    />
+                    <span className="truncate">{needsYouTitle}</span>
+                    <span className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-warning-pill-bg px-[7px] text-xs leading-none font-semibold text-warning tabular-nums">
+                      {pick({
+                        zh: `${pendingCount} 项`,
+                        en: String(pendingCount),
+                      })}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-floating-deck-btn`}
+                    onClick={handleOpenDeckAction}
+                    className="ello-press inline-flex h-[22px] shrink-0 items-center rounded-[var(--r-sm)] border border-border bg-paper px-[7px] font-mono text-2xs text-muted-foreground hover:text-foreground"
+                  >
+                    {pick({
+                      zh: `一叠 ${deckShortcut}`,
+                      en: `Deck ${deckShortcut}`,
+                    })}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="text-xs font-semibold text-foreground">
+                    {botsTitle}
+                  </span>
+                  {onCreateBot ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoverPeek(false);
+                        onCreateBot();
+                      }}
+                      className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground hover:bg-accent hover:text-foreground"
+                      aria-label={createBotLabel}
+                    >
+                      <Plus aria-hidden="true" className="size-[13px]" />
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </div>
+
+            {/* 完整「分组文件夹 → 全部专家 Bot → 活跃子会话树」，上下边缘线性渐隐遮罩 */}
+            <div
+              ref={floatingScrollRef}
+              data-testid={`${testIdPrefix}-floating-scroll`}
+              className="ello-floating-rail-mask min-h-0 flex-1 overflow-y-auto px-[8px] py-[14px]"
+            >
+              {ungroupedBots.length > 0 ? (
+                <div className="flex flex-col gap-[2px]">
+                  {ungroupedBots.map(renderFloatingBotBlock)}
+                </div>
+              ) : null}
+
+              {groups.map((group) => {
+                const groupName = pick(group.name);
+                return (
+                  <div
+                    key={group.id}
+                    data-testid={`${testIdPrefix}-floating-folder-${group.id}`}
+                    className="mt-[6px] flex flex-col gap-[2px]"
+                  >
+                    <div className="flex items-center gap-[6px] px-[8px] py-[4px] text-xs font-medium text-muted-foreground">
+                      <Folder
+                        aria-hidden="true"
+                        className="size-[12px] shrink-0 stroke-[1.8]"
+                      />
+                      <span className="truncate">{groupName}</span>
+                    </div>
+                    {group.bots.map(renderFloatingBotBlock)}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 独立悬浮卡底栏：总览与一键固定展开 */}
+            <div className="flex shrink-0 items-center justify-between gap-[8px] border-t border-border-subtle px-[12px] py-[8px] text-xs text-muted-foreground">
+              <span className="truncate">{floatingSummary}</span>
+              <button
+                type="button"
+                data-testid={`${testIdPrefix}-floating-pin-btn`}
+                onClick={handleTogglePin}
+                className="ello-press shrink-0 font-medium text-foreground hover:underline"
+              >
+                {pick({
+                  zh: `固定展开 ${pinShortcut}`,
+                  en: `Pin ${pinShortcut}`,
+                })}
+              </button>
+            </div>
+          </div>
+        </>
+      ) : null}
+    </>
   );
 }

@@ -13,7 +13,10 @@ import {
   type ZoomLevel,
 } from './chrome-types';
 
-import { sanitizeAvatarStorageRef } from '@/components/bot-avatar';
+import {
+  getAvatarHueSync,
+  sanitizeAvatarStorageRef,
+} from '@/components/bot-avatar';
 import type { Route } from '@/config/paths';
 import type {
   Bot,
@@ -472,7 +475,7 @@ export function projectBotLiveSessions(params: {
     id: session.id,
     title: session.title.trim() || fallbackTitle,
     status: deriveSessionVisualStatus(session, attentionSessionIds),
-    unreadCount: session.muted ? 0 : Math.max(0, session.unread_count),
+    unread: !session.muted && session.unread_count > 0,
     delegatedFromBotName: resolveSessionOriginBotName(
       session,
       sessionsById,
@@ -487,6 +490,44 @@ export function projectBotLiveSessions(params: {
     totalLiveCount: matched.length,
     runningCount,
   };
+}
+
+/**
+ * 计算点击侧栏 Bot 行一步直达的目标会话 ID：
+ * 1. 优先进入该 Bot 当前露出的首位活态会话（active / needs_you / running）；
+ * 2. 否则挑选最近更新且含历史消息的非归档非旁问会话；
+ * 3. 若尚无任何历史消息，直达其 `home_session_id`（干净新对话输入态）；
+ * 4. 兜底返回最近非归档会话，或 `null`（交由上层走 `/new?bot=<id>`）。
+ */
+export function resolveBotDirectSessionId(
+  bot: Pick<Bot, 'id' | 'home_session_id'>,
+  botSessions: readonly Session[],
+  activeSessions: readonly SidebarBotSession[],
+): string | null {
+  if (activeSessions.length > 0 && activeSessions[0]?.id) {
+    return activeSessions[0].id;
+  }
+  const candidates = botSessions.filter(
+    (s) => !s.archived_at && !s.ephemeral && s.session_kind !== 'btw',
+  );
+  const sortByRecent = (a: Session, b: Session): number => {
+    if (a.updated_at !== b.updated_at) {
+      return a.updated_at < b.updated_at ? 1 : -1;
+    }
+    return a.id.localeCompare(b.id);
+  };
+  const withMessages = candidates
+    .filter((s) => s.latest_seq > 0 || Boolean(s.last_message_preview.trim()))
+    .sort(sortByRecent);
+  if (withMessages[0]?.id) {
+    return withMessages[0].id;
+  }
+  const homeId = nonEmptyTrimmed(bot.home_session_id);
+  if (homeId) {
+    return homeId;
+  }
+  const anySorted = [...candidates].sort(sortByRecent);
+  return anySorted[0]?.id ?? null;
 }
 
 /** 返回单 Bot 在左侧栏露出展示的活态会话列表（硬上限 3 条）。 */
@@ -650,23 +691,35 @@ export function projectSidebarWorkspace(params: {
     const lastActivityTime = latestTimestamp
       ? relativeTime(latestTimestamp, nowMs, locale)
       : undefined;
+    const sanitizedAvatar = sanitizeChromeAvatarRef(bot.avatar_ref);
+    const syncedHue = getAvatarHueSync(sanitizedAvatar, bot.id);
+    const latestSessionId = resolveBotDirectSessionId(
+      bot,
+      botSessions,
+      activeSessions,
+    );
 
     return {
       id: bot.id,
       name: formatBotDisplayName(bot.name),
-      avatar: sanitizeChromeAvatarRef(bot.avatar_ref),
+      avatar: sanitizedAvatar,
       lastSummary,
       lastActivityTime,
       status,
+      activeRunCount: Math.max(0, bot.runtime_summary.active_run_count),
       pendingCount,
       unreadCount,
       unread: unreadCount > 0,
       groupId: bot.folder_id ?? null,
+      latestSessionId,
+      homeSessionId: nonEmptyTrimmed(bot.home_session_id),
       activeSessions: activeSessions.length > 0 ? activeSessions : undefined,
       overflowCount: liveSummary.overflowCount,
       totalLiveSessionCount: liveSummary.totalLiveCount,
       runningSessionCount: liveSummary.runningCount,
       totalSessionCount,
+      botHue: syncedHue?.hue,
+      botChroma: syncedHue?.chroma,
     };
   };
 

@@ -1,264 +1,238 @@
-# Ello 前端视觉与动效设计系统（`DESIGN.md`）
+# Ello 桌面端设计系统与交互规范（`DESIGN.md`）
 
-本文档定义 Ello 客户端（`client/packages/app/` 与 `client/packages/desktop-electron/`）的纯前端视觉设计系统：纸墨无框空间几何、Light 与 Dark 全量语义色彩与表面 Token 真值表、硬性视觉与信息克制禁令、字体字号与同心圆角阶梯、Emil 动效曲线体系，以及无障碍标准与自动化静态守卫门禁。
-
-- **真值源码**：`client/packages/app/src/index.css`、`client/packages/app/src/features/approvals/components/deck/deck.css`、`client/packages/desktop-electron/src/electron-types.ts`、`client/packages/app/public/theme-boot.js`
-- **边界声明**：本文档仅定义跨全站通用的视觉、排版、空间、动效与无障碍规范；各业务特性的交互状态机与全栈接口契约统一见 [`docs/features/01..13`](docs/README.md)。
+本文档定义 Ello 桌面端（`client/packages/app/` 与 `client/packages/desktop-electron/`）的视觉美学语言、Light/Dark 双主题语义 Token、5 档整像素排版标尺、4 档圆角体系、空间路由减法架构、`56px + 8px` 独立悬浮侧栏、统一 4 类人工阻塞与「全局一叠（`LiveDeckOverlay`）」、`Composer` 一体化停靠槽（Docked Rim）、无缝 `1px` 多格工作台、治理专页以及自动化验收门禁。
 
 ---
 
-## 目录
+## 1. 核心视觉灵魂与产品减法红线
 
-1. [纸墨无框视觉语言与桌面空间几何](#1-纸墨无框视觉语言与桌面空间几何)
-2. [Light 与 Dark 全量语义色彩与表面 Token 真值表](#2-light-与-dark-全量语义色彩与表面-token-真值表)
-3. [硬性视觉与信息克制禁令](#3-硬性视觉与信息克制禁令)
-4. [排版字体栈、6 档字号阶梯与 7 档同心圆角](#4-排版字体栈6-档字号阶梯与-7-档同心圆角)
-5. [Emil 动效曲线体系与系统减动效规范](#5-emil-动效曲线体系与系统减动效规范)
-6. [无障碍标准、6 项自动化 UI 静态守卫与 Storybook 门禁](#6-无障碍标准6-项自动化-ui-静态守卫与-storybook-门禁)
+### 1.1 视觉定位：温暖通透纸墨 × 精密指挥仪器（Paper-Ink Command Atelier）
 
----
+在 `2056×1329` 与 `1920×1080` 桌面大屏前，人类是多路自治 Agent 编队的**指挥官、注意力分诊裁判与可视化验收导演**。界面拒绝空洞的 SaaS 装饰大卡，也拒绝机械复刻冰冷的传统 IDE 网格：
 
-## 1. 纸墨无框视觉语言与桌面空间几何
+- **95% 中性纸墨与克制信号色**：界面骨架坚持高信噪比中性阶梯，彩色严格用于四类状态信号——**暖琥珀**（待拍板微点、计数与高危挂起提示）、**静冷蓝**（真实活跃运行进程与 DOM 选区高亮）、**翡翠绿**（预览就绪、完成、连接器在线与 Diff 新增）、**克制红**（拒绝、拦截与 Diff 删除）。
+- **Light 温暖纸墨 × Dark 深邃黑曜石墨**：
+  - Light 模式传承微暖亚麻石底架（`#F3F1ED`）衬托纯净白纸工作面（`#FFFFFF`）的通透质感；
+  - Dark 模式全面停用发浑偏脏的全屏 `--bot-hue` 暗棕染色，改用纯净锐利的中性黑曜石墨阶梯（`#111215` → `#16181D` → `#1A1D24` → `#1D2027`）；
+  - Bot 专属身份色收敛为**侧栏选中行左侧 `2px` 专属色竖轨 + 活跃运行态头像 `1.5px` 色环**，既具备清晰归属辨识度，又保证全屏极低视觉疲劳。
+- **侧栏底栏标配一键明暗主题切换**：位于左下角通知铃铛与设置齿轮之间，支持 Light / Dark / System 一键瞬切。
 
-### 1.1 纸墨双层空间与 95% 中性灰阶骨架
+### 1.2 六条全局一票否决红线
 
-1. **95% 无色相中性灰阶 + 四类高信噪比语义色**：
-   - 工作台骨架采用无色相中性灰阶，不引入装饰性高饱和品牌底色，确保工程师长时间阅读代码 Diff、终端输出与多轮长文本时不产生视觉疲劳。
-   - 彩色仅在表达明确系统状态时出现：**暖琥珀**（`Needs you` 待人工拍板微点与 `<= 20px` 微计数）、**静冷蓝**（运行中呼吸点、加载细线与超链接）、**克制绿 / 克制红**（完成/在线/Diff 新增 vs 失败/危险删除/Diff 删除）以及代码块词法高亮。
-2. **环境底板（`--floor`）与工作纸面（`--paper`）双层结构**：
-   - 窗口最底层铺设 `--floor` 环境底板；推开式侧栏、全页设置单轨目录与顶部 `44px` 面包屑无框顶栏直接立于 `--floor` 之上，不画冗余分割外框。
-   - 主工作区内容装入圆角为 `14px`（`--radius-paper`）的 `--paper` 主纸面，依靠 `--paper-lift`（`1px` 微透明描边叠加极轻阴影，映射类名 `shadow-paper-lift`）自然浮起；纸面内部的次级对照区（如一叠右栏只读原话面板）则下沉至 `--paper-inset`。
-   - 当路由处于单 Bot 上下文且用户开启底色微光偏好时，标记了 `[data-bot-floor]` 的容器会按该 Bot 头像提取的 OKLCH 色相（`--bot-hue`）与色度系数（`--bot-chroma`，默认 `0` 为纯中性灰，开启后有效区间 `0.35–1.3`）注入极低饱和环境微光（Light 基准色度 `0.009`、Dark 基准色度 `0.012`）。
-3. **默认深色与首帧零闪白启动**：
-   - 默认启用深色主题（`dark`），支持 `dark / light / system` 三态切换。
-   - 首帧绘制前，`public/theme-boot.js` 同步读取 `localStorage['ello.prefs']`，在浏览器首次光栅化前写入 `<html class="dark">`、`color-scheme`、`lang`、`[data-bot-floor]`、`--bot-hue`/`--bot-chroma` 与桌面端缩放倍率；Electron 主进程在创建窗口前同步读取 `window-theme.json` 设置 `nativeTheme.themeSource` 与原生首帧 `backgroundColor`（Dark `#0a0a0b` / Light `#ffffff`），冷启动与调窗全程零白屏闪烁。
-
-### 1.2 桌面窗口、macOS `44px` 顶栏与 `54px` 红绿灯精确几何
-
-所有壳层几何常数在 `electron-types.ts` 与 `components/layouts/chrome/` 中严格锁定：
-
-```text
-x: 0          12                  66    72   76                                  W
-   ┌──────────┬───────────────────┬─────┬────┬───────────────────────────────────┐ y: 0
-   │          │  ●     ●     ●    │ 6px │    │  ←  →   面包屑导航路径      动作区 │
-   │   12px   │   54px 红绿灯集群  │ 留白│    │          44px 无框顶栏            │
-   │          │  (y: 14..30px)    │     │    │      (垂直中轴 y = 22px)          │
-   ├──────────┴───────────────────┴─────┤    ├───────────────────────────────────┤ y: 44
-   │   72px 收起侧栏 ↔ 272px 展开侧栏    │    │    --paper 主工作纸面 (r = 14px)   │
-   │       (共享视觉中轴 x = 36px)       │    │                                   │
-```
-
-| 空间维度 | 精确几何真值 | 对齐与防碰撞不变量 |
-| :--- | :--- | :--- |
-| **主窗口尺寸** | 默认 **`1200 × 800`**，最小锁定 **`720 × 480`** | 任意视口在 `>= 720px` 宽度下保证零横向滚动溢出、零控件文字截断重叠 |
-| **无框顶栏高度** | **`44px`**（`MAC_TOPBAR_HEIGHT_PX = 44`） | 顶栏可拖拽区挂载 `.app-drag-region`（`-webkit-app-region: drag`），内部所有按钮、输入框、链接、页签与角色控件自动强制 `no-drag` |
-| **macOS 红绿灯坐标与占宽** | `titleBarStyle: 'hiddenInset'`<br>**`MAC_TRAFFIC_LIGHT_POSITION = { x: 12, y: 14 }`**<br>**`MAC_TRAFFIC_LIGHT_CLUSTER_WIDTH_PX = 54`** | • **垂直居中**：AppKit 按钮帧高 `16px`（内含 `12px` 圆点），`16 + 2 × 14 = 44px`；圆点落位于 `y: 16..28px`，中轴精准对齐 **`y = 22px`**；<br>• **水平留白**：三颗按钮帧（`14 + 6 + 14 + 6 + 14`）占据 **`x: 12..66px`**，在 `72px` 收起态侧栏右界前留出 **`6px` 安全净空**；全屏或 Windows/Linux 下自动回收留白 |
-| **推开式侧栏双态宽度** | 收起 **`72px`** ↔ 展开 **`272px`**（全页设置单轨目录同为 `272px`） | 收起与展开严格共享 **`x = 36px`** 视觉中轴（`30px` 头像固定 `x: 21..51px`，`16px` 导航图标固定 `x: 28..44px`），展收过程图标水平位移为 **`0.0px`** |
-| **三档纸面阅读最大宽度** | • **`720px`**（`--chat-column-max-w: calc(720rem / 14)`）<br>• **`960px`**（宽幅数据图表区）<br>• **`1000px`**（高密度全局列表区） | • `720px` 用于对话主列（无气泡 Assistant 正文与 Composer 右缘 `0px` 对齐）及常规表单设置分区（8 个活跃分区中的 7 个）；<br>• `960px` 用于宽幅趋势图与 44 周热力图（如 `/settings/usage`）；<br>• `1000px` 用于全局多列筛选表格纸面（如 `/mission-control`） |
-| **分屏与浮层容器约束** | • 分屏单格下限 **`320 × 200px`**（单会话上限 `4` 格）<br>• 全局一叠左栏 **`484px`**（`<= 1080px` 收窄为 **`416px`**）<br>• 双列泳道单列下限 **`672px`** | 窄于阈值时自动合并标签或切换单列/上下堆叠，绝不挤压出不可读的细条窗格 |
-
-### 1.3 四档响应式视口断点（`720 / 960 / 1280 / 1600px`）
-
-| 断点档位 | 空间布局自适应规则 |
-| :--- | :--- |
-| **`720px`**（桌面最小锁定宽） | 侧栏默认收起为 `72px`；顶栏路径按 `@container` 容器宽度折叠中间层级；首页画布采用单列泳道；全局一叠（`@container` 与 `@media (max-width: 959px)` 双保险）切换为上下堆叠；全页设置隐藏左侧 `272px` 导航栏，切换为顶部 `44px` 紧凑导航条 |
-| **`960px`**（双栏展开阈值） | 全页设置恢复左侧 `272px` 单轨目录与右侧内容纸面并排；全局一叠恢复左详情栏 + 右 `bg-paper-inset` 原话切片左右分栏 |
-| **`1280px`**（标准研发基准宽） | `272px` 固定展开侧栏与主工作区 `--paper` 并排宽裕显示；会话二叉树分屏可并排展开左右双格（均充裕高于 `320px` 下限） |
-| **`1600px`**（大屏多任务宽） | 视口 `>= 1440px` 时首页画布自动展开双列泳道栅格（每列 `>= 672px`）；会话二叉树分屏可从容并排 2–4 个工具窗格；`960px` 与 `1000px` 宽幅纸面完整舒展 |
+1. **严禁高度 `> 20px` 的琥珀/橙黄铺底**：高危命令审批卡、会话内决策条、全局一叠决策区与待办分诊行一律使用中性底面（`--sec-surface` / `--paper` / `--card`），仅用 `6–7px` 静态琥珀点、`<= 20px` 微胶囊或高对比度 `--warning` 文字传达待拍板信号。
+2. **具体 Bot 名称零 `@` 前缀**：全站展示具体 Bot 身份一律使用纯名称（如 `lead`、`developer`、`ops-claude`）；仅 Composer `@` 引用触发与 `⌘K` 单 Bot 过滤芯片语法允许出现 `@`。
+3. **头像仅表达归属，使用内置 9 枚 Grok 风格预设与确定性哈希回退**：侧栏、顶栏、全局舞台、一叠、委派堆叠与用量明细均复用 9 枚高辨识度 2D 头像；严禁退化为粗糙单字母圆圈。
+4. **严禁控件下方堆砌灰色解释小字、严禁泄露内部数据库主键（如 `stask_01MB...`）与假开关**：标签自身须自解释；内部引用 ID 一律收进右上角 `⋯ → 复制内部引用 ID`。
+5. **严禁硬编码颜色字面量、`<11px` 蚂蚁字、非整像素字号（如 `.5px` / `13.3333px`）与散乱圆角**：全部严格引用本文档 Token 并在自动化门禁中零容忍拦截。
+6. **严格遵守预览面板减法边界与全端 6 类统一待办**：桌面端保留面向人类的同屏网页预览面板 `WebContentsView` + DOM 元素点选批注回灌输入框 + `ello open url/file`；全端待办队列与一叠**严格不含内置浏览器自动化接管条**，统一收敛为 **6 类 `pending` `inbox_items.kind`**（`choice`、`cmd`、`bot_offer`、`soul_edit`、`memory_candidate`、`fail`）。
 
 ---
 
-## 2. Light 与 Dark 全量语义色彩与表面 Token 真值表
+## 2. 双主题色彩 Token 真值表与 WCAG AA 对比度矩阵
 
-所有色彩与层次 Token 唯一定义于 `client/packages/app/src/index.css`，通过 Tailwind CSS `4.3.3` `@theme inline` 映射为语义工具类。暗色主题不靠厚重投影，而是靠严密的表面明度阶梯区分空间前后关系：
-`#0a0a0b`（`--background`） < `#101013`（`--surface-expanded`） < `#141416`（`--sidebar`） < `#17171a`（`--card`） < **`#1a1a1d`（`--paper`）** < `#1b1b1f`（`--muted`） < `#1c1c20`（`--popover`） < `#1e1e22`（`--secondary`） < `#26262b`（`--accent`）。
+### 2.1 五级语义层叠（Z-Index）
 
-### 2.1 四级语义 Z-Index 层级
-
-| CSS Token | 数值 | 空间归属层 |
+| Token | 数值 | 承载层 |
 | :--- | :-: | :--- |
-| `--z-sidebar` | `20` | 推开式侧栏（含 `hover-peek` 浮出态）与设置导航栏 |
-| `--z-deck` | `30` | 全局唯一「一叠」审阅台浮层 |
-| `--z-overlay` | `50` | 居中模态对话框、`⌘K` 命令面板、Popover、Select 与下拉菜单（对齐 Radix `z-50`） |
-| `--z-toast` | `70` | 顶层轻量结果提示 Toast（Sonner） |
+| `--z-sidebar` | `20` | 左侧栏（`260px` 展开态 / `56px` 收起窄轨） |
+| `--z-floating-rail` | `28` | 侧栏收起态独立悬浮卡片（`left: 64px`） |
+| `--z-deck` | `30` | 全局唯一「一叠（`LiveDeckOverlay`）」浮层 |
+| `--z-overlay` | `50` | `⌘K` 命令面板、新建弹窗、100% 实底配额浮层与菜单 |
+| `--z-toast` | `70` | 顶部左栏安全区反馈 Toast（物理避让右侧原生 `WebContentsView`） |
 
-### 2.2 底板、纸面、基础表面、文本与状态色完整真值表
+### 2.2 Light / Dark 语义色真值表
 
-| 语义类别 | CSS Token | Light (`:root`) | Dark (`.dark`) | 视觉用途与对比度约束 |
+所有正文、次级文本与 `11px` 刻度文字均通过 WCAG 2.1 AA（实测对比度 `>= 5.1:1`）：
+
+| 类别 | Token | Light（温暖纸墨） | Dark（深邃黑曜石墨） | 语义职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| **底板与纸面** | `--floor` | `oklch(0.935 calc(0.009 * var(--bot-chroma, 0)) var(--bot-hue, 260))` | `oklch(0.155 calc(0.012 * var(--bot-chroma, 0)) var(--bot-hue, 260))` | 全窗环境底板；`[data-bot-floor]` 支持子树按 `--bot-hue`/`--bot-chroma` 独立重算 |
-| | `--paper` | **`#ffffff`** | **`#1a1a1d`** | 主工作区圆角纸面（`14px`）、一叠主体、设置主纸面 |
-| | `--paper-inset` | `var(--muted)`（`#f2f2f4`） | `color-mix(in srgb, var(--foreground) 7.5%, var(--paper))` | 纸面内嵌凹槽面（如一叠右侧只读原话面板） |
-| | `--paper-lift` | `0 0 0 1px rgb(15 16 18 / 0.06), 0 1px 2px rgb(15 16 18 / 0.05)` | `0 0 0 1px rgb(255 255 255 / 0.07)` | 纸面边缘描边与微抬升阴影（`shadow-paper-lift`） |
-| **基础灰阶表面** | `--background` | `#ffffff` | `#0a0a0b` | 根画布基色与代码编辑器视口底色 |
-| | `--sidebar` | `#f5f5f6` | `#141416` | 次级侧栏与抽屉表面 |
-| | `--card` | `#fafafa` | `#17171a` | Composer 输入框、代码块容器（`[data-streamdown='code-block']`）、分组卡片 |
-| | `--popover` | `#ffffff` | `#1c1c20` | 菜单、自动补全、`⌘K` 命令面板与额度浮层 |
-| | `--secondary` | `#f0f0f2` | `#1e1e22` | 次级操作按钮与行内中性胶囊 |
-| | `--muted` | `#f2f2f4` | `#1b1b1f` | 用户消息气泡、分段切换底槽、行内 `code`、骨架屏 |
-| | `--accent` | `#e9e9ec` | `#26262b` | 列表行指针悬停与激活态高亮底 |
-| | `--surface-expanded` | `#f6f6f8` | `#101013` | 折叠行展开后的内嵌详情底面 |
-| **前景与文字** | `--foreground` | `#0f1012` | `#ededef` | 主标题、正文、未静音未读数（全表面 `>= 4.5:1`） |
-| | `--muted-foreground` | `#56585f` | `#9c9ea6` | 时间戳、工具过程行、次级元数据（全表面 `>= 4.5:1`） |
-| | `--muted-faint` | `#6e7078` | `#7f818b` | 面包屑分隔符与弱装饰标点 |
-| | `--primary` / `--primary-foreground` | `#17171a` / `#fafafa` | `#ededef` / `#141416` | 每屏主操作按钮（对比度 `>= 4.5:1`） |
-| | `--link` | `#1f55a6` | `#82b6f6` | 正文链接与推荐项标记（全表面 `>= 4.5:1`） |
-| **描边与焦点** | `--border` / `--border-subtle` | `#e4e4e7` / `#ededf0` | `#27272c` / `#1e1e23` | `1px` 容器分隔线与次级细导轨 |
-| | `--input` | `#74767e` | `#757780` | 表单输入控件显式边界（全表面对比度 **`>= 3:1`**） |
-| | `--ring` | `#52545c` | `#8b8d96` | `:focus-visible` `2px` 键盘焦点环（全表面对比度 **`>= 3:1`**） |
-| **语义状态色** | `--running` | `#2563eb` | `#60a5fa` | 运行中呼吸圆点、加载进度细线 |
-| | `--success` | `#146c35` | `#4ade80` | 完成勾选、在线状态点（全表面 `>= 4.5:1`） |
-| | `--warning` | `#934700` | `#f2b450` | 待拍板文字与紧凑数字（全表面 `>= 4.5:1`） |
-| | `--warning-dot` | `#d97706` | `#f59e0b` | `6–10px` 待拍板状态圆点 |
-| | `--warning-surface` | `color-mix(in srgb, var(--warning-dot) 11%, var(--background))` | `color-mix(in srgb, var(--warning-dot) 12%, var(--background))` | **仅限高度 `<= 20px` 的微胶囊与小计数徽标，严禁铺大容器** |
-| | `--destructive` / `--destructive-foreground` | `#c81e1e` / `#ffffff` | `#ff7b7b` / `#1a0505` | 错误警示、终止运行、危险删除按钮（`>= 4.5:1`） |
-| **上下文分布条** | `--bar-prompt` / `--bar-tools` / `--bar-messages` / `--bar-free` | `#18181b` / `#767882` / `#b8bac2` / `#ececf0` | `#e4e4e8` / `#7b7d87` / `#45464f` / `#222228` | 上下文窗口分段占用条四色阶梯 |
-| **代码 Diff** | `--diff-add-bg` / `--diff-add-gutter` / `--diff-add-fg` / `--diff-add-word` | `#e8f8ed` / `#d6f1df` / `#146c35` / `#b5e5c5` | `#143320` / `#193d27` / `#6ee7a0` / `#215736` | 新增代码行底、行号槽、前景字（`>= 4.5:1`）与词级差异 |
-| | `--diff-del-bg` / `--diff-del-gutter` / `--diff-del-fg` / `--diff-del-word` | `#fdebec` / `#fad8db` / `#b42323` / `#f6bcc1` | `#3d181c` / `#491b20` / `#fca5a5` / `#6e242b` | 删除代码行底、行号槽、前景字（`>= 4.5:1`）与词级差异 |
-| **语法与终端** | `--hl-kw` / `--hl-str` / `--hl-fn` / `--hl-cls` / `--hl-com` / `--hl-num` | `#6a3fd1` / `#17784a` / `#1f5fbf` / `#0f7385` / `#7d8597` / `#b0306b` | `#b7a6ff` / `#8fd6a8` / `#7fc3ff` / `#8ad8e6` / `#6c7486` / `#f0a3c4` | 代码阅读器词法高亮；`--term-*` 同步映射终端底色（`#fafafa` / `#17171a`）与 16 色 ANSI |
-| **遮罩与阴影** | `--overlay` | `rgb(15 16 18 / 0.32)` | `rgb(4 5 8 / 0.62)` | 模态弹窗与全局一叠背景遮罩（配 `--shadow-sm` / `--shadow-md` / `--shadow-lg`） |
-
-### 2.3 宿主隔离安全面（`.security-surface`）与局部派生变量
-
-权限审批卡与安全确认横幅外层统一挂载 `.security-surface`（定义于 `index.css` `@layer components`）。该作用域不仅定义独立的 `--sec-*` 纯中性色板，还将内部 `--background`、`--card`、`--muted`、`--secondary`、`--foreground`、`--border`、`--warning`、`--destructive`、`--primary` 显式重映射回 `--sec-*`，防止外层 Bot 环境色或自定义容器变量穿透破坏高危审批信息的可读性：
-
-| 安全面 Token | Light | Dark | 说明 |
-| :--- | :--- | :--- | :--- |
-| `--sec-bg` / `--sec-surface` | `#ffffff` | `#16161a` | 纯中性安全卡片底色（`--sec-surface-amber` / `--sec-border-amber` 已 `@deprecated`，严禁组件消费） |
-| `--sec-code-bg` | `#f5f5f7` | `#0f0f12` | 待审 Shell 命令与路径摘要代码块底色 |
-| `--sec-option-bg` / `--sec-option-hover` | `#f4f4f6` / `#ebebef` | `#1e1e23` / `#26262c` | 候选动作项与悬停态底色（选中态 `--sec-selected-bg`：`#ffffff` / `#222228`） |
-| `--sec-border` | `#e2e2e6` | `#2c2c33` | `1px` 中性安全边界描边 |
-| `--sec-fg` / `--sec-muted` | `#0f1012` / `#56585f` | `#ededef` / `#9c9ea6` | 审批标题与参数说明文字 |
-| `--sec-dot-amber` / `--sec-warning` / `--sec-danger` | `#d97706` / `#934700` / `#c81e1e` | `#f59e0b` / `#f2b450` / `#ff7b7b` | `7px` 状态圆点、风险文字与拒绝警示色 |
-| `--sec-primary-bg` / `--sec-primary-fg` | `#17171a` / `#fafafa` | `#ededef` / `#141416` | 主确认按钮前后景 |
-
-此外，`deck.css` 在 `.ello-deck-stage` 容器内全部通过纯 `color-mix` 派生局部层次变量（零颜色字面量）：`--deck-inset-border`（Light `11%` / Dark `10%` 前景混入透明，防止 `bg-paper-inset` 融边）、`--deck-activity-rail`（`16%` 连续 `1px` 时间竖轨，精准穿过 `left: 23.5px` 的 `20px` 头像中心线）以及 `--deck-card-quiet` / `--deck-card-body`。
+| **层级表面** | `--floor` / `--sidebar` | `#F3F1ED` | `#111215` | 窗口底架、顶栏与左侧栏底色 |
+| | `--paper` | `#FFFFFF` | `#16181D` | 主工作画布、一叠左卡、分屏内容区 |
+| | `--paper-inset` | `#F7F6F3` | `#121419` | 一叠右栏上下文切片、二级委派缩进区、文件树底 |
+| | `--card` | `#FAF9F7` | `#1A1D24` | 聚光灯框、Composer、代码块、分屏 `36px` 顶栏 |
+| | `--popover` | `#FFFFFF` | `#1D2027` | **100% 不透明实底**：独立悬浮卡、配额浮层、`⌘K`、弹窗 |
+| | `--muted` | `#ECEAE4` | `#222630` | 用户消息气泡、分段切换槽、快捷键帽、进度条轨道 |
+| | `--accent` | `#E6E3DC` | `#252A35` | 列表激活行与悬停高亮 |
+| **描边与焦点** | `--border` | `#E3E0D8` | `#2A2E38` | 主结构 `1px` 分割线与卡片外框 |
+| | `--border-subtle` | `#EDEBE5` | `#21252E` | 列表内部分隔细线 |
+| | `--input` / `--ring` | `#BDB8AC` / `#4B4E57` | `#3D4353` / `#8E97AB` | 控件边框与 `:focus-visible` `2px` 焦点环 |
+| **文字墨阶** | `--fg` | `#161618`（18.0:1） | `#ECEEF3`（15.1:1） | 主标题、对话正文、主列表行名 |
+| | `--fg-secondary` | `#52525B`（7.7:1） | `#9CA3B2`（7.0:1） | 次级说明、委派摘要、导航非激活态 |
+| | `--fg-muted` | `#62626D`（5.9:1） | `#8B93A4`（5.6:1） | `11px` 时间戳、图表坐标轴刻度、分组计数 |
+| | `--primary` / `--primary-fg` | `#18181B` / `#FAFAFA` | `#ECEEF3` / `#111215` | 每屏唯一主动作按钮 |
+| | `--link` | `#1D4ED8` | `#7CB8FF` | 超链接、推荐选项标识、撤销动作 |
+| **状态信号** | `--warning-dot` / `--warning` | `#D97706` / `#9A4B00` | `#F59E0B` / `#F6BD5C` | `6–7px` 静态琥珀点与待拍板高对比文字 |
+| | `--warning-pill-bg` | `#FBF1E1` | `#2E2414` | 严格限高 `<= 20px` 的待拍板微胶囊 |
+| | `--running` / `--running-pill-bg` | `#2563EB` / `#EBF2FE` | `#60A5FA` / `#17243A` | 仅 `active_run_count > 0` 的呼吸运行点与选区高亮 |
+| | `--success` / `--success-dot` | `#15733B` / `#16A34A` | `#4ADE80` / `#22C55E` | 完成、预览就绪、连接器在线 |
+| | `--destructive` | `#C81E1E` | `#F87171` | 拒绝、取消等待、拦截与危险操作 |
+| **代码 Diff** | `--diff-add-bg` / `--diff-add-fg` | `#E9F8EE` / `#146C35` | `#122B1E` / `#6EE7A0` | 分支 Diff 与 `SOUL.md` 新增行 |
+| | `--diff-del-bg` / `--diff-del-fg` | `#FDECEE` / `#B42323` | `#34181D` / `#FCA5A5` | 分支 Diff 与 `SOUL.md` 删除行 |
+| **安全隔离面** | `--sec-surface` / `--sec-code-bg` | `#FFFFFF` / `#F5F4F0` | `#181B22` / `#111318` | `.security-surface` 命令审批卡中性纯底（零琥珀大底） |
 
 ---
 
-## 3. 硬性视觉与信息克制禁令
+## 3. 5 档整像素字号标尺与 4 档圆角层级
 
-以下 6 条是全仓 UI 设计与代码审查的一票否决红线：
+### 3.1 严格 5 档整像素字号（零 `<11px`、零 `.5px`、零浏览器默认 `13.3333px`）
 
-1. **严禁在高度 `> 20px` 的任何容器铺设琥珀/橙黄底色**：
-   - 严禁在卡片、横幅、弹窗区域或通知条上铺设 `--warning-surface`、`--sec-surface-amber` 或任何半透明橙黄背景——包括工具权限审批卡、对话内决策卡与一叠决策区在内，一律采用纯中性底面（`.security-surface`、`--paper`、`--card`、`--popover`）搭配 `6–10px` `--warning-dot` 微圆点。
-   - 琥珀色仅允许出现在四类微元素上：`6–10px` 状态圆点、高度 `<= 20px` 的紧凑计数微胶囊、`--warning` 文字数字，以及 `1.6s` `.ello-source-hit` 原话跳转瞬时高亮动画。
-2. **头像 Ownership 唯一原则**：
-   - `BotAvatar` 的视觉语义唯一锁定为**「当前对象归属哪个 Bot」**。
-   - 会话缩略图卡片顶部的来源角标与来源过滤芯片**严禁混渲染发起方或其他 Bot 的彩色头像**，避免用户误判会话归属；来源标记一律使用单色线条图标（跨 Bot 委派使用 `CornerDownRight`，定时/事件自动化使用 `CalendarClock`，普通会话使用 `MessageSquare`）。
-   - 系统内置 **9 枚 `192×192` 静态 PNG 预设头像**（`turtle`、`owl`、`fox`、`shiba`、`cat`、`panda`、`astronaut`、`robot`、`studio`，每枚绑定人工校准的 OKLCH `hue` / `chroma`）；当 `avatar_ref` 为空时，统一对 `botId` 计算 32-bit FNV-1a 哈希做确定性回退，确保全站任意位置头像完全一致。自定义头像严格限制在 `2 MiB` 内位图 DataURL（`png/jpeg/webp/gif`）、站内相对位图、`https://` 或本机回环 `http://`，硬性拒绝 `svg+xml`、`javascript:`、`blob:`、`file:` 与公网明文 `http://`；头像主色经 `32×32` 离屏 Canvas 提取并缓存于 128 条 LRU，跨域或异常时静默回退 `{ hue: 260, chroma: 0 }`。
-3. **具体 Bot 单名零 `@` 前缀**：
-   - 全站所有界面元素（侧栏、顶栏面包屑、画布泳道、总控台、委派胶囊、一叠、设置与系统通知）展示具体 Bot 名称时一律输出纯名称，严禁拼接 `@` 前缀（统一经 `formatBotDisplayName` 净化）。
-   - 仅两处键盘输入触发语法保留 `@`：Composer 编辑器内输入 `@` 唤起引用菜单，以及 `⌘K` 命令面板输入 `@` 筛选特定 Bot。
-4. **零灰色说明副行与零按钮快捷键印字**：
-   - 开关（Switch）、下拉框（Select）、设置项与菜单项下方**严禁堆砌灰色解释副标题小字**，控件主标签本身必须简明自解释。
-   - 按钮表面严禁直接印上 `⌘K`、`⌘Enter` 等快捷键字符；快捷键提示仅允许出现在悬停 Tooltip 或下拉菜单项右侧的紧凑键帽中。
-5. **零后端字段外泄与零假开关**：
-   - 严禁向用户界面直接暴露数据库表名、列名、乐观锁字段名或内部枚举键（如 `expected_revision`、`work_items`、`owner_bot_id`、`inbox_items`）。
-   - 后端尚未真实接通的配置项或动作入口必须彻底隐藏，绝不在界面上保留点击无反应的空壳开关或占位灰钮。
-6. **零硬编码色值、零新增裸像素字号/圆角、零单语裸中文**：
-   - 业务 `.tsx` 禁止手写任何 `#hex` / `rgb()` / `oklch()` / `hsl()`；生产 `.ts/.tsx` 禁止新增 `text-[Npx]` 或 `rounded-[Npx]` 任意值类名；所有用户可见字符串必须同步接入 `zh-CN` 与 `en` 双语词典。
+全局声明 `button, input, select, textarea { font-family: inherit; font-size: inherit; }`，字体栈为系统无衬线 `--font-sans` 与等宽 `--font-mono`，开启 `font-variant-numeric: tabular-nums`。
 
----
+| Token | 固定像素 | 占比与对比度纪律 | 适用范围 |
+| :--- | :-: | :--- | :--- |
+| `--fs-lg` | **`16px`** | 粗体 `600`，字距 `-0.02em` | 页面主标题、弹窗与一叠主标题、用量关键数字 |
+| `--fs-base` | **`14px`** | 行高 `1.6–1.65` | 会话正文、用户输入气泡、Composer 输入框、编队标题、决策提问 |
+| `--fs-sm` | **`13px`** | 基准工作字号 | 左侧栏 Bot/待办行、按钮、表单输入、表格行、终端与命令块、分诊行标题 |
+| `--fs-xs` | **`12px`** | 次级清晰阅读档 | 侧栏子会话、元信息、分段器 Tab、微胶囊、分屏 `36px` 头与 URL 栏、代码 Diff |
+| `--fs-2xs` | **`11px`** | **全页可见节点占比 `<= 15%`**，暗色对比度 `>= 5.1:1` | **仅限**时间戳、快捷键帽（`⌘K`）、选项编号与图表坐标轴刻度 |
 
-## 4. 排版字体栈、6 档字号阶梯与 7 档同心圆角
+### 3.2 严格 4 档圆角层级
 
-### 4.1 零闪烁原生系统字体栈与等比缩放
-
-- **无衬线界面字体栈（`--font-sans`）**：
-  `-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Inter', system-ui, sans-serif`
-- **等宽代码与终端字体栈（`--font-mono`）**：
-  `ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace`
-- **基准字号与数字对齐**：`html { font-size: 14px; }`，间距基准 `--spacing: calc(4rem / 14)`；`body` 全局开启 `antialiased` 与 **`font-variant-numeric: tabular-nums`**，使倒计时、Token 计数、百分比与时间戳刷新时零水平跳动。桌面端 `12–18px` 字号调整（`⌘=` / `⌘-` / `⌘0`）通过 Electron `webFrame.setZoomFactor(size / 14)` 连同圆角、图标与间距做整体像素级等比缩放。
-
-### 4.2 六档字号阶梯（`11px–18px`）
-
-| 工具类名 | CSS 变量定义（基于 `14px = 1rem`） | 默认像素 / 行高 | 标准适用层级 |
-| :--- | :--- | :---: | :--- |
-| **`text-2xs`** | `calc(11rem / 14)` · 行高 `16 / 11` | **`11px / 16px`** | 相对时间戳、未读微胶囊数字、侧栏分组小标、快捷键帽 |
-| **`text-xs`** | `calc(12rem / 14)` · 行高 `18 / 12` | **`12px / 18px`** | 面包屑祖先节点、工具调用折叠行、代码行号与代码正文、设置导航项 |
-| **`text-sm`** | `calc(13rem / 14)` · 行高 `20 / 13` | **`13px / 20px`** | 侧栏 Bot 行、顶栏当前节点、工作项列表行、表单控件标签、按钮文字 |
-| **`text-base`** | `1rem` · 行高 `22 / 14` | **`14px / 22px`** | Assistant 回答正文、用户消息气泡、Composer 多模态输入正文 |
-| **`text-lg`** | `calc(16rem / 14)` · 行高 `24 / 16` | **`16px / 24px`** | 设置分区一级标题、模态对话框标题、全局一叠工作项主标题 |
-| **`text-xl`** | `calc(18rem / 14)` · 行高 `26 / 18` | **`18px / 26px`** | 独立引导页与连接配对页主标题 |
-
-### 4.3 七档同心圆角阶梯（`5px–18px`）
-
-内外嵌套容器遵循同心圆角递减（外层半径 ≈ 内层半径 + 内边距），全站固定 **7 档**圆角 Token：
-
-| 圆角 Token | 像素值 | 标准适用组件 |
-| :--- | :---: | :--- |
-| `--radius-xs` | **`5px`** | 行内 `code` 标签、快捷键帽（`Kbd`）、极小状态徽标 |
-| `--radius-sm` | **`6px`** | 常规按钮、分屏标签页、侧栏会话行、行内引用芯片 |
-| `--radius-md` | **`8px`** | 默认基准圆角（`--radius`）、中号头像、工作项行、自动补全列表框 |
-| `--radius-lg` | **`10px`** | 大号头像、`.security-surface` 审批卡、Streamdown 代码块、`⌘K` 面板、设置分组卡、`.ello-source-hit` 高亮框 |
-| `--radius-xl` | **`12px`** | Composer 输入外框、用户消息气泡、一叠时间轴动态卡（`.ello-deck-activity-card`） |
-| `--radius-paper` | **`14px`** | 主工作区 `--paper` 圆角纸面容器 |
-| `--radius-deck` | **`18px`** | 全局唯一「一叠」顶层审阅大卡 |
-
-### 4.4 代码块右缘对齐与细滚动条细节
-
-- **代码块 `0px` 对齐与整行 Diff 导轨**：`.ello-markdown [data-streamdown='code-block']` 清除默认外层内缩（`padding: 0; border-radius: 10px; background-color: var(--card)`），使其与单轮文件变更卡及底部 Composer 右边缘保持精确 `0px` 垂直对齐；代码块强制 `white-space: pre; overflow-x: auto`，严禁硬折断标识符；围栏 `diff` 代码块的增删行铺满横向滚动总宽并带 `inset 2px 0 0` 高对比左色条。
-- **全局细滚动条**：统一使用原生轻量样式 `scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent) transparent;`。
+| Token | 像素值 | 适用组件 |
+| :--- | :-: | :--- |
+| `--r-0` | **`0px`** | 多格分屏平铺格、通栏表格与边框线 |
+| `--r-sm` | **`6px`** | 按钮、输入框、分段器、行内代码、微胶囊、菜单项、Diff 块 |
+| `--r-md` | **`10px`** | 主工作纸面、独立悬浮侧栏卡、全局一叠卡、弹窗、治理卡片、安全审批卡、大号方形头像 |
+| `--r-full` | **`9999px`** | `6–7px` 状态圆点、开关滑槽、圆形 Bot 头像、计数微丸 |
 
 ---
 
-## 5. Emil 动效曲线体系与系统减动效规范
+## 4. 空间路由与全局指挥舞台（画面 A & A2）
 
-Ello 遵循克制、跟手、高响应的动效工程准则：**零首屏入场编排动画**，严禁引入重型第三方动画库，严禁 `transition-all` / `transition: all`，严禁对 UI 元素使用迟钝的 `ease-in`，严禁从 `scale(0)` 放大弹出（所有浮层与芯片起始缩放均 `>= 0.96`），严禁在业务文件手写裸 `cubic-bezier(...)`。
+### 4.1 路由减法与单入口纪律
 
-### 5.1 全局缓动曲线与时长 Token 表（`index.css` & `deck.css`）
+1. **`/` 与总控台合二为一为唯一「全局指挥舞台 `/`」**：废除重复的大卡片泳道与所有「主对话 · 暂无消息」空占位卡。
+2. **取消 `/b/:botId?tab=chats` 单 Bot 会话中转厅**：点击左侧栏任意 Bot 一步直达其最近活跃会话（若无历史消息则直入干净新对话输入框）。侧栏 Bot 行 hover 右侧仅展示两个直觉微钮：`+`（新建并行话题）与 `⚙`（进入单层「Bot 档案、记忆与技能」页）。
+3. **终结 3 个 `+` 号混战与全站顶栏口径一致**：
+   - 左侧栏 `Bots` 标题右侧 `+` 是新建 Bot / 分组的唯一入口；
+   - `/` 全局指挥舞台顶栏最右侧承载实用的 **`+ 新建任务`**（直接新建 `WorkItem`），不放置指向不明的分屏入口；
+   - **`◫ 分屏`** 按钮严格只出现在 `/s/:id` 会话工作台顶栏右侧；
+   - 全站所有路由（`/`、`/s/:id`、`/automations`、`/connectors`、`/settings`）顶栏右侧统一展示同一全局运行态微丸（如 **`● 2 路运行中`**）。
+4. **侧栏单行待办启动条（消除双列复读）与未读降噪**：
+   - 在 `260px` 展开态侧栏中，「等你拍板」收敛为**单行紧凑启动条（高度 `<= 44px`：`● 等你拍板 6 项` + `[一叠 ⌘⇧D]`）**，在 `/` 全局舞台强制保持单行不展开，彻底消除与右侧拍板聚光灯的逐字复读并让 `Bots` 与活跃子会话树整体上提至黄金视区；
+   - 侧栏子会话行**严禁展示原始协议序列号数字**，统一改用 `6px` 语义微点（待拍板亮琥珀点，未读新完工回复亮静冷蓝点，已读无点）；
+   - 折叠态 Bot 行、左侧栏「全局舞台」角标与窗口标题/Dock 角标**仅统计阻塞待拍板数**（与 `/` 聚光灯及一叠总数严格恒等）。
 
-| 动效 Token / 原语类名 | 精确 CSS 真值 | 适用交互场景与物理边界 |
-| :--- | :--- | :--- |
-| **`--ease-out`** | `cubic-bezier(0.23, 1, 0.32, 1)` | 全站主力响应曲线：按压回弹、浮层入退场、芯片落位、跨态形变、原话闪烁 |
-| **`--ease-drawer`** | `cubic-bezier(0.32, 0.72, 0, 1)` | 推开式侧栏展收（`240ms`）与分屏分隔条双击 50/50 复位（`220ms`） |
-| **`--ease-in-out`** | `cubic-bezier(0.77, 0, 0.175, 1)` | 对称位移过渡（另设 `--ease-tab: ease-in-out`、`--ease-row: ease`、`--ease-hover: ease`） |
-| **`--duration-instant`** | **`0ms`** | **`⌘K` 命令面板瞬开瞬关**（零过渡延迟，首键零丢失）；分屏拖拽调宽过程严格 `0ms` 实时跟手 |
-| **`--duration-exit`** | **`110ms`** | Radix Popover / Select / DropdownMenu 锚定浮层快速干净退场 |
-| **`--duration-press`** | **`120ms`** | **触觉按压阻尼**：`.ello-press`（`:active` 独立 `scale: var(--scale-press)` 即 **`0.97`**）、`.ello-press-subtle`（**`0.98`**），及 Dialog 退场 |
-| 自定位浮层入场 | **`130ms var(--ease-out)`** | `.ello-enter-popover`（`@` / `/` 补全菜单、二级模型选择器）按 `data-placement` / `data-flyout-side` 绑定触发器原点 `scale(0.985/0.97 -> 1)` |
-| 视图变焦过渡 | **`140ms var(--ease-out)`** | `::view-transition-old(root)` / `::view-transition-new(root)` 跨层级变焦过渡 |
-| **`--duration-micro`** | **`150ms`** | 锚定浮层按 `--radix-*-transform-origin` 入场（`--scale-popover-from: 0.96 -> 1`）及折叠区收起 |
-| **`--duration-morph`** | **`160ms`** | 居中 Dialog 入场（`--scale-dialog-from: 0.97 -> 1`）、`.ello-enter-chip` 附件胶囊落位、`.ello-enter-morph` 审批与决策收敛（配 `--blur-morph: 2px -> 0` 柔化桥接） |
-| **`--duration-row`** | **`180ms`** | 列表行悬停与选中态过渡（仅限 `background-color`、`border-color`、`color`） |
-| **`--duration-expand`** | **`200ms`** | CSS Grid `0fr -> 1fr` 容器展开（收起态同步设置 `inert` 阻断隐藏焦点） |
-| **`--duration-tab`** | **`220ms`** | **标签页切换**、分屏双击复位、以及全局一叠发牌入场 `.ello-deck-enter`（`translateY(14px) scale(0.985) -> 1`） |
-| 流式段落淡入 | **`300ms var(--ease-out)`** | `.ello-markdown-streaming > *` 利用 CSS `@starting-style` 实现新增段落柔和显现 |
-| **`--duration-drawer`** | **`500ms`** | **仅限 `src/components/ui/Sheet.tsx` 侧滑抽屉白名单授权使用**；其余业务源码严禁出现 `duration-500/700/1000` |
-| **原话跳转闪烁 `.ello-source-hit`** | **`1.6s var(--ease-out)`** | 一叠或引用锚点定位到目标消息时，以 `color-mix(in srgb, var(--warning-dot) 13%, var(--paper))` + `8px` 同色外晕停留前 45% 时长后平滑回落至 `var(--paper)`；通过 `data-hit-cycle="odd"` 在 `ello-source-hit-a/b` 双关键帧间切换实现连续点击即时重触发 |
-| **温热 Tooltip 节奏** | `delayDuration={280}`<br>`skipDelayDuration={350}` | 首次悬停等待 `280ms` 防扫屏干扰；`350ms` 温热窗口内滑过相邻图标按钮严格 `0ms` 瞬切 |
+### 4.2 `/` 全局指挥舞台三段式编排
 
-### 5.2 精细指针门控与 `prefers-reduced-motion: reduce` 强制 `0s !important`
+- **第一段 · 拍板聚光灯（Triage Spotlight）**：左侧配微缩 3 层叠卡视觉锚点 + `等你拍板 N 项` + 主行动钮 `打开一叠集中批阅 N ↵ (⌘⇧D)`；下方为 6 类统一阻塞单行分诊轨（中文结构化标题 + 归属头像与协作脉络 + 耗时 + `批阅 ↵`）；无阻塞时收敛为一行静谧态 `● 当前无阻塞拍板 · 编队自治推进中`。
+- **第二段 · 活跃协同编队（Active Formation Streams）**：纵向脉络卡展示 `depth=1 → depth=2` `↳` 父子委派树。严格遵守状态诚实原则：
+  - `active_run_count > 0` → 呼吸蓝点 `● 运行中 04:18`；
+  - 无活跃进程 → 静态中性 `● 进行中`；
+  - 已完工父任务挂着二级子提问 → 锁死父终态 `✓ 已完成` 并旁挂琥珀微丸 `含 1 项子提问待拍板`；
+  - `cancelled` 独立归入灰色 `— 已取消` Tab，绝不打绿勾混入已完成；
+  - 具备本地预览或分支提交的编队右侧直挂翡翠绿 `● 预览就绪 :51531 ↗` 与 `±4 文件变更 · Branch Diff ↗` 一键验收跳板。
+- **第三段 · 待命专家席位（Standby Specialist Roster）**：空闲专家以底部单行紧凑席位阵列呈现（头像 + 名称 + 引擎模型 + `开聊 →`），一屏尽览 9 位专家，零大空卡浪费。
 
-1. **精细指针悬停门控**：`index.css` 定义 `@custom-variant pointer-hover (@media (hover: hover) and (pointer: fine))`，悬停高亮仅在真实鼠标/触控板环境激活，避免触屏点击残留粘滞悬停态。
-2. **系统减动效强制 `0s !important`（严禁 `0.01ms`）**：
-   - 当操作系统开启「减弱动态效果」（`@media (prefers-reduced-motion: reduce)`）时，全局强制设置 `animation-duration: 0s !important`、`transition-duration: 0s !important`、`transition-delay: 0s !important`，关闭呼吸/旋转循环动画，将 `:root` 的 `--scale-press` 与 `--scale-press-subtle` 双重归零为 `1`，清除 `.ello-enter-*` 与 `::view-transition-*` 动画，并将 `.ello-source-hit` 降级为无闪烁的 **`outline: 1.5px solid var(--ring); outline-offset: 4px`** 静态指示框。
-   - **为什么必须写 `0s` 而严禁写常见的 `0.01ms`**：若对通配符 `*` 设置 `0.01ms`，会隐式激活 `body` 上原本为 `0s` 的过渡计时，导致 Radix Select 等组件打开锁滚（`overflow: hidden` + `margin-right` 滚动条补白）时补白延迟一帧生效，引起整个工作台产生肉眼可见的水平抖动。
+### 4.3 `⌘K` 命令面板规范
+
+- **0ms 瞬开瞬关**（高频键盘动作严禁入场动画）；
+- 无搜索词时顶部「等你拍板」上限展示 **3 条** + `查看全部 N 项（打开一叠集中批阅 ↵）`，确保下方 `Bots`、`最近会话与快捷命令` 在首屏完整可见；
+- 输入监听同时兼容单键 `@` 与直接粘贴 `^@([a-zA-Z0-9_-]+)` 自动转为单 Bot 过滤芯片。
 
 ---
 
-## 6. 无障碍标准、6 项自动化 UI 静态守卫与 Storybook 门禁
+## 5. `56px + 8px` 侧栏收起态独立悬浮卡片（画面 B）
 
-### 6.1 键盘可达性与屏幕阅读器规范
+### 5.1 窗口基线与自动收起断点
 
-- **显式焦点环**：全局 `:focus-visible` 统一绘制 `2px solid var(--ring)`（`outline-offset: 2px`），且 `--ring` 与 `--input` 在所有背景表面上均满足非文本控件 WCAG AA `>= 3:1` 对比度。
-- **地标循环与实时播报**：支持 `F6` / `⇧F6` 在侧栏、顶栏、主对话流、Composer 与右侧工具分屏间循环跳转焦点；异步状态变化通过根级 `Announcer`（`aria-live`）向屏幕阅读器播报。
-- **交互语义纯净**：严禁在 `<button>` 或 `role="button"` 容器内部嵌套子 `<button>`（行容器与行内快捷操作采用兄弟定位结构）；所有纯图标按钮必须提供随当前语言切换的 `aria-label`；后台保活的隐藏 `SessionWorkbench` 与收起的折叠面板必须挂载 HTML `inert` 属性，防止键盘 `Tab` 焦点落入不可见区域。
+- 首次启动窗口默认 `min(1600×1000, 显示器可用工作区 88%)`，记忆 Mac 全屏与最大化状态；最小尺寸锁定 `720×480`。
+- 当视口宽度 **`< 1180px`**（如 `960×720`），或视口宽度 **`< 1440px` 且分屏数 `>= 3`**（如 `1280×800` 四格工作台）时，左侧栏**自动收起为 `56px` 紧凑窄轨**。
 
-### 6.2 六项自动化 UI 静态守卫（随 `make client-check` 每次必跑）
+### 5.2 独立悬浮卡片几何与质感
 
-| 守卫测试文件 | 自动化检查范围与阻断标准 |
-| :--- | :--- |
-| **`src/lib/theme/contrast.test.ts`** | 解析 `src/index.css` 真实色值，对 Light 与 Dark 双主题执行 **44 组前景/表面配对 × 2 = 88 组 WCAG AA 对比度断言**（正文/次级文本/链接/状态色/主按钮/危险按钮/Diff 增删 `>= 4.5:1`，`--input`/`--ring` `>= 3:1`），并校验 4 级递增 `--z-*`、12 种代表色相 OKLCH `[data-bot-floor]` 底板对比度、`--paper` / `--paper-inset` 与 `.security-surface` 变量隔离 |
-| **`src/components/no-color-literals.test.ts`** | 扫描全仓非 `src/components/ui/**` 的业务 `.tsx` 源码，发现任何 `#hex`、`rgb()`、`rgba()`、`oklch()`、`hsl()` 字面量立即报错 |
-| **`src/components/no-sluggish-motion.test.ts`** | 扫描全仓 `.tsx` 与 `.css`，阻断 `transition-all`、`transition: all`、`ease-in`、裸写 `cubic-bezier()`、`transition-[max-height]`、未授权 `duration-500/700/1000`，并校验减动效 `0s !important` 规则 |
-| **`src/testing/no-raw-radius-or-fontsize.test.ts`** | 全仓零目录豁免拦截新增 `text-[Npx]` 裸像素字号与 `rounded-[Npx]` 裸像素圆角（存量棘轮只减不增） |
-| **`src/testing/no-hardcoded-chinese.test.ts`** | 基于 TypeScript AST 扫描生产 `.ts/.tsx`，阻断任何未接入 `src/lib/i18n/**` 双语机制的裸写中文字符串 |
-| **`src/app/BotAvatarConsistency.test.tsx`** | 验证空 `avatar_ref` 下按 `botId` 计算的确定性预设头像在 `AppSidebar`、`TopBar`、`MissionControlFilterBar`、`MissionControlRow` 四处严格一致 |
+- **窄轨绝对静止，主画布 `0px` 位移**：鼠标移入 `56px` 窄轨时，严禁改变侧栏 DOM 占位宽度；主工作区 `getBoundingClientRect().left` 位移严格为 `0px`，且悬停期间右侧主画布不闪烁、不重复插入第二份待办区。
+- **精确 `8px` 呼吸缝与安全边距**：悬浮卡片采用 `position: fixed; left: 64px; width: 272px; top: 52px; height: min(560px, calc(100vh - 104px))`，绝不顶天立地贴死窗口上下边；在 `56px–68px` 之间铺设 `12px` 透明 hover 桥接区防止斜移断触。
+- **完整分组 Bot 与子会话导航树**：卡片顶部固定 1 行紧凑待办入口（`● 等你拍板 N 项` + `[一叠 ⌘⇧D]`），主体滚动区完整承载「分组文件夹 → 全部专家 Bot → 活跃子会话树」；当前窄轨悬停映射的焦点 Bot 行高亮展示并直接露出 `+`（新建并行话题）与 `⚙`（单层档案配置）两个微钮，其下方展开全部活跃子会话。
+- **材质、渐隐与 100% 不透明彩色头像纪律**：100% 实底 `--popover` + `1px solid var(--border)` + `10px` 圆角 + 柔和弥散阴影；长列表滚动容器施加 `mask-image` 上下线性渐隐遮罩；**严禁对未悬停行使用半透明 `opacity` 洗白彩色头像**——全部 Bot 头像始终保持 `opacity: 1` 全饱和清晰，焦点层次仅通过文字墨阶（`--fg-secondary` vs `--fg` 加粗）与 `--accent` 胶囊底区分；进出场仅执行 `130ms opacity` 纯淡入淡出。
 
-### 6.3 80 份 Storybook Light/Dark 双主题与 `axe-core` 无障碍门禁（`make storybook-check`）
+---
 
-- 全仓维护 **80 份 `*.stories.tsx`**，按稳定领域分组覆盖组件的常规、空态、加载、错误与长文本溢出态；**严禁手工编写重复的 Light/Dark 变体 Story**。
-- 运行 `make storybook-check` 时，`scripts/verify-storybook.mjs` 启动 6 路并发无头 Chromium，对全部 **80 份套件**自动在 **Light 与 Dark 双主题**下逐一挂载渲染并运行 `axe-core` 审计。
-- 放行硬门槛：**`0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规**；跨端 UI 改动同时通过 `make app-go-e2e` 四档断点（`720 / 960 / 1280 / 1600px`）零裁切回归与 `./scripts/run-electron-smoke.sh` 打包态真机窗口验证。
+## 6. 统一 6 类人工阻塞与「全局一叠（`LiveDeckOverlay`）」（画面 C1–C6）
+
+1. **全端唯一 6 类 `pending` `inbox_items.kind` 队列与去重不变量**：
+   - 统一承接全部 6 类人工阻塞：`choice`（工作项提问）、`cmd`（命令执行审批）、`bot_offer`（新建 Bot 提议）、`soul_edit`（人设更新提案）、`memory_candidate`（长期记忆晋升提案，接入四道防毒化护栏与 FTS5 召回说明）与 `fail`（执行/自动化异常确认）；全部标题采用结构化自然中文。
+   - **去重不变量**：绑定同一 `work_item_id` 的 `needs_you` 工作项与 `choice` `inbox_item` 必须按 `work_item_id` 唯一归并，严禁重复双计；确保侧栏角标、侧栏单行启动条、`/` 聚光灯、`⌘K` 总数与一叠总卡数严格恒等。
+2. **实体叠卡质感与统一左栏 Sticky 底栏右下拍板热区**：
+   - `10px` 主卡底部微露两层纸牌叠影；左栏采用「顶部固定 + 中部滚动 + 底栏 Sticky 固定」三段弹性结构，确保在 `1280×800` 与 `960×720` 下底栏 100% 露出零裁切；
+   - **全 6 类卡片的主/次决策按钮严格统一收敛在左栏 Sticky 底栏右下角**（与左下角 `先看下一件` 同行对齐，严禁在卡片正文半腰或输入框内重复摆放主提交按钮，消除长内容滚动与跨卡批阅时的鼠标纵向跳转）：`choice` 固定 `[确认提交 ↵]` / `[添加补充 ↵]`，`cmd` 固定 `[拒绝]` + `[批准执行 ↵]`，`bot_offer` 固定 `[忽略提议]` + `[批准创建 Bot ↵]`，`soul_edit` 固定 `[拒绝提案]` + `[应用人设更新 ↵]`，`memory_candidate` 固定 `[忽略候选]` + `[晋升写入记忆 ↵]`，`fail` 固定 `[标记已知晓]` + `[重试运行 ↵]`。
+3. **人话协作脉络替代裸 ULID**：彻底移除标题下方的 `stask_01MB...` 数据库主键，改展示 `来自 <Bot> · 委派自 <Parent>（第 N 层） · 关联任务：<标题>`。
+4. **右栏精确会话绑定与锚点定位**：右栏切片严格按 `inbox_item.session_id` 优先解析，自动滚动定位 `source_node_seq` 至右栏视口上 1/3 黄金阅读位并高亮 `提问锚点` 微标。
+5. **排版防破绽**：全站行内 `<code>` 统一 `word-break: normal; overflow-wrap: break-word`（确保 `interactive-ok`、`preview.html` 整词自然换行）；`SOUL.md` 提案 Diff 启用 `white-space: pre-wrap` 软折行。
+
+---
+
+## 7. 沉浸会话流、一体化 Docked Rim 与诚实 `PromptContextTab`（画面 D）
+
+- **全屏舒展阅读宽度**：单栏对话列宽采用 `clamp(760px, 64vw, 960px)`，宽数据表、代码块与 Diff 容器延展至 `min(1180px, 92%)`。
+- **过程降噪与输入解析安全**：
+  - 过程显示默认折叠连续成功的常规工具调用为单行摘要 `▸ 已完成 N 步操作 · 耗时 Xs`（点击可展开）；
+  - AST 解析 `#file` / `@bot` 芯片前强制跳过行内反引号与代码块，确保 `` `#toggle-btn` `` 保持纯行内代码渲染；
+  - 进入会话时从服务端 `active_rewind` 水合持久化回溯横幅（切页/刷新不丢失撤销入口）。
+- **Composer 一体化吸底停靠槽（Docked Rim）与时间线去双框重影**：
+  - 消息流内的命令待批步骤采用**安静无框单行工具步骤行**（无琥珀描边、无伪按钮，仅 `6px` 静态琥珀点 + 等宽命令摘要 + 右侧次级灰字 `等待批准`，彻底消除与吸底审批卡的双框重影）；
+  - 废除盖住最后两行对话的双悬浮胶囊，将待办与监工按三层无缝停靠在输入框外框内：
+    1. **安全审批置顶槽（`.security-surface`）**：唯一承载完整待批命令块、当前会话 Bot 身份策略说明、`批准后执行超时上限 120s` 与 `[拒绝]` / `[批准执行 ↵]`，采用静态 `7px` 琥珀圆点 `等待你批准命令 · 已挂起 Xm Xs`（严禁蓝色旋转谎报运行中）；
+    2. **嵌入式委派监工条（`32px`）**：展示队友叠层头像 + `● 2 运行中 · ● 1 待拍板` + 一键切换右侧 `PeekPane`；
+    3. **100% 纯净 `SessionComposer`**：专注输入与发送，零浮层遮挡。
+- **诚实 `PromptContextTab`**：
+  - 废除 `28%` 虚假底宽常量，严格按真实比例绘制（`0.2%` 仅呈现 `2px` 锐利前端指示线）；
+  - Token 账目严格恒等：`编译提示词 + 净对话历史 = 已占用`，`已占用 + 可用剩余 + 输出预留 = 总窗口`；引擎未独立拆分工具 Token 时明确标为 `含于引擎底座`；
+  - 提示词层级明细独立展示 **FTS5 记忆按需增量注入层**。
+
+---
+
+## 8. 无缝 `1px` 四格分屏工作台与 `36px` 仪器顶栏（画面 E）
+
+- **去圆角沟壑，回归精密平铺**：进入 `/s/:id` 多格分屏时取消外圈 `10px` 边距与 `14px` 面板圆角（分屏格 `border-radius: 0px`），面板间采用 `1px solid var(--border)` 无缝分割（内含 `6px` 透明拖拽热区），默认左右列比 `1.24fr : 1fr`。
+- **四格顶栏强压至单行 `36px`**：
+  1. **左上 · 对话格**：单行整合标题、委派回跳芯片 `↳ 来自 lead ↗` 与常驻翡翠绿 `● 预览就绪 :51531 ↗`（8s 横幅消失后常驻可点）；`ChangedFilesCard` 点击文件名主行为打开右侧代码 Diff，`.html` 文件单列次级按钮 `[预览 ↗]`；
+  2. **左下 · 终端格**：将原本 3 层头压缩为单行 `36px`（Shell/分支 + `● localhost:51531 · 右屏预览 ↗` + `[清空]` `[×]`，完整路径入 Tooltip）；
+  3. **右上 · 代码与变更格**：三档 Diff 基准切换 `未提交 | 分支累计 (base...HEAD) | 最近提交`，子 Worktree 已提交且工作区干净时自动选中 `分支累计 (base...HEAD)`；挂载 CSS `@container pane (max-width: 559px)`，当单格宽 `< 560px`（如 `1280×800` 四分屏）时自动隐藏 `204px` 左侧文件树并无缝切出顶栏紧凑文件下拉选择器 `📄 preview.html (+16/-1) ▾`，彻底消除文字遮挡；
+  4. **右下 · 网页预览格（`WebContentsView`）**：单行地址栏 + `⊹ 元素批注` 圈选高亮（上方预留充足内边距防蓝标裁切），选区芯片直接回灌左上输入框；
+- **Toast 物理避让原生视口**：反馈 Toast 锚定于左上对话列顶部安全区（`top: 44px`，对话流预留安全顶部距），与右下原生 `WebContentsView` 矩形区域严格零交叠。
+
+---
+
+## 9. 治理专页、配额与可观测性规范（画面 F）
+
+1. **单层「Bot 档案、记忆与技能」页 + `NewBotDialog`**：
+   - 取消双层水平 Tab 套娃，采用单层分段导航（`概览与人设 | 记忆与技能 | 权限与绑定`）；
+   - 40+ 技能配备实时搜索框 +「已启用技能」置顶展开 +「全局技能库」按来源（官方内建 / 工作区 / 个人）默认折叠；
+   - `MEMORY.md` 只读索引无日期条目时隐藏左侧 `100px` 空列；顶部挂接可一键 `[撤销本次整理]` 的 `MemoryTidyReceipt`；
+   - `NewBotDialog` 名称为空时提交按钮 `disabled` 置灰禁用，内置「所属分组」下拉框，执行权限默认选「继承全局默认权限」。
+2. **`/automations` 自动化与活跃等待**：
+   - 顶置「挂起等待中」区块（对接 `GET /v1/waits?state=active`），精确展示监听目标（如 `LunaY77/ello#482`）与倒计时，每行配 `[取消等待]`；
+   - 新建规则前置检查默认勾选 **`退出码非零 或 标准输出为空时跳过`**，零配置兼容 `git status --porcelain` 与 `gh pr list`，杜绝空跑烧 Token。
+3. **`/settings/usage` 用量与实底配额浮层（画面 F3）**：
+   - 左侧栏仅激活左下角设置齿轮，不误亮顶导「连接器」；
+   - 每日趋势图坐标轴严格采用 `11px` 高对比度刻度；
+   - 「按 Bot 明细」采用自适应高度与底部内边距，按消耗降序完整展示全部 Bot（零底边裁切头像）；右栏专注承载并发槽位与模型池近 24h 实时计费汇总；
+   - 左下角 `ProviderQuotaPopover` 使用 100% 不透明 `--popover` 实底（绝不透出底层侧栏文字），实时同步近 24h 费用，冷启动探活期展示中性骨架占位条。
+4. **`/connectors` 专属连接器与全宽调用审计页（画面 F4）**：
+   - 左侧栏顶导激活「连接器」；
+   - 顶部双卡展示 **GitHub 连接器**（绿色 `● 已连接 (gh_cli · @LunaY77)`、权限 Scope、API 配额水位与指定 Bot 授权范围）与 **飞书（Feishu）双向拍板连接器**（绿色已连接、绑定群组与 6 类阻塞即时回传策略）；
+   - 下方通栏展示连接器调用审计记录表，「目标」列采用 `flex: 1; min-width: 0` 完整展示仓库、PR 编号及已拦截请求的 `target_ref`，绝不提前截断。
+
+---
+
+## 10. 动效曲线与自动化验收门禁
+
+### 10.1 动效约束
+
+- 首屏直入工作态，**零页面级入场编排动画**；`⌘K` 命令面板严格 **`0ms`** 瞬开瞬关；
+- 统一采用 `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`，所有按钮与卡片按压反馈 `:active { transform: scale(0.97); }`（`140ms`）；
+- 严禁 `transition: all`、`ease-in` 与 `scale(0)`；`prefers-reduced-motion: reduce` 下全部过渡与动画时长归零为 `0s`。
+
+### 10.2 自动化视觉与像素门禁
+
+每次发布或 UI 改动必须通过无头 Playwright（`deviceScaleFactor: 2`）在 `2056×1329`、`1920×1080`、`1280×800`、`960×720` 双主题下的全量自动化校验：
+
+1. 可见文本计算字号 `< 11px` 节点数 === `0`，非整像素字号节点数 === `0`，`11px` 节点占比 `<= 15%`；
+2. 非零圆角严格收敛在 `{6px, 10px, 9999px}`（分屏平铺格为 `0px`）；
+3. 侧栏收起态窄轨宽度 === `56px`，独立悬浮卡片 `left === 64px`（`8px` 缝隙），悬停前后主画布横向位移 === `0px`，悬浮卡内包含完整分组与全部 Bot 树且全部头像祖先链计算 `opacity === 1`；
+4. 展开侧栏「等你拍板」为单行高度 `<= 44px` 且全站 6 类阻塞计数严格恒等；`/` 顶栏右上为 `+ 新建任务`，`◫ 分屏` 仅出现于 `/s/:id`，全站顶栏运行态微丸口径一致；
+5. 四格分屏全部面板头高度 === `36px`，`ChangedFilesCard` 渲染文件数与代码树严格相等，反馈 Toast 与 `WebContentsView` 矩形严格无交叠；`1280×800` 四格下侧栏自动收至 `56px` 且代码格 `< 560px` 自动切换文件下拉选择器；
+6. `C1–C6` 与 `1280×800` 下全局一叠全部主/次决策按钮严格位于左栏 Sticky 底栏内且零重复按钮，行内 `<code>` `word-break === normal` 整词不劈断；会话流挂起工具行无边框与伪按钮；
+6. 用量页全部 Bot 头像位于卡片安全内边距内零裁切，配额浮层实底不透明，审计表目标列无提前截断；
+7. 双主题核心文字与状态对比度全线满足 WCAG AA `>= 4.5:1`，且无 `0` 项以外的横向溢出。

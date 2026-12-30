@@ -1,5 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +28,7 @@ import {
   resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBrowserWindow,
+  type ElectronDisplay,
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSession,
@@ -71,6 +81,357 @@ export const DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS = 250;
 
 /** 过渡动画冻结帧 JPEG 压缩质量（0–100，在 Retina 视口下兼顾编码延迟与画面清晰度）。 */
 export const FREEZE_FRAME_JPEG_QUALITY = 85;
+
+/** 首次启动无持久化几何时的主窗口上限与工作区占比（严格对齐 DESIGN.md §5.1）。 */
+export const DEFAULT_WINDOW_MAX_WIDTH = 1600;
+export const DEFAULT_WINDOW_MAX_HEIGHT = 1000;
+export const DEFAULT_WINDOW_WORK_AREA_RATIO = 0.88;
+export const DEFAULT_WINDOW_MIN_WIDTH = 720;
+export const DEFAULT_WINDOW_MIN_HEIGHT = 480;
+
+/** 主窗口几何持久化文件名与 resize/move 防抖落盘间隔（ms）。 */
+export const WINDOW_STATE_CACHE_FILENAME = 'window-state.json';
+export const WINDOW_STATE_SAVE_DEBOUNCE_MS = 300;
+const MAX_WINDOW_STATE_BYTES = 8192;
+
+/** 持久化至 `window-state.json` 的主窗口正常态几何与全屏/最大化状态。 */
+export interface PersistedWindowState {
+  bounds: ElectronRectangle;
+  isMaximized: boolean;
+  isFullScreen: boolean;
+}
+
+/** 根据显示器可用工作区计算首次启动默认主窗口尺寸并居中：`min(1600, round(w * 0.88)) × min(1000, round(h * 0.88))`。 */
+export function computeDefaultWindowBounds(
+  workArea?: ElectronRectangle | null,
+  minWidth = DEFAULT_WINDOW_MIN_WIDTH,
+  minHeight = DEFAULT_WINDOW_MIN_HEIGHT,
+): { bounds: ElectronRectangle; centeredOnWorkArea: boolean } {
+  if (
+    workArea &&
+    Number.isFinite(workArea.x) &&
+    Number.isFinite(workArea.y) &&
+    Number.isFinite(workArea.width) &&
+    Number.isFinite(workArea.height) &&
+    workArea.width > 0 &&
+    workArea.height > 0
+  ) {
+    const areaW = Math.round(workArea.width);
+    const areaH = Math.round(workArea.height);
+    const targetW = Math.min(
+      DEFAULT_WINDOW_MAX_WIDTH,
+      Math.round(areaW * DEFAULT_WINDOW_WORK_AREA_RATIO),
+    );
+    const targetH = Math.min(
+      DEFAULT_WINDOW_MAX_HEIGHT,
+      Math.round(areaH * DEFAULT_WINDOW_WORK_AREA_RATIO),
+    );
+    const width = Math.min(areaW, Math.max(minWidth, targetW));
+    const height = Math.min(areaH, Math.max(minHeight, targetH));
+    const x = Math.round(workArea.x + (areaW - width) / 2);
+    const y = Math.round(workArea.y + (areaH - height) / 2);
+    return {
+      bounds: { x, y, width, height },
+      centeredOnWorkArea: true,
+    };
+  }
+  return {
+    bounds: {
+      x: 0,
+      y: 0,
+      width: Math.max(minWidth, 1440),
+      height: Math.max(minHeight, 900),
+    },
+    centeredOnWorkArea: false,
+  };
+}
+
+/** 校验窗口边界是否有效落在至少一块当前可用显示器的可见工作区内（且标题栏可达，防止拔掉外接屏后窗口飘出视口）。 */
+export function isWindowBoundsVisibleOnDisplays(
+  bounds: ElectronRectangle,
+  displays: readonly ElectronDisplay[],
+  minWidth = DEFAULT_WINDOW_MIN_WIDTH,
+  minHeight = DEFAULT_WINDOW_MIN_HEIGHT,
+): boolean {
+  if (
+    !Number.isFinite(bounds.x) ||
+    !Number.isFinite(bounds.y) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width < minWidth ||
+    bounds.height < minHeight
+  ) {
+    return false;
+  }
+  if (displays.length === 0) {
+    return true;
+  }
+  const minVisibleWidth = Math.min(200, bounds.width);
+  const minVisibleHeight = Math.min(120, bounds.height);
+  for (const display of displays) {
+    const area = display.workArea;
+    if (
+      !Number.isFinite(area.x) ||
+      !Number.isFinite(area.y) ||
+      !Number.isFinite(area.width) ||
+      !Number.isFinite(area.height) ||
+      area.width <= 0 ||
+      area.height <= 0
+    ) {
+      continue;
+    }
+    const overlapW =
+      Math.min(bounds.x + bounds.width, area.x + area.width) -
+      Math.max(bounds.x, area.x);
+    const overlapH =
+      Math.min(bounds.y + bounds.height, area.y + area.height) -
+      Math.max(bounds.y, area.y);
+    const titlebarReachable =
+      bounds.y >= area.y - 24 && bounds.y <= area.y + area.height - 48;
+    if (
+      overlapW >= minVisibleWidth &&
+      overlapH >= minVisibleHeight &&
+      titlebarReachable
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 综合持久化状态、当前可用显示器与显式调用覆盖，计算主窗口最终启动几何与全屏/最大化恢复意图。 */
+export function resolveInitialMainWindowState(options: {
+  persisted?: PersistedWindowState | null;
+  primaryWorkArea?: ElectronRectangle | null;
+  displays?: readonly ElectronDisplay[];
+  minWidth?: number;
+  minHeight?: number;
+  explicitWidth?: number;
+  explicitHeight?: number;
+}): {
+  bounds: ElectronRectangle;
+  hasExplicitPosition: boolean;
+  isMaximized: boolean;
+  isFullScreen: boolean;
+} {
+  const minWidth = options.minWidth ?? DEFAULT_WINDOW_MIN_WIDTH;
+  const minHeight = options.minHeight ?? DEFAULT_WINDOW_MIN_HEIGHT;
+  const fallback = computeDefaultWindowBounds(
+    options.primaryWorkArea,
+    minWidth,
+    minHeight,
+  );
+
+  if (
+    options.explicitWidth !== undefined ||
+    options.explicitHeight !== undefined
+  ) {
+    const width = Math.max(
+      minWidth,
+      Math.round(options.explicitWidth ?? fallback.bounds.width),
+    );
+    const height = Math.max(
+      minHeight,
+      Math.round(options.explicitHeight ?? fallback.bounds.height),
+    );
+    if (options.primaryWorkArea && fallback.centeredOnWorkArea) {
+      return {
+        bounds: {
+          x: Math.round(
+            options.primaryWorkArea.x +
+              (options.primaryWorkArea.width - width) / 2,
+          ),
+          y: Math.round(
+            options.primaryWorkArea.y +
+              (options.primaryWorkArea.height - height) / 2,
+          ),
+          width,
+          height,
+        },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      };
+    }
+    return {
+      bounds: { x: 0, y: 0, width, height },
+      hasExplicitPosition: false,
+      isMaximized: false,
+      isFullScreen: false,
+    };
+  }
+
+  const persisted = options.persisted;
+  if (persisted) {
+    const normalizedBounds: ElectronRectangle = {
+      x: Math.round(persisted.bounds.x),
+      y: Math.round(persisted.bounds.y),
+      width: Math.round(persisted.bounds.width),
+      height: Math.round(persisted.bounds.height),
+    };
+    const displays =
+      options.displays && options.displays.length > 0
+        ? options.displays
+        : options.primaryWorkArea
+          ? [{ workArea: options.primaryWorkArea }]
+          : [];
+    if (
+      isWindowBoundsVisibleOnDisplays(
+        normalizedBounds,
+        displays,
+        minWidth,
+        minHeight,
+      )
+    ) {
+      return {
+        bounds: normalizedBounds,
+        hasExplicitPosition: true,
+        isMaximized: persisted.isMaximized,
+        isFullScreen: persisted.isFullScreen,
+      };
+    }
+    // 越界显示器安全回退：保留合法尺寸钳位到主屏工作区并居中，避免窗口丢失在已拔除的副屏。
+    const area = options.primaryWorkArea;
+    if (area && area.width > 0 && area.height > 0) {
+      const clampedW = Math.min(
+        Math.round(area.width),
+        Math.max(
+          minWidth,
+          Number.isFinite(normalizedBounds.width) && normalizedBounds.width > 0
+            ? normalizedBounds.width
+            : fallback.bounds.width,
+        ),
+      );
+      const clampedH = Math.min(
+        Math.round(area.height),
+        Math.max(
+          minHeight,
+          Number.isFinite(normalizedBounds.height) &&
+            normalizedBounds.height > 0
+            ? normalizedBounds.height
+            : fallback.bounds.height,
+        ),
+      );
+      return {
+        bounds: {
+          x: Math.round(area.x + (area.width - clampedW) / 2),
+          y: Math.round(area.y + (area.height - clampedH) / 2),
+          width: clampedW,
+          height: clampedH,
+        },
+        hasExplicitPosition: true,
+        isMaximized: persisted.isMaximized,
+        isFullScreen: persisted.isFullScreen,
+      };
+    }
+  }
+
+  return {
+    bounds: fallback.bounds,
+    hasExplicitPosition: fallback.centeredOnWorkArea,
+    isMaximized: false,
+    isFullScreen: false,
+  };
+}
+
+/** 安全读取 `window-state.json`（拒绝对符号链接、超限文件或损坏 JSON 的解析，失败安全返回 `null`）。 */
+export function readPersistedWindowState(
+  userDataDir: string,
+): PersistedWindowState | null {
+  const filePath = path.join(userDataDir, WINDOW_STATE_CACHE_FILENAME);
+  if (!existsSync(filePath)) return null;
+  try {
+    const stat = lstatSync(filePath);
+    if (
+      stat.isSymbolicLink() ||
+      !stat.isFile() ||
+      stat.size > MAX_WINDOW_STATE_BYTES
+    ) {
+      return null;
+    }
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      bounds?: Partial<ElectronRectangle>;
+      isMaximized?: unknown;
+      isFullScreen?: unknown;
+    };
+    const b = raw.bounds;
+    if (
+      !b ||
+      typeof b.x !== 'number' ||
+      typeof b.y !== 'number' ||
+      typeof b.width !== 'number' ||
+      typeof b.height !== 'number' ||
+      !Number.isFinite(b.x) ||
+      !Number.isFinite(b.y) ||
+      !Number.isFinite(b.width) ||
+      !Number.isFinite(b.height) ||
+      b.width < DEFAULT_WINDOW_MIN_WIDTH ||
+      b.height < DEFAULT_WINDOW_MIN_HEIGHT
+    ) {
+      return null;
+    }
+    return {
+      bounds: {
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        width: Math.round(b.width),
+        height: Math.round(b.height),
+      },
+      isMaximized: raw.isMaximized === true,
+      isFullScreen: raw.isFullScreen === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 原子持久化主窗口正常态几何与全屏/最大化状态至 `window-state.json`（拒写符号链接，异常时回收临时文件）。 */
+export function persistWindowState(
+  userDataDir: string,
+  state: PersistedWindowState,
+): void {
+  let tmpPath: string | null = null;
+  try {
+    if (existsSync(userDataDir)) {
+      const dirStat = lstatSync(userDataDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    } else {
+      mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    }
+    const targetPath = path.join(userDataDir, WINDOW_STATE_CACHE_FILENAME);
+    if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
+      return;
+    }
+    const payload: PersistedWindowState = {
+      bounds: {
+        x: Math.round(state.bounds.x),
+        y: Math.round(state.bounds.y),
+        width: Math.max(
+          DEFAULT_WINDOW_MIN_WIDTH,
+          Math.round(state.bounds.width),
+        ),
+        height: Math.max(
+          DEFAULT_WINDOW_MIN_HEIGHT,
+          Math.round(state.bounds.height),
+        ),
+      },
+      isMaximized: state.isMaximized,
+      isFullScreen: state.isFullScreen,
+    };
+    tmpPath = `${targetPath}.tmp-${String(process.pid)}-${String(Date.now())}`;
+    writeFileSync(tmpPath, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+    tmpPath = null;
+  } catch {
+    if (tmpPath) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // 忽略临时文件清理异常
+      }
+    }
+  }
+}
 
 /** `captureTabScreenshotResult` 与 `captureTabFreezeFrame` 返回的截图载荷。 */
 export type {
@@ -922,12 +1283,16 @@ export class WindowManager {
   private readonly platform: NodeJS.Platform;
   private readonly homeDirectory: string;
   private readonly elloHome?: string;
+  private readonly userDataDir?: string;
+  private readonly windowStateDebounceMs: number;
   private readonly maxHiddenKeepAliveTabs: number;
   private readonly webContentsPool: WebContentsViewPool;
   private inspectScriptModule: InspectScriptModule | null = null;
   private inspectScriptModulePromise: Promise<InspectScriptModule> | null =
     null;
   private mainWindow: ElectronBrowserWindow | null = null;
+  private lastWindowState: PersistedWindowState | null = null;
+  private windowStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private locale: DesktopLocale;
   private rendererZoomFactor = 1;
   private hasExplicitRendererZoom = false;
@@ -947,6 +1312,8 @@ export class WindowManager {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
       elloHome?: string;
+      userDataDir?: string;
+      windowStateDebounceMs?: number;
       locale?: DesktopLocale;
       maxHiddenKeepAliveTabs?: number;
       maxIdlePooledViews?: number;
@@ -957,6 +1324,13 @@ export class WindowManager {
     this.platform = options?.platform ?? process.platform;
     this.homeDirectory = options?.homeDirectory ?? homedir();
     this.elloHome = options?.elloHome?.trim() || undefined;
+    this.userDataDir = options?.userDataDir?.trim() || undefined;
+    this.windowStateDebounceMs = Math.max(
+      0,
+      Math.floor(
+        options?.windowStateDebounceMs ?? WINDOW_STATE_SAVE_DEBOUNCE_MS,
+      ),
+    );
     this.locale =
       options?.locale ?? resolveDesktopLocale(runtime.app.getLocale?.());
     this.maxHiddenKeepAliveTabs = Math.max(
@@ -1101,9 +1475,99 @@ export class WindowManager {
     return evicted;
   }
 
-  /** 标记进程正在退出，macOS 下关闭主窗口不再拦截隐藏。 */
+  /** 标记进程正在退出，macOS 下关闭主窗口不再拦截隐藏，并同步落盘最新窗口几何。 */
   setQuitting(quitting: boolean): void {
     this.quitting = quitting;
+    if (quitting) {
+      this.flushWindowState();
+    }
+  }
+
+  /** 采集主窗口最新正常态 `bounds`、`isMaximized` 与 macOS `isFullScreen` 状态。 */
+  private captureMainWindowState(win: ElectronBrowserWindow): void {
+    if (win.isDestroyed()) return;
+    const isMaximized = Boolean(win.isMaximized?.());
+    const isFullScreen =
+      this.platform === 'darwin' ? Boolean(win.isFullScreen?.()) : false;
+    const isMinimized = Boolean(win.isMinimized?.());
+    const prevBounds = this.lastWindowState?.bounds ?? {
+      x: 0,
+      y: 0,
+      width: 1440,
+      height: 900,
+    };
+    let nextBounds = prevBounds;
+    if (!isMaximized && !isFullScreen && !isMinimized) {
+      const candidate = win.getNormalBounds?.() ?? win.getBounds?.();
+      if (
+        candidate &&
+        Number.isFinite(candidate.x) &&
+        Number.isFinite(candidate.y) &&
+        Number.isFinite(candidate.width) &&
+        Number.isFinite(candidate.height) &&
+        candidate.width >= DEFAULT_WINDOW_MIN_WIDTH &&
+        candidate.height >= DEFAULT_WINDOW_MIN_HEIGHT
+      ) {
+        nextBounds = {
+          x: Math.round(candidate.x),
+          y: Math.round(candidate.y),
+          width: Math.round(candidate.width),
+          height: Math.round(candidate.height),
+        };
+      }
+    } else {
+      const normal = win.getNormalBounds?.();
+      if (
+        normal &&
+        Number.isFinite(normal.x) &&
+        Number.isFinite(normal.y) &&
+        Number.isFinite(normal.width) &&
+        Number.isFinite(normal.height) &&
+        normal.width >= DEFAULT_WINDOW_MIN_WIDTH &&
+        normal.height >= DEFAULT_WINDOW_MIN_HEIGHT
+      ) {
+        nextBounds = {
+          x: Math.round(normal.x),
+          y: Math.round(normal.y),
+          width: Math.round(normal.width),
+          height: Math.round(normal.height),
+        };
+      }
+    }
+    this.lastWindowState = {
+      bounds: nextBounds,
+      isMaximized,
+      isFullScreen,
+    };
+  }
+
+  /** 防抖调度主窗口几何状态落盘至 `window-state.json`。 */
+  private scheduleWindowStateSave(): void {
+    if (!this.userDataDir || !this.lastWindowState) return;
+    if (this.windowStateSaveTimer !== null) {
+      clearTimeout(this.windowStateSaveTimer);
+      this.windowStateSaveTimer = null;
+    }
+    this.windowStateSaveTimer = setTimeout(() => {
+      this.windowStateSaveTimer = null;
+      if (this.userDataDir && this.lastWindowState) {
+        persistWindowState(this.userDataDir, this.lastWindowState);
+      }
+    }, this.windowStateDebounceMs);
+  }
+
+  /** 取消防抖并立即同步落盘最新主窗口几何状态（供退出前与窗口关闭前调用）。 */
+  flushWindowState(): void {
+    if (this.windowStateSaveTimer !== null) {
+      clearTimeout(this.windowStateSaveTimer);
+      this.windowStateSaveTimer = null;
+    }
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.captureMainWindowState(this.mainWindow);
+    }
+    if (this.userDataDir && this.lastWindowState) {
+      persistWindowState(this.userDataDir, this.lastWindowState);
+    }
   }
 
   /** 注册标签页销毁回调，在视图释放时通知外部监听方同步清理关联状态。 */
@@ -1114,7 +1578,7 @@ export class WindowManager {
     };
   }
 
-  /** 创建并加载承载 `@ello/app` 的主窗口（支持开发 `appUrl` 与生产 `distHtmlPath`，首帧预设匹配主题的 `backgroundColor` 防闪白）。 */
+  /** 创建并加载承载 `@ello/app` 的主窗口（支持首次 88% 工作区居中、几何与全屏持久化恢复及首帧防闪白）。 */
   async createMainWindow(options: {
     appUrl?: string;
     distHtmlPath?: string;
@@ -1132,17 +1596,63 @@ export class WindowManager {
     const backgroundColor =
       options.backgroundColor ??
       resolveStartupBackgroundColor(undefined, this.runtime.nativeTheme);
+    const minWidth = options.minWidth ?? DEFAULT_WINDOW_MIN_WIDTH;
+    const minHeight = options.minHeight ?? DEFAULT_WINDOW_MIN_HEIGHT;
+    const primaryDisplay = this.runtime.screen?.getPrimaryDisplay();
+    const allDisplays =
+      this.runtime.screen?.getAllDisplays() ??
+      (primaryDisplay ? [primaryDisplay] : []);
+    const persisted = this.userDataDir
+      ? readPersistedWindowState(this.userDataDir)
+      : null;
+    const initialGeometry = resolveInitialMainWindowState({
+      persisted,
+      primaryWorkArea: primaryDisplay?.workArea ?? null,
+      displays: allDisplays,
+      minWidth,
+      minHeight,
+      explicitWidth: options.width,
+      explicitHeight: options.height,
+    });
     const win = this.runtime.createBrowserWindow({
-      width: options.width ?? 1200,
-      height: options.height ?? 800,
-      minWidth: options.minWidth ?? 720,
-      minHeight: options.minHeight ?? 480,
+      width: initialGeometry.bounds.width,
+      height: initialGeometry.bounds.height,
+      ...(initialGeometry.hasExplicitPosition
+        ? {
+            x: initialGeometry.bounds.x,
+            y: initialGeometry.bounds.y,
+          }
+        : { center: true }),
+      minWidth,
+      minHeight,
       backgroundColor,
       preloadPath: options.preloadPath,
       platform: this.platform,
     });
     win.setBackgroundColor?.(backgroundColor);
     this.mainWindow = win;
+    this.lastWindowState = {
+      bounds: { ...initialGeometry.bounds },
+      isMaximized: initialGeometry.isMaximized,
+      isFullScreen:
+        this.platform === 'darwin' ? initialGeometry.isFullScreen : false,
+    };
+    if (this.platform === 'darwin' && initialGeometry.isFullScreen) {
+      win.setFullScreen?.(true);
+    } else if (initialGeometry.isMaximized) {
+      win.maximize?.();
+    }
+
+    const onWindowGeometryChanged = () => {
+      this.captureMainWindowState(win);
+      this.scheduleWindowStateSave();
+    };
+    win.on('resize', onWindowGeometryChanged);
+    win.on('move', onWindowGeometryChanged);
+    win.on('maximize', onWindowGeometryChanged);
+    win.on('unmaximize', onWindowGeometryChanged);
+    win.on('enter-full-screen', onWindowGeometryChanged);
+    win.on('leave-full-screen', onWindowGeometryChanged);
     // 立即缓存 webContents 引用：Electron 40 中 BrowserWindow 触发 closed 事件时原生对象已销毁，
     // 在 closed 回调内再访问 win.webContents getter 会抛 TypeError("Object has been destroyed")。
     const mainWebContents = win.webContents;
@@ -1203,8 +1713,9 @@ export class WindowManager {
     mainWebContents.on('zoom-changed', onMainWindowZoomChanged);
     mainWebContents.on('before-input-event', onMainWindowBeforeInputEvent);
 
-    // macOS 上关闭窗口只是隐藏，点 Dock / 托盘可重新显示；退出时才真正销毁。
+    // macOS 上关闭窗口只是隐藏，点 Dock / 托盘可重新显示；退出时才真正销毁。关闭前先同步保存窗口几何。
     win.on('close', (rawEvent: unknown) => {
+      this.flushWindowState();
       if (this.platform === 'darwin' && !this.quitting) {
         const closeEvent = rawEvent as ElectronWindowCloseEvent | undefined;
         closeEvent?.preventDefault();
@@ -1213,6 +1724,13 @@ export class WindowManager {
     });
 
     win.on('closed', () => {
+      if (this.windowStateSaveTimer !== null) {
+        clearTimeout(this.windowStateSaveTimer);
+        this.windowStateSaveTimer = null;
+      }
+      if (this.userDataDir && this.lastWindowState) {
+        persistWindowState(this.userDataDir, this.lastWindowState);
+      }
       try {
         detachVisualFrameGuard();
       } catch {

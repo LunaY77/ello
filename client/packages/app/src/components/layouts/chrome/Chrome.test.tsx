@@ -177,9 +177,9 @@ describe('Chrome/AppShell', () => {
     const sidebar = screen.getByTestId('chrome-sidebar');
     const topbar = screen.getByTestId('chrome-topbar');
 
-    // 1. Collapsed (72px): toggle lives ONLY in TopBar
+    // 1. Collapsed (56px): toggle lives ONLY in TopBar
     expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
-    expect(sidebar.className).toContain('w-[72px]');
+    expect(sidebar.className).toContain('w-[56px]');
     expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
     expect(within(topbar).getByTestId('chrome-toggle-sidebar')).toHaveAttribute(
       'aria-pressed',
@@ -187,10 +187,10 @@ describe('Chrome/AppShell', () => {
     );
     expect(screen.getByTestId('quota-slot-state')).toHaveTextContent('mini');
 
-    // 2. Hover-peek (110ms delay): toggle moves ONLY into Sidebar with hollow icon
+    // 2. Hover-peek (90ms delay): 56px rail NEVER expands DOM width (0px layout push); detached floating card opens at left: 64px
     fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
     act(() => {
-      vi.advanceTimersByTime(109);
+      vi.advanceTimersByTime(89);
     });
     expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
 
@@ -198,25 +198,32 @@ describe('Chrome/AppShell', () => {
       vi.advanceTimersByTime(1);
     });
     expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
-    expect(sidebar.className).toContain('w-[272px]');
+    expect(sidebar.className).toContain('w-[56px]');
+    const floatingCard = screen.getByTestId('detached-floating-card');
+    expect(floatingCard).toHaveAttribute('data-open', 'true');
+    expect(floatingCard.className).toContain('fixed');
+    expect(floatingCard.className).toContain('left-[64px]');
+    expect(floatingCard.className).toContain('w-[260px]');
+    expect(floatingCard.className).toContain('bg-popover');
+    // Toggle remains single inside TopBar so TopBar suffers 0px horizontal shift during hover-peek
     expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
-    expect(
-      within(sidebar).getByTestId('chrome-toggle-sidebar'),
-    ).toHaveAttribute('aria-pressed', 'false');
-    expect(
-      within(topbar).queryByTestId('chrome-toggle-sidebar'),
-    ).not.toBeInTheDocument();
-    expect(screen.getByTestId('quota-slot-state')).toHaveTextContent('wide');
+    expect(within(topbar).getByTestId('chrome-toggle-sidebar')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.getByTestId('quota-slot-state')).toHaveTextContent('mini');
 
-    // 3. Click toggle inside sidebar -> pinned (filled left pane, aria-pressed=true)
-    fireEvent.click(within(sidebar).getByTestId('chrome-toggle-sidebar'));
+    // 3. Click toggle (or floating pin) -> pinned 260px (filled left pane, aria-pressed=true)
+    fireEvent.click(screen.getByTestId('chrome-floating-pin-btn'));
     expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
+    expect(sidebar.className).toContain('w-[260px]');
     expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
     expect(
       within(sidebar).getByTestId('chrome-toggle-sidebar'),
     ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('quota-slot-state')).toHaveTextContent('wide');
 
-    // 4. Click toggle again -> collapses immediately & suppresses immediate hover re-open until pointer leaves
+    // 4. Click toggle again -> collapses to 56px immediately & suppresses immediate hover re-open until pointer leaves
     fireEvent.pointerDown(
       within(sidebar).getByTestId('chrome-toggle-sidebar'),
       {
@@ -225,6 +232,7 @@ describe('Chrome/AppShell', () => {
     );
     fireEvent.click(within(sidebar).getByTestId('chrome-toggle-sidebar'));
     expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+    expect(sidebar.className).toContain('w-[56px]');
     expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
     fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
     act(() => {
@@ -232,18 +240,18 @@ describe('Chrome/AppShell', () => {
     });
     expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
 
-    // Leaving and re-entering re-enables hover-peek
+    // Leaving and re-entering re-enables detached floating card after 90ms
     fireEvent.pointerLeave(sidebar, { pointerType: 'mouse' });
     fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
     act(() => {
-      vi.advanceTimersByTime(110);
+      vi.advanceTimersByTime(90);
     });
     expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
 
-    // Leaving collapses after 220ms
+    // Leaving collapses detached floating card after 160ms
     fireEvent.pointerLeave(sidebar, { pointerType: 'mouse' });
     act(() => {
-      vi.advanceTimersByTime(219);
+      vi.advanceTimersByTime(159);
     });
     expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
     act(() => {
@@ -362,11 +370,12 @@ describe('Chrome/AppShell', () => {
       '3',
     );
 
-    // 6 items -> sorted longest waiting first (30m -> 25m -> 20m -> 15m), max 4 rows + "还有 2 项"
+    // 6 items -> single-line 36px pending launcher ("等你拍板 6 项 · 一叠 ⌘⇧D"), zero multi-row duplication
     rerender(
       <TooltipProvider>
         <AppSidebar
           pinned
+          isMac
           needsYouItems={makeNeedsYou(6)}
           ungroupedBots={BASE_BOTS}
           groups={BASE_GROUPS}
@@ -376,14 +385,17 @@ describe('Chrome/AppShell', () => {
     );
 
     const section = screen.getByTestId('chrome-needs-you-section');
-    const rows = within(section).getAllByTestId(/^chrome-needs-you-row-/);
-    expect(rows).toHaveLength(4);
-    expect(rows[0]).toHaveAttribute('data-testid', 'chrome-needs-you-row-ny-6');
-    expect(rows[3]).toHaveAttribute('data-testid', 'chrome-needs-you-row-ny-3');
-
-    const moreBtn = screen.getByTestId('chrome-needs-you-more');
-    expect(moreBtn).toHaveTextContent('还有 2 项');
-    fireEvent.click(moreBtn);
+    expect(
+      within(section).queryAllByTestId(/^chrome-needs-you-row-/),
+    ).toHaveLength(0);
+    const launcher = screen.getByTestId('chrome-attn-launcher');
+    expect(launcher.className).toContain('h-[36px]');
+    expect(launcher).toHaveTextContent('等你拍板');
+    expect(screen.getByTestId('chrome-needs-you-count')).toHaveTextContent(
+      '6 项',
+    );
+    expect(launcher).toHaveTextContent('一叠 ⌘⇧D');
+    fireEvent.click(launcher);
     expect(onViewAll).toHaveBeenCalledTimes(1);
   });
 
@@ -504,8 +516,11 @@ describe('Chrome/AppShell', () => {
     expect(screen.getByTestId('chrome-bg-processes')).toHaveTextContent(
       '2 background processes',
     );
-    expect(screen.getByTestId('chrome-needs-you-more')).toHaveTextContent(
-      '1 more',
+    expect(screen.getByTestId('chrome-attn-launcher')).toHaveTextContent(
+      'Needs you',
+    );
+    expect(screen.getByTestId('chrome-attn-launcher')).toHaveTextContent(
+      'Deck ⌘⇧D',
     );
 
     // Zero CJK character leakage anywhere in English render
@@ -1076,9 +1091,12 @@ describe('Chrome/AppShell', () => {
     expect(onSelectAllBots).toHaveBeenCalledTimes(1);
   });
 
-  it('hides duplicate needs-you mini-avatars in 72px collapsed rail, omits theme moon button and duplicate create-group button', async () => {
+  it('renders 56px rail stage pending badge, detached floating card with 100% opaque avatars and rail hover linkage, and footer theme toggle between DND and Settings', async () => {
     const user = userEvent.setup();
-    const onViewAllNeedsYou = vi.fn();
+    const onOpenDeck = vi.fn();
+    const onToggleTheme = vi.fn();
+    const onCreateBotSession = vi.fn();
+    const onOpenBotProfile = vi.fn();
     const needsYou: readonly NeedsYouItem[] = [
       {
         id: 'ny-1',
@@ -1096,50 +1114,124 @@ describe('Chrome/AppShell', () => {
       },
     ];
     const bots: readonly SidebarBot[] = [
-      { id: 'b1', name: '主控', avatar: 'preset:lead', status: 'needs_you' },
-      { id: 'b2', name: '开发', avatar: 'preset:backend', status: 'idle' },
+      {
+        id: 'b1',
+        name: '主控',
+        avatar: 'preset:lead',
+        status: 'needs_you',
+        pendingCount: 2,
+      },
+      {
+        id: 'b2',
+        name: '开发',
+        avatar: 'preset:backend',
+        status: 'running',
+        activeRunCount: 1,
+      },
     ];
 
     const { rerender } = render(
       <TooltipProvider delayDuration={0}>
         <AppSidebar
           pinned={false}
+          hoverPeek
           needsYouItems={needsYou}
-          onViewAllNeedsYou={onViewAllNeedsYou}
+          onOpenDeck={onOpenDeck}
           ungroupedBots={bots}
+          activeBotId="b1"
+          themeMode="dark"
+          onToggleTheme={onToggleTheme}
+          onCreateBotSession={onCreateBotSession}
+          onOpenBotProfile={onOpenBotProfile}
         />
       </TooltipProvider>,
     );
 
-    // 72px 收起态：仅保留顶部暖琥珀数字徽标按钮，不重复堆叠待办小头像行
+    // 1. 56px 窄轨：顶导舞台图标承载阻塞待拍板角标 2；底栏含一键主题切换按钮
+    expect(screen.getByTestId('chrome-sidebar').className).toContain(
+      'w-[56px]',
+    );
     expect(screen.getByTestId('chrome-needs-you-count')).toHaveTextContent('2');
-    expect(screen.queryByTestId('chrome-needs-you-row-ny-1')).toBeNull();
-    expect(screen.queryByTestId('chrome-needs-you-row-ny-2')).toBeNull();
-    await user.click(screen.getByTestId('chrome-needs-you-collapsed-trigger'));
-    expect(onViewAllNeedsYou).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chrome-toggle-theme')).toHaveAttribute(
+      'data-theme-mode',
+      'dark',
+    );
+    await user.click(screen.getByTestId('chrome-toggle-theme'));
+    expect(onToggleTheme).toHaveBeenCalledTimes(1);
 
-    // 展开态：无重复新建分组按钮，无底栏月亮主题切换按钮
+    // 2. 独立悬浮卡片：left: 64px、全员头像祖先链严格零低透明洗白（opacity === 1），悬停窄轨联动聚焦并露出 + / ⚙
+    const floatingCard = screen.getByTestId('detached-floating-card');
+    expect(floatingCard).toHaveAttribute('data-open', 'true');
+    expect(floatingCard.className).toContain('left-[64px]');
+    const floatingAvatars = floatingCard.querySelectorAll(
+      '[data-slot="bot-avatar"]',
+    );
+    expect(floatingAvatars.length).toBe(2);
+    for (const avatarEl of floatingAvatars) {
+      let cur: HTMLElement | null = avatarEl as HTMLElement;
+      while (cur && cur !== floatingCard) {
+        expect(cur.className).not.toMatch(
+          /\bopacity-(?:0|[1-9]\d?|\[0\.\d+\])\b/,
+        );
+        cur = cur.parentElement;
+      }
+    }
+
+    // 悬停窄轨第二个 Bot（b2）联动高亮右侧悬浮卡并露出 + / ⚙ 微钮
+    fireEvent.pointerEnter(screen.getByTestId('chrome-bot-row-b2'));
+    await user.click(screen.getByTestId('chrome-floating-bot-new-b2'));
+    expect(onCreateBotSession).toHaveBeenCalledWith(bots[1]);
+    await user.click(screen.getByTestId('chrome-floating-bot-profile-b2'));
+    expect(onOpenBotProfile).toHaveBeenCalledWith(bots[1]);
+
+    // 点击悬浮卡顶部单行待办条直接打开全局一叠
+    await user.click(screen.getByTestId('chrome-floating-attn-launcher'));
+    expect(onOpenDeck).toHaveBeenCalledTimes(1);
+
+    // 3. 260px 展开态：单行 36px 待办条，底栏主题切换按钮严格位于免打扰铃铛与设置齿轮之间
     rerender(
       <TooltipProvider delayDuration={0}>
         <AppSidebar
           pinned
           needsYouItems={needsYou}
-          onViewAllNeedsYou={onViewAllNeedsYou}
+          onOpenDeck={onOpenDeck}
           ungroupedBots={bots}
+          activeBotId="b1"
+          themeMode="light"
+          onToggleTheme={onToggleTheme}
         />
       </TooltipProvider>,
     );
-    expect(screen.getByTestId('chrome-needs-you-row-ny-1')).toBeInTheDocument();
-    expect(screen.queryByTestId('chrome-create-group')).toBeNull();
-    expect(screen.queryByTestId('chrome-toggle-theme')).toBeNull();
-    expect(screen.getByTestId('chrome-create-bot')).toBeInTheDocument();
-    expect(screen.getByTestId('chrome-toggle-dnd')).toBeInTheDocument();
-    expect(screen.getByTestId('chrome-open-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('chrome-sidebar').className).toContain(
+      'w-[260px]',
+    );
+    expect(screen.getByTestId('chrome-attn-launcher')).toHaveTextContent(
+      '等你拍板',
+    );
+    expect(screen.getByTestId('chrome-bot-accent-b1')).toBeInTheDocument();
+    expect(
+      screen
+        .getByTestId('chrome-bot-row-b2')
+        .querySelector('[data-slot="chrome-bot-avatar-box"]'),
+    ).toHaveAttribute('data-running-ring', 'true');
+
+    const footer = screen.getByTestId('chrome-sidebar-footer');
+    const footerToolIds = Array.from(
+      footer.querySelectorAll('button[data-testid]'),
+    ).map((btn) => btn.getAttribute('data-testid'));
+    const dndIdx = footerToolIds.indexOf('chrome-toggle-dnd');
+    const themeIdx = footerToolIds.indexOf('chrome-toggle-theme');
+    const settingsIdx = footerToolIds.indexOf('chrome-open-settings');
+    expect(dndIdx).toBeGreaterThan(-1);
+    expect(themeIdx).toBe(dndIdx + 1);
+    expect(settingsIdx).toBe(themeIdx + 1);
   });
 
-  it('renders smart live-session tree with sibling collapse button, single-highlight rule, overflow jump, collapsed summary pills, and monochrome delegation icon', async () => {
+  it('renders denoised 6px semantic dots (zero numeric sub-session unread bubbles), single-highlight rule, pending-only collapsed pill, and bot row +/⚙ actions', async () => {
     const user = userEvent.setup();
     const onSelectBot = vi.fn();
+    const onCreateBotSession = vi.fn();
+    const onOpenBotProfile = vi.fn();
     const onSelectSession = vi.fn();
     const onToggleBotCollapsed = vi.fn();
 
@@ -1149,26 +1241,29 @@ describe('Chrome/AppShell', () => {
         name: '主控',
         avatar: 'preset:lead',
         status: 'needs_you',
-        pendingCount: 1,
+        pendingCount: 2,
         unreadCount: 5,
         activeSessions: [
           {
             id: 'sess-open',
             title: '连接器拆分评审',
             status: 'needs_you',
-            unreadCount: 2,
+            unread: true,
+            unreadCount: 84,
             active: true,
           },
           {
             id: 'sess-run',
             title: '构建流水线',
             status: 'running',
-            unreadCount: 1,
+            unread: true,
+            unreadCount: 77,
           },
           {
             id: 'sess-del',
             title: '跨端联调任务',
             status: 'idle',
+            unread: false,
             delegatedFromBotName: '前端',
           },
         ],
@@ -1182,6 +1277,7 @@ describe('Chrome/AppShell', () => {
         name: '前端',
         avatar: 'preset:frontend',
         status: 'running',
+        activeRunCount: 1,
         unreadCount: 2,
         activeSessions: [
           {
@@ -1200,7 +1296,8 @@ describe('Chrome/AppShell', () => {
         name: '文档',
         avatar: 'preset:studio',
         status: 'idle',
-        unreadCount: 1,
+        unread: true,
+        unreadCount: 12,
       },
     ];
 
@@ -1211,6 +1308,8 @@ describe('Chrome/AppShell', () => {
           ungroupedBots={botsWithLive}
           activeBotId="bot-lead"
           onSelectBot={onSelectBot}
+          onCreateBotSession={onCreateBotSession}
+          onOpenBotProfile={onOpenBotProfile}
           onSelectSession={onSelectSession}
           onToggleBotCollapsed={onToggleBotCollapsed}
         />
@@ -1220,71 +1319,78 @@ describe('Chrome/AppShell', () => {
     // 1. Strict axe-core compliance: ZERO nested <button> inside <button>
     expect(container.querySelectorAll('button button')).toHaveLength(0);
 
-    // 2. Quiet bot without live sessions omits collapse toggle
+    // 2. Quiet bot with ordinary unread shows ONLY 6px cool blue dot (zero numeric badge)
     expect(
       screen.queryByTestId('chrome-bot-collapse-bot-docs'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('chrome-bot-unread-bot-docs')).toHaveTextContent(
-      '1',
-    );
+    expect(
+      screen.queryByTestId('chrome-bot-pending-bot-docs'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId('chrome-bot-unread-dot-bot-docs'),
+    ).toBeInTheDocument();
 
     // 3. Single-highlight rule: when expanded with an active child session, only child is highlighted
     const leadShell = screen.getByTestId('chrome-bot-shell-bot-lead');
     const leadRow = screen.getByTestId('chrome-bot-row-bot-lead');
     const activeChild = screen.getByTestId('chrome-bot-session-sess-open');
-    expect(leadShell.className).not.toContain('bg-foreground/[0.075]');
+    expect(leadShell.className).not.toContain('bg-accent text-foreground');
     expect(leadRow).not.toHaveAttribute('aria-current', 'page');
     expect(activeChild).toHaveAttribute('aria-current', 'page');
-    expect(activeChild.className).toContain('bg-foreground/[0.085]');
+    expect(activeChild.className).toContain('bg-accent');
 
-    // 4. Child rows live at ml-[36px], guide rail at left-[28px], zero foreign bot avatars in child rows
+    // 4. Sub-sessions render 6px semantic dots (amber for needs_you, blue for unread, none when read) and ZERO raw unread numbers (84/77)
     const tree = screen.getByTestId('chrome-bot-sessions-bot-lead');
-    expect(
-      tree.querySelector('[data-slot="chrome-session-guide-rail"]')?.className,
-    ).toContain('left-[28px]');
-    expect(activeChild.className).toContain('ml-[36px]');
-    expect(activeChild.className).toContain('h-[27px]');
     expect(tree.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(0);
+    expect(tree.textContent).not.toContain('84');
+    expect(tree.textContent).not.toContain('77');
+    expect(
+      screen.getByTestId('chrome-bot-session-dot-sess-open'),
+    ).toHaveAttribute('data-dot-tone', 'amber');
+    expect(
+      screen.getByTestId('chrome-bot-session-dot-sess-run'),
+    ).toHaveAttribute('data-dot-tone', 'blue');
+    expect(
+      screen.queryByTestId('chrome-bot-session-dot-sess-del'),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByTestId('chrome-bot-session-origin-sess-del'),
     ).toHaveTextContent('来自 前端');
-    expect(
-      screen.getByTestId('chrome-bot-session-unread-sess-open'),
-    ).toHaveTextContent('2');
 
-    // 5. Overflow row renders count + total and navigates to Bot overview
+    // 5. Hover actions + / ⚙ fire callbacks without triggering parent bot row click
+    await user.click(screen.getByTestId('chrome-bot-new-session-bot-lead'));
+    expect(onCreateBotSession).toHaveBeenCalledWith(botsWithLive[0]);
+    expect(onSelectBot).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId('chrome-bot-profile-bot-lead'));
+    expect(onOpenBotProfile).toHaveBeenCalledWith(botsWithLive[0]);
+    expect(onSelectBot).not.toHaveBeenCalled();
+
+    // 6. Overflow row navigates to Bot profile
     const moreBtn = screen.getByTestId('chrome-bot-sessions-more-bot-lead');
     expect(moreBtn).toHaveTextContent('还有 2 条运行中 · 全部 14');
     await user.click(moreBtn);
-    expect(onSelectBot).toHaveBeenCalledWith(botsWithLive[0]);
+    expect(onOpenBotProfile).toHaveBeenCalledTimes(2);
 
-    // 6. Clicking sibling collapse button collapses tree, moves highlight back to parent, and shows compact summary + warning unread pill
+    // 7. Collapsing bot-lead shows amber pending-only pill (2, NOT unread 5); collapsing bot-fe (0 pending, 2 unread) shows ONLY 6px blue dot
     const collapseLead = screen.getByTestId('chrome-bot-collapse-bot-lead');
-    expect(collapseLead).toHaveAttribute('aria-expanded', 'true');
     await user.click(collapseLead);
     expect(onToggleBotCollapsed).toHaveBeenCalledWith('bot-lead');
-    expect(collapseLead).toHaveAttribute('aria-expanded', 'false');
     expect(
       screen.queryByTestId('chrome-bot-sessions-bot-lead'),
     ).not.toBeInTheDocument();
-    expect(leadShell.className).toContain('bg-foreground/[0.075]');
     expect(leadRow).toHaveAttribute('aria-current', 'page');
-    expect(
-      screen.getByTestId('chrome-bot-live-summary-bot-lead'),
-    ).toHaveTextContent('5 活跃');
-    const collapsedUnread = screen.getByTestId('chrome-bot-unread-bot-lead');
-    expect(collapsedUnread).toHaveTextContent('5');
-    expect(collapsedUnread.className).toContain('bg-warning-surface');
-    expect(collapsedUnread.className).toContain('text-warning');
+    expect(screen.getByTestId('chrome-bot-pending-bot-lead')).toHaveTextContent(
+      '2',
+    );
 
-    // 7. Collapsing a pure-running bot shows "{count} 运行" + neutral unread pill
     await user.click(screen.getByTestId('chrome-bot-collapse-bot-fe'));
     expect(
-      screen.getByTestId('chrome-bot-live-summary-bot-fe'),
-    ).toHaveTextContent('1 运行');
-    const feUnread = screen.getByTestId('chrome-bot-unread-bot-fe');
-    expect(feUnread).toHaveTextContent('2');
-    expect(feUnread.className).toContain('bg-foreground/[0.09]');
+      screen.queryByTestId('chrome-bot-pending-bot-fe'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId('chrome-bot-unread-dot-bot-fe'),
+    ).toBeInTheDocument();
   });
 
   it('renders permanent + New Tab button with platform shortcut tooltip and on-demand connection anomaly indicator', async () => {

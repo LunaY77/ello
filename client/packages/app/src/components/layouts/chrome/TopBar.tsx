@@ -88,7 +88,12 @@ export function TopBar({
   const mac = isMac ?? detectIsMac();
 
   const showTopBarToggle =
-    sidebarVisualState === 'collapsed' && sidebarMode !== 'settings';
+    sidebarVisualState !== 'pinned' && sidebarMode !== 'settings';
+  const collapsedRailTrafficLightClearance =
+    !applyTrafficLightInset &&
+    hasMacTrafficLights &&
+    sidebarVisualState !== 'pinned' &&
+    sidebarMode !== 'settings';
 
   const backLabel = pick({ zh: '后退', en: 'Back' });
   const forwardLabel = pick({ zh: '前进', en: 'Forward' });
@@ -197,15 +202,19 @@ export function TopBar({
       onDoubleClick={handleHeaderDoubleClick}
       className={cn(
         'app-drag-region @container flex h-[44px] w-full shrink-0 items-center gap-[4px] pr-[4px] select-none',
-        applyTrafficLightInset ? 'pl-[76px]' : 'pl-[4px]',
+        applyTrafficLightInset
+          ? 'pl-[76px]'
+          : collapsedRailTrafficLightClearance
+            ? 'pl-[16px]'
+            : 'pl-[4px]',
         className,
       )}
     >
-      {/* 仅在侧栏收起态且非设置态承接 Toggle Sidebar，紧贴 72px 缝隙右侧 4px */}
+      {/* 非固定态且非设置态承接唯一 Toggle Sidebar（独立悬浮卡片不改变 56px 窄轨占位，顶栏零水平位移） */}
       {showTopBarToggle ? (
         <>
           <ToggleSidebarButton
-            visualState="collapsed"
+            visualState={sidebarVisualState}
             onClick={onToggleSidebar}
             isMac={mac}
             testIdPrefix={testIdPrefix}

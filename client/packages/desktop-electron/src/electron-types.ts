@@ -13,7 +13,7 @@ import {
 export type { DesktopLocale };
 
 /** 暗色与亮色主题对应的首帧窗口背景色，消除冷启动与调整窗口尺寸时的白屏闪烁。 */
-export const DARK_WINDOW_BACKGROUND_COLOR = '#0a0a0b';
+export const DARK_WINDOW_BACKGROUND_COLOR = '#111215';
 export const LIGHT_WINDOW_BACKGROUND_COLOR = '#ffffff';
 
 /** `TopBar` 与 `AppSidebar` 顶部拖拽安全带高度（px）。 */
@@ -44,12 +44,23 @@ export const MAC_TRAFFIC_LIGHT_POSITION: Readonly<{ x: number; y: number }> =
     y: (MAC_TOPBAR_HEIGHT_PX - MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX) / 2,
   });
 
-/** 屏幕逻辑像素矩形，用于同步 `WebContentsView` 布局边界。 */
+/** 屏幕逻辑像素矩形，用于同步 `WebContentsView` 与主窗口几何边界。 */
 export interface ElectronRectangle {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+/** Electron `Display` 最小受控接口。 */
+export interface ElectronDisplay {
+  readonly workArea: ElectronRectangle;
+}
+
+/** Electron `screen` 最小受控接口（用于首次启动 88% 工作区居中与多屏越界校验）。 */
+export interface ElectronScreen {
+  getPrimaryDisplay(): ElectronDisplay;
+  getAllDisplays(): ElectronDisplay[];
 }
 
 /** Electron `WebContents` 最小受控接口。 */
@@ -142,6 +153,11 @@ export interface ElectronBrowserWindow {
   isMaximized?(): boolean;
   maximize?(): void;
   unmaximize?(): void;
+  isFullScreen?(): boolean;
+  setFullScreen?(flag: boolean): void;
+  getBounds?(): ElectronRectangle;
+  getNormalBounds?(): ElectronRectangle;
+  setBounds?(bounds: ElectronRectangle): void;
   restore?(): void;
   isVisible?(): boolean;
   isDestroyed(): boolean;
@@ -331,6 +347,7 @@ export interface ElectronRuntime {
   safeStorage?: ElectronSafeStorage;
   systemPreferences?: ElectronSystemPreferences;
   nativeTheme?: ElectronNativeTheme;
+  screen?: ElectronScreen;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -338,6 +355,9 @@ export interface ElectronRuntime {
   createBrowserWindow(options: {
     width: number;
     height: number;
+    x?: number;
+    y?: number;
+    center?: boolean;
     minWidth?: number;
     minHeight?: number;
     backgroundColor?: string;
@@ -373,6 +393,7 @@ interface RawElectronModule {
   safeStorage?: ElectronSafeStorage;
   systemPreferences?: ElectronSystemPreferences;
   nativeTheme?: ElectronNativeTheme;
+  screen?: ElectronScreen;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -525,6 +546,9 @@ export function resolveStartupBackgroundColor(
 export function buildMainBrowserWindowOptions(options: {
   width: number;
   height: number;
+  x?: number;
+  y?: number;
+  center?: boolean;
   minWidth?: number;
   minHeight?: number;
   backgroundColor?: string;
@@ -538,6 +562,9 @@ export function buildMainBrowserWindowOptions(options: {
   const {
     width,
     height,
+    x,
+    y,
+    center,
     minWidth = 720,
     minHeight = 480,
     backgroundColor,
@@ -547,10 +574,18 @@ export function buildMainBrowserWindowOptions(options: {
   } = options;
   const resolvedBg =
     backgroundColor ?? resolveStartupBackgroundColor(undefined, nativeTheme);
+  const hasExplicitPosition =
+    typeof x === 'number' &&
+    Number.isFinite(x) &&
+    typeof y === 'number' &&
+    Number.isFinite(y);
   const windowOptions: Record<string, unknown> = {
     title: 'Ello',
     width,
     height,
+    ...(hasExplicitPosition
+      ? { x: Math.round(x), y: Math.round(y) }
+      : { center: center ?? true }),
     minWidth,
     minHeight,
     backgroundColor: resolvedBg,
@@ -595,6 +630,7 @@ export function loadElectronRuntime(): ElectronRuntime {
     safeStorage: mod.safeStorage,
     systemPreferences: mod.systemPreferences,
     nativeTheme: mod.nativeTheme,
+    screen: mod.screen,
     protocol: mod.protocol,
     session: mod.session,
     createBrowserWindow: (winOpts) =>
