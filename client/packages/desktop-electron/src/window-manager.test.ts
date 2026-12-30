@@ -2092,7 +2092,43 @@ describe('WindowManager', () => {
       expect(mock3.mainWindowMaximized).toBe(true);
       expect(mock3.mainWindowFullScreen).toBe(false);
 
-      // 4. 损坏 JSON 或符号链接安全回退首次默认几何
+      // 4. 外接 4K 大屏拔除后在笔记本单屏重启（bounds 2400x1500 命中主屏但超出 workArea）：钳位宽高并确保左上角在 workArea 内
+      const laptopDisplay = {
+        workArea: { x: 0, y: 25, width: 1440, height: 875 },
+      };
+      const clampedFrom4k = resolveInitialMainWindowState({
+        persisted: {
+          bounds: { x: 120, y: 40, width: 2400, height: 1500 },
+          isMaximized: false,
+          isFullScreen: false,
+        },
+        primaryWorkArea: laptopDisplay.workArea,
+        displays: [laptopDisplay],
+      });
+      expect(clampedFrom4k).toEqual({
+        bounds: { x: 0, y: 25, width: 1440, height: 875 },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      const clampedNegOrigin = resolveInitialMainWindowState({
+        persisted: {
+          bounds: { x: -40, y: 10, width: 1200, height: 800 },
+          isMaximized: false,
+          isFullScreen: false,
+        },
+        primaryWorkArea: laptopDisplay.workArea,
+        displays: [laptopDisplay],
+      });
+      expect(clampedNegOrigin).toEqual({
+        bounds: { x: 0, y: 25, width: 1200, height: 800 },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      // 5. 损坏 JSON 或符号链接安全回退首次默认几何
       writeFileSync(
         path.join(userDataDir, WINDOW_STATE_CACHE_FILENAME),
         '{bad-json',

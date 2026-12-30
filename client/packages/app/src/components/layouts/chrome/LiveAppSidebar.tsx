@@ -62,6 +62,7 @@ import {
 } from '@/store/overlays';
 import {
   deriveDefaultHostName,
+  getPrefsState,
   HOST_PROFILE_ID_LOCAL,
   useActiveHostProfile,
   useCollapsedFolderIds,
@@ -238,82 +239,63 @@ function LiveAppSidebarInner({
     !disableResponsiveAutoCollapse &&
     shouldAutoCollapseSidebar(viewportWidth, paneCount);
 
-  const [manualBandOverride, setManualBandOverride] = useState<{
+  // 首帧挂载若已处于窄/拥挤断点且 store 尚未写入 collapsed=true，先以 collapsed 态渲染，
+  // 避免冷启动首帧 260px -> 56px 闪烁与误触发 190ms 动画遮挡；mount effect 立刻将 store 落盘并永久交还单一真相源。
+  const [hasSyncedInitialBand, setHasSyncedInitialBand] = useState<boolean>(
+    () =>
+      controlledPinned !== undefined ||
+      disableResponsiveAutoCollapse ||
+      !autoCollapseActive ||
+      sidebarPrefs.collapsed,
+  );
+
+  // 单一原子响应式断点同步：
+  // 1. 以全局 `prefs.sidebar.collapsed` 为唯一真相源，杜绝与组件局部 state 撕裂（TopBar / ⌘B / Sonner / WebContentsView 严格同态）。
+  // 2. 仅在首帧挂起评估与跨越断点（`prev.band !== breakpointBand`）时同步收起/恢复；
+  //    同断点区间内的任何手动展开/收起（来自 Sidebar 按钮、TopBar 按钮或 ⌘B）绝不被反向覆写。
+  const responsiveSyncRef = useRef<{
+    initialized: boolean;
     band: SidebarBreakpointBand;
-    pinned: boolean;
-  } | null>(null);
-  const [prevBreakpointBand, setPrevBreakpointBand] =
-    useState<SidebarBreakpointBand>(breakpointBand);
-  const lastAutoAppliedCollapsedRef = useRef<boolean | null>(null);
-  const prevPrefsCollapsedRef = useRef<boolean>(sidebarPrefs.collapsed);
+  }>({
+    initialized: false,
+    band: breakpointBand,
+  });
 
-  if (prevBreakpointBand !== breakpointBand) {
-    setPrevBreakpointBand(breakpointBand);
-    if (manualBandOverride !== null) {
-      setManualBandOverride(null);
-    }
-  }
-
-  // 监测来自 TopBar 按钮或 ⌘B 快捷键的外部 prefs.sidebar.collapsed 切换，将其记为当前断点区间内的用户手动选择。
   useEffect(() => {
     if (controlledPinned !== undefined || disableResponsiveAutoCollapse) {
-      prevPrefsCollapsedRef.current = sidebarPrefs.collapsed;
+      responsiveSyncRef.current = { initialized: false, band: breakpointBand };
       return;
     }
-    if (prevPrefsCollapsedRef.current === sidebarPrefs.collapsed) return;
-    prevPrefsCollapsedRef.current = sidebarPrefs.collapsed;
-    if (lastAutoAppliedCollapsedRef.current === sidebarPrefs.collapsed) {
-      lastAutoAppliedCollapsedRef.current = null;
-      return;
-    }
-    setManualBandOverride({
-      band: breakpointBand,
-      pinned: !sidebarPrefs.collapsed,
-    });
-  }, [
-    breakpointBand,
-    controlledPinned,
-    disableResponsiveAutoCollapse,
-    sidebarPrefs.collapsed,
-  ]);
 
-  // 跨越断点时自动重评并同步 prefs（窄窗/拥挤多分屏自动收起，回到宽窗自动恢复展开）。
-  const prevEffectBandRef = useRef<SidebarBreakpointBand>(breakpointBand);
-  useEffect(() => {
-    if (controlledPinned !== undefined || disableResponsiveAutoCollapse) return;
-    const prevBand = prevEffectBandRef.current;
-    if (prevBand !== breakpointBand) {
-      prevEffectBandRef.current = breakpointBand;
+    const prev = responsiveSyncRef.current;
+    if (!prev.initialized) {
+      responsiveSyncRef.current = { initialized: true, band: breakpointBand };
+      if (autoCollapseActive && !getPrefsState().sidebar.collapsed) {
+        prefsActions.setSidebarCollapsed(true);
+      }
+      setHasSyncedInitialBand(true);
+      return;
+    }
+
+    if (prev.band !== breakpointBand) {
+      responsiveSyncRef.current = { initialized: true, band: breakpointBand };
       const targetCollapsed = breakpointBand !== 'wide';
-      if (sidebarPrefs.collapsed !== targetCollapsed) {
-        lastAutoAppliedCollapsedRef.current = targetCollapsed;
+      if (getPrefsState().sidebar.collapsed !== targetCollapsed) {
         prefsActions.setSidebarCollapsed(targetCollapsed);
       }
-      return;
-    }
-    // 首帧在窄视口或拥挤多分屏下自动收起至 56px 窄轨
-    if (autoCollapseActive && !sidebarPrefs.collapsed && !manualBandOverride) {
-      lastAutoAppliedCollapsedRef.current = true;
-      prefsActions.setSidebarCollapsed(true);
     }
   }, [
     autoCollapseActive,
     breakpointBand,
     controlledPinned,
     disableResponsiveAutoCollapse,
-    manualBandOverride,
     prefsActions,
-    sidebarPrefs.collapsed,
   ]);
 
   const sharedHoverPeek = useChromeHoverPeek();
-  const effectiveAutoPinned =
-    manualBandOverride !== null && manualBandOverride.band === breakpointBand
-      ? manualBandOverride.pinned
-      : autoCollapseActive
-        ? false
-        : !sidebarPrefs.collapsed;
-  const pinned = controlledPinned ?? effectiveAutoPinned;
+  const effectiveCollapsed =
+    !hasSyncedInitialBand && autoCollapseActive ? true : sidebarPrefs.collapsed;
+  const pinned = controlledPinned ?? !effectiveCollapsed;
   const hoverPeek = controlledHoverPeek ?? sharedHoverPeek;
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
@@ -481,12 +463,11 @@ function LiveAppSidebarInner({
     (nextPinned: boolean) => {
       setChromeHoverPeek(false);
       if (controlledPinned === undefined) {
-        setManualBandOverride({ band: breakpointBand, pinned: nextPinned });
         prefsActions.setSidebarCollapsed(!nextPinned);
       }
       onPinnedChange?.(nextPinned);
     },
-    [breakpointBand, controlledPinned, onPinnedChange, prefsActions],
+    [controlledPinned, onPinnedChange, prefsActions],
   );
 
   const handleHoverPeekChange = useCallback(

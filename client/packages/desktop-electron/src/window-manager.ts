@@ -146,13 +146,16 @@ export function computeDefaultWindowBounds(
   };
 }
 
-/** 校验窗口边界是否有效落在至少一块当前可用显示器的可见工作区内（且标题栏可达，防止拔掉外接屏后窗口飘出视口）。 */
-export function isWindowBoundsVisibleOnDisplays(
+/**
+ * 查找与窗口矩形有效交叠面积最大的目标显示器工作区（确保至少露出可拖拽标题栏与主体区域）。
+ * 无匹配显示器时返回 `null`。
+ */
+function findBestVisibleDisplayWorkArea(
   bounds: ElectronRectangle,
   displays: readonly ElectronDisplay[],
   minWidth = DEFAULT_WINDOW_MIN_WIDTH,
   minHeight = DEFAULT_WINDOW_MIN_HEIGHT,
-): boolean {
+): ElectronRectangle | null {
   if (
     !Number.isFinite(bounds.x) ||
     !Number.isFinite(bounds.y) ||
@@ -161,13 +164,12 @@ export function isWindowBoundsVisibleOnDisplays(
     bounds.width < minWidth ||
     bounds.height < minHeight
   ) {
-    return false;
-  }
-  if (displays.length === 0) {
-    return true;
+    return null;
   }
   const minVisibleWidth = Math.min(200, bounds.width);
   const minVisibleHeight = Math.min(120, bounds.height);
+  let bestArea: ElectronRectangle | null = null;
+  let bestOverlapArea = -1;
   for (const display of displays) {
     const area = display.workArea;
     if (
@@ -193,10 +195,71 @@ export function isWindowBoundsVisibleOnDisplays(
       overlapH >= minVisibleHeight &&
       titlebarReachable
     ) {
-      return true;
+      const overlapArea = overlapW * overlapH;
+      if (overlapArea > bestOverlapArea) {
+        bestOverlapArea = overlapArea;
+        bestArea = area;
+      }
     }
   }
-  return false;
+  return bestArea;
+}
+
+/** 将窗口几何安全钳位至目标显示器 `workArea` 内：上限不超过可用宽高，且左上角始终落于可见工作区。 */
+function clampWindowBoundsToWorkArea(
+  bounds: ElectronRectangle,
+  area: ElectronRectangle,
+  minWidth: number,
+  minHeight: number,
+): ElectronRectangle {
+  const areaX = Math.round(area.x);
+  const areaY = Math.round(area.y);
+  const areaW = Math.max(1, Math.round(area.width));
+  const areaH = Math.max(1, Math.round(area.height));
+  const clampedW = Math.min(
+    areaW,
+    Math.max(Math.min(minWidth, areaW), bounds.width),
+  );
+  const clampedH = Math.min(
+    areaH,
+    Math.max(Math.min(minHeight, areaH), bounds.height),
+  );
+  const maxX = areaX + Math.max(0, areaW - clampedW);
+  const maxY = areaY + Math.max(0, areaH - clampedH);
+  const clampedX = Math.min(Math.max(bounds.x, areaX), maxX);
+  const clampedY = Math.min(Math.max(bounds.y, areaY), maxY);
+  return {
+    x: clampedX,
+    y: clampedY,
+    width: clampedW,
+    height: clampedH,
+  };
+}
+
+/** 校验窗口边界是否有效落在至少一块当前可用显示器的可见工作区内（且标题栏可达，防止拔掉外接屏后窗口飘出视口）。 */
+export function isWindowBoundsVisibleOnDisplays(
+  bounds: ElectronRectangle,
+  displays: readonly ElectronDisplay[],
+  minWidth = DEFAULT_WINDOW_MIN_WIDTH,
+  minHeight = DEFAULT_WINDOW_MIN_HEIGHT,
+): boolean {
+  if (
+    !Number.isFinite(bounds.x) ||
+    !Number.isFinite(bounds.y) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width < minWidth ||
+    bounds.height < minHeight
+  ) {
+    return false;
+  }
+  if (displays.length === 0) {
+    return true;
+  }
+  return (
+    findBestVisibleDisplayWorkArea(bounds, displays, minWidth, minHeight) !==
+    null
+  );
 }
 
 /** 综合持久化状态、当前可用显示器与显式调用覆盖，计算主窗口最终启动几何与全屏/最大化恢复意图。 */
@@ -275,20 +338,43 @@ export function resolveInitialMainWindowState(options: {
         : options.primaryWorkArea
           ? [{ workArea: options.primaryWorkArea }]
           : [];
-    if (
-      isWindowBoundsVisibleOnDisplays(
+    if (displays.length === 0) {
+      if (
+        isWindowBoundsVisibleOnDisplays(
+          normalizedBounds,
+          displays,
+          minWidth,
+          minHeight,
+        )
+      ) {
+        return {
+          bounds: normalizedBounds,
+          hasExplicitPosition: true,
+          isMaximized: persisted.isMaximized,
+          isFullScreen: persisted.isFullScreen,
+        };
+      }
+    } else {
+      const matchedWorkArea = findBestVisibleDisplayWorkArea(
         normalizedBounds,
         displays,
         minWidth,
         minHeight,
-      )
-    ) {
-      return {
-        bounds: normalizedBounds,
-        hasExplicitPosition: true,
-        isMaximized: persisted.isMaximized,
-        isFullScreen: persisted.isFullScreen,
-      };
+      );
+      if (matchedWorkArea) {
+        // 命中当前可用显示器时顺手钳位宽高上限并确保左上角位于 workArea 内（防止 4K 外接屏拔除后在笔记本屏溢出）。
+        return {
+          bounds: clampWindowBoundsToWorkArea(
+            normalizedBounds,
+            matchedWorkArea,
+            minWidth,
+            minHeight,
+          ),
+          hasExplicitPosition: true,
+          isMaximized: persisted.isMaximized,
+          isFullScreen: persisted.isFullScreen,
+        };
+      }
     }
     // 越界显示器安全回退：保留合法尺寸钳位到主屏工作区并居中，避免窗口丢失在已拔除的副屏。
     const area = options.primaryWorkArea;

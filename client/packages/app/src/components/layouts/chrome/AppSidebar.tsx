@@ -1158,6 +1158,9 @@ export function AppSidebar({
           onPointerEnter={() => {
             setFocusedFloatingBotId(bot.id);
           }}
+          onFocus={() => {
+            setFocusedFloatingBotId(bot.id);
+          }}
           className={cn(
             'group/fbot relative flex h-[34px] items-center rounded-[var(--r-sm)] transition-colors duration-[120ms]',
             isFocused
@@ -1976,7 +1979,7 @@ export function AppSidebar({
               }
             }}
             className={cn(
-              'fixed top-[52px] left-[64px] z-[var(--z-floating-rail)] flex max-h-[calc(100vh-104px)] w-[260px] flex-col overflow-hidden rounded-[var(--r-md)] border border-border bg-popover text-popover-foreground shadow-[var(--shadow-float)] select-none',
+              'fixed top-[52px] left-[64px] z-[var(--z-floating-rail)] flex max-h-[min(560px,calc(100vh-104px))] w-[260px] flex-col overflow-hidden rounded-[var(--r-md)] border border-border bg-popover text-popover-foreground shadow-[var(--shadow-float)] select-none',
               'transition-opacity duration-[130ms] ease-[var(--ease-out)] motion-reduce:transition-none',
               floatingOpen
                 ? 'pointer-events-auto opacity-100'

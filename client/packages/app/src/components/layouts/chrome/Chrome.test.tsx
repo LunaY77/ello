@@ -1159,10 +1159,13 @@ describe('Chrome/AppShell', () => {
     await user.click(screen.getByTestId('chrome-toggle-theme'));
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
 
-    // 2. 独立悬浮卡片：left: 64px、全员头像祖先链严格零低透明洗白（opacity === 1），悬停窄轨联动聚焦并露出 + / ⚙
+    // 2. 独立悬浮卡片：left: 64px、最大高度对齐 DESIGN.md §5.2（min(560px, calc(100vh - 104px))）、全员头像祖先链严格零低透明洗白（opacity === 1），悬停窄轨或键盘聚焦均联动露出 + / ⚙
     const floatingCard = screen.getByTestId('detached-floating-card');
     expect(floatingCard).toHaveAttribute('data-open', 'true');
     expect(floatingCard.className).toContain('left-[64px]');
+    expect(floatingCard.className).toContain(
+      'max-h-[min(560px,calc(100vh-104px))]',
+    );
     const floatingAvatars = floatingCard.querySelectorAll(
       '[data-slot="bot-avatar"]',
     );
@@ -1183,6 +1186,11 @@ describe('Chrome/AppShell', () => {
     expect(onCreateBotSession).toHaveBeenCalledWith(bots[1]);
     await user.click(screen.getByTestId('chrome-floating-bot-profile-b2'));
     expect(onOpenBotProfile).toHaveBeenCalledWith(bots[1]);
+
+    // 键盘焦点移至悬浮卡中第一个 Bot（b1）时，同样联动高亮并露出 + / ⚙ 微钮
+    fireEvent.focus(screen.getByTestId('chrome-floating-bot-btn-b1'));
+    expect(screen.getByTestId('chrome-floating-bot-new-b1')).toBeVisible();
+    expect(screen.getByTestId('chrome-floating-bot-profile-b1')).toBeVisible();
 
     // 点击悬浮卡顶部单行待办条直接打开全局一叠
     await user.click(screen.getByTestId('chrome-floating-attn-launcher'));

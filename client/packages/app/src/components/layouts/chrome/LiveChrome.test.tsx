@@ -20,6 +20,7 @@ import { resetChromeHoverPeek } from './chrome-shell-state';
 import { LiveAppSidebar } from './LiveAppSidebar';
 import { LiveTopBar } from './LiveTopBar';
 
+import { resolveToasterSafeOffset } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   ApiClient,
@@ -42,6 +43,7 @@ import {
   getPrefsState,
   patchPrefsState,
   resetPrefsState,
+  useSidebarPrefs,
 } from '@/store/prefs';
 import { resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -699,7 +701,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('auto-collapses sidebar at <1180px and at <1440px with >=3 panes, respects in-band manual toggle, and re-evaluates across breakpoints', () => {
+  it('auto-collapses sidebar at <1180px and at <1440px with >=3 panes, keeps prefs/TopBar/Toaster/Cmd+B strictly in sync on manual expand, and re-evaluates across breakpoints', () => {
     const setViewport = (width: number) => {
       Object.defineProperty(window, 'innerWidth', {
         configurable: true,
@@ -710,6 +712,17 @@ describe('LiveAppSidebar & LiveTopBar', () => {
         window.dispatchEvent(new Event('resize'));
       });
     };
+
+    function ToasterOffsetProbe() {
+      const sidebarPrefs = useSidebarPrefs();
+      const offset = resolveToasterSafeOffset(sidebarPrefs.collapsed);
+      return (
+        <div
+          data-testid="toaster-offset-probe"
+          data-offset-left={String(offset.left)}
+        />
+      );
+    }
 
     let setPaneCountExternal!: (next: number) => void;
     function ResponsiveHarness() {
@@ -724,6 +737,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
             paneCount={paneCount}
           />
           <LiveTopBar bots={[]} sessions={[]} hasLeadingSidebar />
+          <ToasterOffsetProbe />
         </div>
       );
     }
@@ -734,6 +748,12 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     // >= 1440px 默认展开 260px
     expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
     expect(sidebar.className).toContain('w-[260px]');
+    expect(getPrefsState().sidebar.collapsed).toBe(false);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '272',
+    );
 
     // 缩至 1280px（1..2 格仍展开），切到 3 格自动收起为 56px 窄轨
     setViewport(1280);
@@ -749,15 +769,45 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(screen.getByTestId('chrome-sidebar').className).toContain(
       'w-[56px]',
     );
+    expect(getPrefsState().sidebar.collapsed).toBe(true);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '72',
+    );
 
-    // 当前断点区间内手动点击 TopBar Toggle 展开，尊重用户选择不立刻反弹
+    // 在 1280px + 3 panes 断点区间内点击 TopBar Toggle 展开：
+    // 严禁双 effect 竞态覆写回 collapsed=true，TopBar/Sidebar 同屏仅 1 个 Toggle，Toaster 左偏移同步为 272
     fireEvent.click(screen.getByTestId('chrome-toggle-sidebar'));
     expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
       'data-visual-state',
       'pinned',
     );
+    expect(getPrefsState().sidebar.collapsed).toBe(false);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '272',
+    );
 
-    // 跨越断点到 <1180px（如 960px）自动重评收起为 56px 窄轨
+    // 模拟 ⌘B（单次 toggleSidebar）：必须单次按压即刻收回 collapsed === true
+    act(() => {
+      getPrefsActions().toggleSidebar();
+    });
+    expect(getPrefsState().sidebar.collapsed).toBe(true);
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'collapsed',
+    );
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '72',
+    );
+
+    // 再次手动展开后跨断点缩至 <1180px（960px），必须自动重评收起为 56px 窄轨
+    fireEvent.click(screen.getByTestId('chrome-toggle-sidebar'));
+    expect(getPrefsState().sidebar.collapsed).toBe(false);
     setViewport(960);
     expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
       'data-visual-state',
@@ -765,6 +815,39 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     );
     expect(screen.getByTestId('chrome-sidebar').className).toContain(
       'w-[56px]',
+    );
+    expect(getPrefsState().sidebar.collapsed).toBe(true);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '72',
+    );
+
+    // 在 960px 窄断点内点击 TopBar Toggle 展开：store/Toggle/Toaster 100% 强一致，单次 ⌘B 即刻收回
+    fireEvent.click(screen.getByTestId('chrome-toggle-sidebar'));
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'pinned',
+    );
+    expect(getPrefsState().sidebar.collapsed).toBe(false);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '272',
+    );
+
+    act(() => {
+      getPrefsActions().toggleSidebar();
+    });
+    expect(getPrefsState().sidebar.collapsed).toBe(true);
+    expect(screen.getByTestId('chrome-sidebar')).toHaveAttribute(
+      'data-visual-state',
+      'collapsed',
+    );
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '72',
     );
 
     // 回到 >=1440px 自动重评恢复展开 260px
@@ -775,6 +858,12 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     );
     expect(screen.getByTestId('chrome-sidebar').className).toContain(
       'w-[260px]',
+    );
+    expect(getPrefsState().sidebar.collapsed).toBe(false);
+    expect(screen.getAllByTestId('chrome-toggle-sidebar')).toHaveLength(1);
+    expect(screen.getByTestId('toaster-offset-probe')).toHaveAttribute(
+      'data-offset-left',
+      '272',
     );
   });
 
