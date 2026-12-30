@@ -714,8 +714,12 @@ func (r *Runtime) RequireAgentV1ClientWithTimeout(cmd *cobra.Command, hint strin
 		return nil, CallerContext{}, r.FailAuth(
 			output.CodeAuthUnauthenticated,
 			"ELLO_RUN_TOKEN is not configured in the current environment.",
-			fmt.Sprintf("This command requires an active Ello Agent Run token. Run 'ello doctor --ping' or pass --run-token / set ELLO_RUN_TOKEN. Usage: %s", hint),
-			map[string]any{"reason": "missing_agent_credentials", "missing": "ELLO_RUN_TOKEN"},
+			fmt.Sprintf("This command requires an active Agent Run token (standalone host --bot/--from-bot overrides are not supported). Set ELLO_RUN_TOKEN or pass --run-token <ert_token>, e.g.: %s --run-token <ert_token>", hint),
+			map[string]any{
+				"reason":        "missing_agent_credentials",
+				"missing":       "ELLO_RUN_TOKEN",
+				"required_flag": "--run-token",
+			},
 		)
 	}
 	return r.V1ClientWithTimeout(cmd, hint, timeout)

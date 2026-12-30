@@ -124,6 +124,22 @@ func ValidationCodeErr(code, message, hint string, details map[string]any) error
 	}
 }
 
+// HostIdentityErr creates a common.validation_error (exit code 2) when a
+// command requiring Bot/Session identity is invoked in standalone host mode
+// (without ELLO_RUN_TOKEN), emitting the exact copyable flags supported by
+// that command.
+func HostIdentityErr(missingFlags, example string) error {
+	return ValidationCodeErr(
+		output.CodeValidationError,
+		fmt.Sprintf("Standalone host mode (no ELLO_RUN_TOKEN) requires %s.", missingFlags),
+		fmt.Sprintf("Pass %s in standalone host mode, e.g.: %s", missingFlags, example),
+		map[string]any{
+			"reason":         "missing_host_identity",
+			"required_flags": missingFlags,
+		},
+	)
+}
+
 // AuthErr creates an authentication or scope error mapped to semantic exit code 3.
 func AuthErr(code, message, hint string, details map[string]any) error {
 	if strings.TrimSpace(code) == "" {
@@ -533,19 +549,41 @@ func buildAPIErrorHint(apiErr *transport.APIError, baseHint string, inAgentRun b
 	if apiErr == nil {
 		return baseHint
 	}
-	if strings.TrimSpace(apiErr.Hint) != "" {
-		return strings.TrimSpace(apiErr.Hint)
+	srvHint := strings.TrimSpace(apiErr.Hint)
+	if srvHint != "" && !isGenericServerCatalogHint(srvHint) {
+		return srvHint
 	}
 	if apiErr.Details != nil {
-		if srvHint, ok := apiErr.Details["usage_hint"].(string); ok && strings.TrimSpace(srvHint) != "" {
-			return strings.TrimSpace(srvHint)
+		if usageHint, ok := apiErr.Details["usage_hint"].(string); ok && strings.TrimSpace(usageHint) != "" {
+			return strings.TrimSpace(usageHint)
 		}
 	}
 	if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
 		if inAgentRun {
 			return fmt.Sprintf("Scoped Agent runs hold least-privilege /v1/ tokens; check allowed scopes with 'ello whoami' or 'ello doctor --ping'. Usage: %s", baseHint)
 		}
+		if apiErr.StatusCode == http.StatusForbidden && strings.TrimSpace(baseHint) != "" {
+			return fmt.Sprintf("Access denied in standalone host mode for %s. Pass explicit identity flags or verify credentials with 'ello doctor --ping'. Usage: %s", FirstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
+		}
 		return fmt.Sprintf("Authentication failed for %s. Run 'ello doctor --ping' to inspect token status, or pass --token / set ELLO_API_TOKEN. Usage: %s", FirstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
 	}
-	return baseHint
+	if strings.TrimSpace(baseHint) != "" {
+		return strings.TrimSpace(baseHint)
+	}
+	return srvHint
+}
+
+// isGenericServerCatalogHint identifies boilerplate default hints from the
+// server error catalog so command-specific CLI usage hints (including exact
+// host-mode flags such as --bot or --from-bot) take precedence on 403/422.
+func isGenericServerCatalogHint(hint string) bool {
+	switch strings.TrimSpace(hint) {
+	case "Inspect the invalid fields and fix the request payload before retrying.",
+		"Check the request JSON syntax, query parameters, and required headers.",
+		"Verify caller role, token scope, and resource ownership.",
+		"Provide a valid Bearer token or re-authenticate with the server.":
+		return true
+	default:
+		return false
+	}
 }

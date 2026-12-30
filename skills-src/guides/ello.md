@@ -21,7 +21,7 @@
 | Track work items | `ello items list` · `ello items create --title '...'` | Defaults: `--priority p2`, `--status planned`; omit `needs_you` (use `ello ask`) |
 | Ask owner for decision | `ello ask --question '...' --option '...'` | Plain words only; never put raw IDs or hashes in the question |
 | Delegate to peer Bot | `ello delegate start --to <bot> --title '...'` | Prefer `ello delegate wait <id>` or `--wait-timeout` over polling |
-| Run managed command | `ello terminal run --command '...' --wait-exit` | Non-zero child exit returns CLI exit code `1` with full JSON output |
+| Run managed command | `ello terminal run --command '...' --wait-exit` | Non-zero child exit returns CLI exit code `1` with full JSON output; PTY streams translate LF to `\r\n` (verify file EOLs via direct read, `git diff`, or `file`, never PTY `cat -A`) |
 | Read/write memory | `ello memory search '<q>'` · `ello memory write '<topic>' --content-file <f>` | Exactly two scopes: `bot` (default) and `project` |
 | Inspect worktrees | `ello worktree ps` · `ello worktree list` | Auto-resolves project (`session -> cwd -> sole project`) |
 | Introspect API offline | `ello schema [query]` · `ello api <METHOD> <PATH> [--jq <expr>]` | `schema` works 100% offline; `api` restricts paths to `/v1/*` |
@@ -29,7 +29,9 @@
 ## 3. Core AX Operating Rules
 
 1. **Follow `hint`, `guidance`, and `next_actions`**: Both success payloads and `stderr` flat RFC 9457 error envelopes include actionable recovery hints (`code`, `origin`, `retryable`, `hint`, `trace_id`, `request_id`, `guidance`, `next_actions`, `retry_after_seconds`). Act on them instead of guessing, and include `trace_id` / `request_id` when escalating system errors.
-2. **Never poll in `sleep` loops**: Use event-driven primitives — `ello events watch --once` (host), `ello session send --stream` / `ello session stream` (host), `ello delegate wait <delegation_id>`, `ello wait create`, `ello mail ask --wait`, `ello ask --wait`, or `ello terminal wait`.
+2. **Never poll in `sleep` loops or poll background tasks**:
+   - Use event-driven primitives — `ello events watch --once` (host), `ello session send --stream` / `ello session stream` (host), `ello delegate wait <delegation_id>`, `ello wait create`, `ello mail ask --wait`, `ello ask --wait`, or `ello terminal wait`.
+   - **AGY background command rule**: If any `ello` command is moved into a background task by the host command runner due to duration, **end the current turn immediately (stop calling tools)** and wait for the system's background completion notification. **Never** create a `schedule` timer or call `manage_task` in a loop to poll for completion (polling multiplies tool steps and causes wasted empty wakeups across turns).
 3. **Keep payloads bounded**:
    - Output is hard-capped at **16 KiB**. When `"truncated":true`, follow `next_cursor` and `next_command`, or narrow output with `--fields id,title,status` (dot paths supported).
    - Pass multiline Markdown via `--body-file` / `--content-file` / `--instruction-file` / `--prompt-file` / `--stdin`, never shell heredocs. Single-quote flag values (`'\''` for apostrophes).

@@ -295,6 +295,19 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		return nil, err
 	}
 	req.HarnessID = sse.HarnessAgy
+	rawRequestedModel := strings.TrimSpace(req.Model)
+	var preFolded bool
+	if rawRequestedModel != "" && a.probeCache != nil {
+		if snap, ok := a.probeCache.get(a.currentTime()); ok && len(snap.models) > 0 {
+			resolved, resErr := ResolveModelInSchemas(rawRequestedModel, req.Effort, snap.models)
+			if resErr != nil {
+				return nil, resErr
+			}
+			req.Model = resolved.Model
+			req.Effort = resolved.Effort
+			preFolded = resolved.Folded
+		}
+	}
 	redactor := core.DefaultRedactor(req.Redactor)
 	if req.Redactor == nil {
 		redactor = a.redactor
@@ -336,6 +349,10 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		poolKey:            key,
 		client:             client,
 		req:                req,
+		rawRequestedModel:  rawRequestedModel,
+		modelFolded:        preFolded,
+		effectiveModel:     strings.TrimSpace(req.Model),
+		effectiveEffort:    strings.TrimSpace(req.Effort),
 		redactor:           redactor,
 		recorder:           recorder,
 		contextWindow:      a.defaultContextWindow,
@@ -646,6 +663,10 @@ type agyHandle struct {
 
 	mu                 sync.Mutex
 	acpSessionID       string
+	rawRequestedModel  string
+	modelFolded        bool
+	effectiveModel     string
+	effectiveEffort    string
 	retainsBridgeToken bool
 	pendingTokenRevoke func()
 	textChunks         []string
@@ -671,6 +692,28 @@ func (h *agyHandle) RunID() string { return h.runID }
 
 // PID returns the OS process ID of the pooled ACP subprocess.
 func (h *agyHandle) PID() int { return h.client.PID() }
+
+// EffectiveModel returns the normalized AGY model identifier actually applied
+// to the ACP session (after any effort-suffix folding).
+func (h *agyHandle) EffectiveModel() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if strings.TrimSpace(h.effectiveModel) != "" {
+		return strings.TrimSpace(h.effectiveModel)
+	}
+	return strings.TrimSpace(h.req.Model)
+}
+
+// EffectiveEffort returns the effective thinking effort applied to the ACP
+// session (including any effort extracted from a suffixed model identifier).
+func (h *agyHandle) EffectiveEffort() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if strings.TrimSpace(h.effectiveEffort) != "" {
+		return strings.TrimSpace(h.effectiveEffort)
+	}
+	return strings.TrimSpace(h.req.Effort)
+}
 
 // Cancel immediately revokes session bridge credentials, drops unstarted steers,
 // and sends an ACP session/cancel notification for the active turn.
@@ -824,7 +867,9 @@ func (h *agyHandle) execute(ctx context.Context) {
 			h.finishCancelled(ctx, "")
 			return
 		}
-		h.client.MarkUnhealthy()
+		if !errors.Is(err, errno.ValidationError) {
+			h.client.MarkUnhealthy()
+		}
 		h.finishError(ctx, err)
 		return
 	}
@@ -922,7 +967,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 		if h.client.IsSessionLoaded(ref) {
 			h.adapter.invalidateProbeCacheIfUnhealthy()
 			cfgOpts := h.client.CachedSessionConfigOptions(ref)
-			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts, nil); cfgErr != nil {
 				return "", false, false, cfgErr
 			}
 			return ref, false, false, nil
@@ -930,7 +975,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 		cfgOpts, loadErr := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
 		if loadErr == nil {
 			h.adapter.invalidateProbeCacheIfUnhealthy()
-			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts, nil); cfgErr != nil {
 				return "", false, false, cfgErr
 			}
 			return ref, false, false, nil
@@ -955,7 +1000,10 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 		return "", false, false, newErr
 	}
 	h.adapter.recordLiveSessionDiscovery(sessRes.AvailableModels, sessRes.ConfigOptions)
-	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
+	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions, sessRes.AvailableModels); cfgErr != nil {
+		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), agyDiscoveryCloseTO)
+		_ = h.client.CloseSession(closeCtx, sessRes.SessionID)
+		closeCancel()
 		return "", false, false, cfgErr
 	}
 	return sessRes.SessionID, true, nativeInjected, nil
@@ -1056,53 +1104,332 @@ func joinPromptSections(a, b string) string {
 	}
 }
 
-func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {
+// supportedModelEffortSuffixes lists the trailing effort suffixes that AGY
+// automatically folds out of a requested model ID (e.g. `claude-sonnet-5-5-high`
+// -> base model `claude-sonnet-5-5`, effort `high`).
+var supportedModelEffortSuffixes = map[string]struct{}{
+	"low":    {},
+	"medium": {},
+	"high":   {},
+	"xhigh":  {},
+}
+
+// ResolvedModelSelection captures the normalized AGY base model ID, effective
+// effort level, and whether a trailing effort suffix was folded from the
+// requested model identifier.
+type ResolvedModelSelection struct {
+	Model        string
+	Effort       string
+	SuffixEffort string
+	Folded       bool
+}
+
+// ResolveModelInSchemas resolves requestedModel against a slice of AGY
+// ModelCapabilitySchema entries, folding trailing `-low`/`-medium`/`-high`/`-xhigh`
+// suffixes when the base family exists and failing fast with HTTP 422
+// (`common.validation_error`) listing available models when unknown.
+func ResolveModelInSchemas(
+	requestedModel, explicitEffort string,
+	models []core.ModelCapabilitySchema,
+) (ResolvedModelSelection, error) {
+	available := make([]string, 0, len(models))
+	for _, m := range models {
+		if id := strings.TrimSpace(m.ModelID); id != "" {
+			available = append(available, id)
+		}
+	}
+	return ResolveModelChoice(requestedModel, explicitEffort, available)
+}
+
+// ResolveModelChoice resolves requestedModel against a closed list of allowed
+// AGY model IDs.
+//
+// Resolution & fail-fast invariants:
+//   - Direct exact or case-insensitive match succeeds without folding.
+//   - When no direct match exists, stripping a trailing `-low`, `-medium`,
+//     `-high`, or `-xhigh` suffix (case-insensitive) and matching the base
+//     family folds the request into `(baseModel, effort)`. An explicit
+//     caller-provided effort takes precedence over the suffix effort.
+//   - When neither direct match nor suffix folding hits availableModels (and
+//     availableModels is non-empty), returns HTTP 422 (`common.validation_error`,
+//     `retryable: false`) with the allowed model IDs in detail, hint, and details.
+func ResolveModelChoice(
+	requestedModel, explicitEffort string,
+	availableModels []string,
+) (ResolvedModelSelection, error) {
+	reqModel := strings.TrimSpace(requestedModel)
+	reqEffort := strings.ToLower(strings.TrimSpace(explicitEffort))
+	if reqModel == "" {
+		return ResolvedModelSelection{Effort: reqEffort}, nil
+	}
+
+	available := dedupeNonEmptyStrings(availableModels)
+	if len(available) == 0 {
+		return ResolvedModelSelection{
+			Model:  reqModel,
+			Effort: reqEffort,
+		}, nil
+	}
+
+	if matched, ok := matchStringExactOrFold(available, reqModel); ok {
+		return ResolvedModelSelection{
+			Model:  matched,
+			Effort: reqEffort,
+			Folded: false,
+		}, nil
+	}
+
+	if baseCandidate, suffix, ok := splitTrailingModelEffortSuffix(reqModel); ok {
+		if matchedBase, found := matchStringExactOrFold(available, baseCandidate); found {
+			eff := reqEffort
+			if eff == "" {
+				eff = suffix
+			}
+			return ResolvedModelSelection{
+				Model:        matchedBase,
+				Effort:       eff,
+				SuffixEffort: suffix,
+				Folded:       true,
+			}, nil
+		}
+	}
+
+	return ResolvedModelSelection{}, newUnknownAGYModelError(reqModel, available)
+}
+
+func splitTrailingModelEffortSuffix(rawModel string) (base, suffix string, ok bool) {
+	idx := strings.LastIndexByte(rawModel, '-')
+	if idx <= 0 || idx >= len(rawModel)-1 {
+		return "", "", false
+	}
+	candSuffix := strings.ToLower(strings.TrimSpace(rawModel[idx+1:]))
+	if _, supported := supportedModelEffortSuffixes[candSuffix]; !supported {
+		return "", "", false
+	}
+	basePart := strings.TrimSpace(rawModel[:idx])
+	if basePart == "" {
+		return "", "", false
+	}
+	return basePart, candSuffix, true
+}
+
+func matchStringExactOrFold(choices []string, target string) (string, bool) {
+	for _, ch := range choices {
+		if ch == target {
+			return ch, true
+		}
+	}
+	for _, ch := range choices {
+		if strings.EqualFold(ch, target) {
+			return ch, true
+		}
+	}
+	return "", false
+}
+
+func dedupeNonEmptyStrings(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func newUnknownAGYModelError(requestedModel string, available []string) *errno.Error {
+	availStr := strings.Join(available, ", ")
+	msg := fmt.Sprintf("Unknown AGY model %q; available models: %s.", requestedModel, availStr)
+	hint := fmt.Sprintf("Choose one of the available AGY models (%s), optionally with a -low, -medium, -high, or -xhigh effort suffix.", availStr)
+	return errno.ValidationError.
+		WithMessage(msg).
+		WithHint(hint).
+		WithDetails(map[string]string{
+			"field":            "model",
+			"harness_id":       string(sse.HarnessAgy),
+			"model":            requestedModel,
+			"available_models": availStr,
+		}).
+		WithDiag(errno.Diagnosis{
+			Category: errno.CategoryValidation,
+			Stage:    errno.StageHarnessExec,
+			Reason:   "agy_unknown_model",
+			Provider: "agy",
+		})
+}
+
+func (h *agyHandle) applySessionConfig(
+	ctx context.Context,
+	sessionID string,
+	configOpts []ACPConfigOption,
+	availableModels []ACPAvailableModel,
+) error {
 	requestedModel := strings.TrimSpace(h.req.Model)
+	effectiveEffort := strings.ToLower(strings.TrimSpace(h.req.Effort))
+	effectiveModel := requestedModel
+	folded := false
+
 	if requestedModel != "" {
-		updated, err := h.applyModelConfig(ctx, sessionID, requestedModel, configOpts)
+		updated, resolved, err := h.applyModelConfig(ctx, sessionID, requestedModel, effectiveEffort, configOpts, availableModels)
 		if err != nil {
 			return err
 		}
 		if len(updated) > 0 {
 			configOpts = updated
 		}
+		if resolved.Model != "" {
+			effectiveModel = resolved.Model
+		}
+		if resolved.Effort != "" {
+			effectiveEffort = resolved.Effort
+		}
+		folded = resolved.Folded
+	} else if modelOpt, ok := findACPConfigOption(configOpts, "model"); ok && strings.TrimSpace(modelOpt.CurrentValue) != "" {
+		effectiveModel = strings.TrimSpace(modelOpt.CurrentValue)
 	}
-	requestedEffort := strings.TrimSpace(h.req.Effort)
-	if requestedEffort != "" {
-		if err := h.applyEffortConfig(ctx, sessionID, requestedEffort, configOpts); err != nil {
+
+	if effectiveEffort != "" {
+		appliedEffort, err := h.applyEffortConfig(ctx, sessionID, effectiveEffort, configOpts)
+		if err != nil {
 			return err
 		}
+		if appliedEffort != "" {
+			effectiveEffort = appliedEffort
+		}
+	} else if effortOpt, ok := findACPConfigOption(configOpts, "thought_level"); ok && strings.TrimSpace(effortOpt.CurrentValue) != "" {
+		effectiveEffort = strings.TrimSpace(effortOpt.CurrentValue)
 	}
+
+	h.recordEffectiveModelConfig(ctx, effectiveModel, effectiveEffort, folded)
 	return nil
+}
+
+func (h *agyHandle) recordEffectiveModelConfig(ctx context.Context, effectiveModel, effectiveEffort string, foldedNow bool) {
+	h.mu.Lock()
+	wasFolded := h.modelFolded
+	rawReq := h.rawRequestedModel
+	prevModel := strings.TrimSpace(h.req.Model)
+	if effectiveModel != "" {
+		h.effectiveModel = effectiveModel
+		h.req.Model = effectiveModel
+	}
+	if effectiveEffort != "" {
+		h.effectiveEffort = effectiveEffort
+		h.req.Effort = effectiveEffort
+	}
+	if foldedNow {
+		h.modelFolded = true
+	}
+	emitFoldedNotice := (wasFolded || foldedNow) && effectiveModel != ""
+	h.mu.Unlock()
+
+	// Refresh the empty ProcessJournalRecorder before any prompt output is
+	// recorded so persisted session journal entries reflect the normalized model.
+	if effectiveModel != "" && effectiveModel != prevModel && h.recorder != nil {
+		h.recorder.Discard()
+		h.recorder = core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+			Coordinator: h.adapter.journalCoord,
+			SessionID:   h.req.SessionID,
+			RunID:       h.req.RunID,
+			Model:       effectiveModel,
+			Redactor:    h.redactor,
+			EventSink:   h.req.EventSink,
+			HarnessID:   sse.HarnessAgy,
+		})
+	}
+
+	if emitFoldedNotice {
+		msg := fmt.Sprintf("Normalized AGY model %q to model=%q.", rawReq, effectiveModel)
+		if effectiveEffort != "" {
+			msg = fmt.Sprintf("Normalized AGY model %q to model=%q effort=%q.", rawReq, effectiveModel, effectiveEffort)
+		}
+		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
+			Code:    "AGY_MODEL_NORMALIZED",
+			Message: msg,
+		})
+	}
 }
 
 func (h *agyHandle) applyModelConfig(
 	ctx context.Context,
 	sessionID string,
 	requestedModel string,
+	explicitEffort string,
 	configOpts []ACPConfigOption,
-) ([]ACPConfigOption, error) {
+	availableModels []ACPAvailableModel,
+) ([]ACPConfigOption, ResolvedModelSelection, error) {
 	if modelOpt, ok := findACPConfigOption(configOpts, "model"); ok {
-		val, allowed := matchACPConfigChoice(modelOpt, requestedModel)
-		if !allowed {
-			return nil, nil
+		choices := modelOpt.FlatChoices()
+		allowedValues := make([]string, 0, len(choices))
+		for _, ch := range choices {
+			if v := strings.TrimSpace(ch.Value); v != "" {
+				allowedValues = append(allowedValues, v)
+			}
 		}
-		if strings.EqualFold(strings.TrimSpace(modelOpt.CurrentValue), val) {
-			return nil, nil
+		resolved, err := ResolveModelChoice(requestedModel, explicitEffort, allowedValues)
+		if err != nil {
+			return nil, ResolvedModelSelection{}, err
 		}
-		updated, err := h.client.SetConfigOption(ctx, sessionID, modelOpt.ID, val)
+		if strings.EqualFold(strings.TrimSpace(modelOpt.CurrentValue), resolved.Model) {
+			return nil, resolved, nil
+		}
+		updated, err := h.client.SetConfigOption(ctx, sessionID, modelOpt.ID, resolved.Model)
 		if err != nil && !isRPCMethodNotFound(err) {
-			return nil, err
+			return nil, ResolvedModelSelection{}, err
 		}
-		return updated, nil
+		return updated, resolved, nil
+	}
+
+	if len(availableModels) > 0 {
+		rawIDs := make([]string, 0, len(availableModels))
+		for _, am := range availableModels {
+			if id := am.EffectiveID(); id != "" {
+				rawIDs = append(rawIDs, id)
+			}
+		}
+		if matchedRaw, ok := matchStringExactOrFold(rawIDs, requestedModel); ok {
+			resolved := ResolvedModelSelection{
+				Model:  matchedRaw,
+				Effort: strings.ToLower(strings.TrimSpace(explicitEffort)),
+			}
+			if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached == "" || !strings.EqualFold(cached, matchedRaw) {
+				if err := h.client.SetModel(ctx, sessionID, matchedRaw); err != nil && !isRPCMethodNotFound(err) {
+					return nil, ResolvedModelSelection{}, err
+				}
+			}
+			return nil, resolved, nil
+		}
+		foldedSchemas := FoldACPDiscovery(availableModels, nil)
+		resolved, err := ResolveModelInSchemas(requestedModel, explicitEffort, foldedSchemas)
+		if err != nil {
+			return nil, ResolvedModelSelection{}, err
+		}
+		if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached == "" || !strings.EqualFold(cached, resolved.Model) {
+			if err := h.client.SetModel(ctx, sessionID, resolved.Model); err != nil && !isRPCMethodNotFound(err) {
+				return nil, ResolvedModelSelection{}, err
+			}
+		}
+		return nil, resolved, nil
+	}
+
+	resolved := ResolvedModelSelection{
+		Model:  requestedModel,
+		Effort: strings.ToLower(strings.TrimSpace(explicitEffort)),
 	}
 	if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached != "" && strings.EqualFold(cached, requestedModel) {
-		return nil, nil
+		return nil, resolved, nil
 	}
 	if err := h.client.SetModel(ctx, sessionID, requestedModel); err != nil && !isRPCMethodNotFound(err) {
-		return nil, err
+		return nil, ResolvedModelSelection{}, err
 	}
-	return nil, nil
+	return nil, resolved, nil
 }
 
 func (h *agyHandle) applyEffortConfig(
@@ -1110,23 +1437,23 @@ func (h *agyHandle) applyEffortConfig(
 	sessionID string,
 	requestedEffort string,
 	configOpts []ACPConfigOption,
-) error {
+) (string, error) {
 	effortOpt, ok := findACPConfigOption(configOpts, "thought_level")
 	if !ok {
-		return nil
+		return requestedEffort, nil
 	}
 	val, allowed := matchACPConfigChoice(effortOpt, requestedEffort)
 	if !allowed {
-		return nil
+		return strings.TrimSpace(effortOpt.CurrentValue), nil
 	}
 	if strings.EqualFold(strings.TrimSpace(effortOpt.CurrentValue), val) {
-		return nil
+		return val, nil
 	}
 	_, err := h.client.SetConfigOption(ctx, sessionID, effortOpt.ID, val)
 	if err != nil && !isRPCMethodNotFound(err) {
-		return err
+		return "", err
 	}
-	return nil
+	return val, nil
 }
 
 func findACPConfigOption(opts []ACPConfigOption, categoryOrID string) (ACPConfigOption, bool) {
@@ -1564,10 +1891,11 @@ func isACPFileMutatingKind(kind string) bool {
 
 func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPromptResult) {
 	h.adapter.invalidateProbeCacheIfUnhealthy()
+	effModel := h.EffectiveModel()
 	var usage *scheduler.RunUsage
 	if res.Usage != nil {
 		usage = &scheduler.RunUsage{
-			Model:           strings.TrimSpace(h.req.Model),
+			Model:           effModel,
 			InputTokens:     core.ParsePositiveJSONInt64(res.Usage.InputTokens, res.Usage.InputTokensSnake),
 			OutputTokens:    core.ParsePositiveJSONInt64(res.Usage.OutputTokens, res.Usage.OutputTokensSnake),
 			CacheReadTokens: core.ParsePositiveJSONInt64(res.Usage.CacheReadTokens, res.Usage.CacheReadTokensSnake),
@@ -1587,7 +1915,7 @@ func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPrompt
 		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text, ItemIndex: itemIdx})
 	}
 	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
-	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessAgy, h.req.Model, usage)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessAgy, effModel, usage)
 	var ctxTok int64
 	if usage != nil {
 		ctxTok = usage.InputTokens + usage.OutputTokens
@@ -1619,9 +1947,15 @@ func (h *agyHandle) finishCancelled(ctx context.Context, sid string) {
 }
 
 func (h *agyHandle) finishError(ctx context.Context, err error) {
-	combined := strings.TrimSpace(h.redactor.RedactText(err.Error() + " " + h.client.StderrText()))
-	classified := h.adapter.classifyAndMaybeTrip(combined, err)
-	appErr := errno.FromError(classified)
+	var appErr *errno.Error
+	var directErr *errno.Error
+	if errors.As(err, &directErr) && directErr.Code() == errno.ValidationError.Code {
+		appErr = directErr
+	} else {
+		combined := strings.TrimSpace(h.redactor.RedactText(err.Error() + " " + h.client.StderrText()))
+		classified := h.adapter.classifyAndMaybeTrip(combined, err)
+		appErr = errno.FromError(classified)
+	}
 	safeMsg := h.redactor.RedactText(appErr.Detail())
 	appErr = appErr.WithMessage(safeMsg)
 	code := appErr.Code()

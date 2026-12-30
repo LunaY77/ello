@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/LunaY77/ello/cli/internal/clictx"
 	"github.com/LunaY77/ello/cli/internal/commands/system"
 	"github.com/LunaY77/ello/cli/internal/output"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 func TestAXSemanticExitCodesAndRFC9457RetryAfter(t *testing.T) {
@@ -568,5 +572,192 @@ func TestDoctorRemoteEndpointRequiresExplicitTokenAndApprovalsAgentGuidance(t *t
 		if !strings.Contains(guidance, "choice_ask") || !strings.Contains(guidance, "bot_offer") {
 			t.Fatalf("expected Agent Run guidance for --kind %s mentioning choice_ask & bot_offer, got: %s", kind, aOut)
 		}
+	}
+}
+
+func TestNonAPISubcommandJQFlagEmitsSelfRecoveryHint(t *testing.T) {
+	tmp := t.TempDir()
+	clearAllElloEnv(t, tmp)
+	t.Setenv("ELLO_URL", "http://127.0.0.1:1")
+
+	for _, argv := range [][]string{
+		{"bot", "list", "--jq", ".items"},
+		{"items", "list", "--jq=.items"},
+		{"session", "list", "--jq", ".items[].id"},
+	} {
+		_, errOut, err := runCLI(argv, nil)
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
+			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, err, errOut)
+		}
+		prob := decodeProblemDetail(t, errOut)
+		if prob.Code != output.CodeInvalidRequest {
+			t.Fatalf("%v: code=%q, want %q", argv, prob.Code, output.CodeInvalidRequest)
+		}
+		if !strings.Contains(prob.Hint, "ello api") || !strings.Contains(prob.Hint, "--fields") {
+			t.Fatalf("%v: expected self-recovery hint mentioning 'ello api' and '--fields', got %q", argv, prob.Hint)
+		}
+	}
+}
+
+func TestStandaloneHostIdentityHintsMatchExactCommandFlags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bots":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"bot_alpha","name":"alpha"}]}`))
+		case "/v1/workbench/list":
+			// Simulate generic server 422 catalog hint to verify command-specific CLI hint is not swallowed.
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.validation_error","title":"Validation Error","status":422,"detail":"bot_id is required","code":"common.validation_error","origin":"client","retryable":false,"hint":"Inspect the invalid fields and fix the request payload before retrying."}`))
+		default:
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:auth.forbidden","title":"Forbidden","status":403,"detail":"bot identity required","code":"auth.forbidden","origin":"client","retryable":false,"hint":"Authenticate with a credential that holds the required role or scope."}`))
+		}
+	}))
+	defer srv.Close()
+	setupHostEnv(t, srv.URL)
+
+	cases := []struct {
+		name         string
+		argv         []string
+		wantExit     int
+		wantSubstrs  []string
+		forbidSubstr string
+	}{
+		{
+			name:        "terminal list requires --bot",
+			argv:        []string{"terminal", "list"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "ello terminal list --bot"},
+		},
+		{
+			name:        "terminal run requires --bot and --session",
+			argv:        []string{"terminal", "run", "--cmd", "echo hi"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "--session <session_id>"},
+		},
+		{
+			name:        "delegate start requires --from-bot and --from-session",
+			argv:        []string{"delegate", "start", "--to", "developer", "--title", "Fix", "--instruction", "Run"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--from-bot <name>", "--from-session <session_id>"},
+		},
+		{
+			name:        "delegate cancel requires --from-bot and --from-session",
+			argv:        []string{"delegate", "cancel", "stask_1"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--from-bot <name>", "--from-session <session_id>", "ello delegate cancel"},
+		},
+		{
+			name:        "mail send requires --from-bot and --from-session",
+			argv:        []string{"mail", "send", "--to", "developer", "--body", "Body"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--from-bot <name>", "--from-session <session_id>"},
+		},
+		{
+			name:        "mail inbox requires --bot and --session",
+			argv:        []string{"mail", "inbox"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "--session <session_id>"},
+		},
+		{
+			name:        "wait create requires --bot and --session",
+			argv:        []string{"wait", "create", "--kind", "timer", "--ref", "r1", "--timeout", "60"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "--session <session_id>"},
+		},
+		{
+			name:        "bot soul show requires --bot",
+			argv:        []string{"bot", "soul", "show"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "ello bot soul show --bot"},
+		},
+		{
+			name:        "memory list requires --bot",
+			argv:        []string{"memory", "list"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot <name>", "ello memory list --bot"},
+		},
+		{
+			name:        "automation create requires --bot-id",
+			argv:        []string{"automation", "create", "--name", "nightly", "--trigger-kind", "cron", "--schedule-expr", "0 9 * * *", "--prompt", "run"},
+			wantExit:    output.ExitValidation,
+			wantSubstrs: []string{"--bot-id <bot_id>", "ello automation create --bot-id"},
+		},
+		{
+			name:         "ask requires ELLO_RUN_TOKEN or --run-token",
+			argv:         []string{"ask", "--question", "Proceed?"},
+			wantExit:     output.ExitAuth,
+			wantSubstrs:  []string{"ELLO_RUN_TOKEN", "--run-token <ert_token>"},
+			forbidSubstr: "--from-bot <name>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errOut, err := runCLI(tc.argv, nil)
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != tc.wantExit {
+				t.Fatalf("%v: exit=%v err=%v, want exit %d (stderr=%q)", tc.argv, exitErr, err, tc.wantExit, errOut)
+			}
+			prob := decodeProblemDetail(t, errOut)
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(prob.Hint, sub) {
+					t.Fatalf("%v: hint %q missing required substring %q", tc.argv, prob.Hint, sub)
+				}
+			}
+			if tc.forbidSubstr != "" && strings.Contains(prob.Hint, tc.forbidSubstr) {
+				t.Fatalf("%v: hint %q must not contain %q", tc.argv, prob.Hint, tc.forbidSubstr)
+			}
+		})
+	}
+
+	// Verify generic server 422 catalog hint is overridden by the command's exact CLI flag hint.
+	_, errOut, err := runCLI([]string{"terminal", "list", "--bot", "bot_alpha"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
+		t.Fatalf("terminal list 422: expected exit 2, got err=%v stderr=%q", err, errOut)
+	}
+	prob := decodeProblemDetail(t, errOut)
+	if !strings.Contains(prob.Hint, "ello terminal list") || !strings.Contains(prob.Hint, "--bot <name>") {
+		t.Fatalf("expected command-specific CLI hint to override generic server catalog hint, got %q", prob.Hint)
+	}
+}
+
+func TestDefaultSyncTimeoutTightenedTo8SecondsWithLongWaitExemption(t *testing.T) {
+	if transport.DefaultTimeout != 8*time.Second {
+		t.Fatalf("transport.DefaultTimeout = %v, want 8s", transport.DefaultTimeout)
+	}
+	defaultTr, err := transport.NewClient(transport.Config{
+		BaseURL: "http://127.0.0.1:18421",
+		Token:   "tok_test_timeout",
+	})
+	if err != nil {
+		t.Fatalf("transport.NewClient: %v", err)
+	}
+	if defaultTr.Timeout() != 8*time.Second {
+		t.Fatalf("default transport client timeout = %v, want 8s", defaultTr.Timeout())
+	}
+	longTr := defaultTr.WithTimeout(45 * time.Second)
+	if longTr.Timeout() != 45*time.Second {
+		t.Fatalf("long transport client timeout = %v, want 45s", longTr.Timeout())
+	}
+
+	// Verify Runtime V1Client & V1ClientWithTimeout succeed with the tightened default
+	// and explicit long-wait overrides.
+	tmp := t.TempDir()
+	clearAllElloEnv(t, tmp)
+	t.Setenv("ELLO_URL", "http://127.0.0.1:18421")
+	t.Setenv("ELLO_API_TOKEN", "tok_test_timeout")
+
+	rt := clictx.NewRuntime(&bytes.Buffer{}, &bytes.Buffer{}, &clictx.GlobalFlags{}, "test")
+	if _, _, err := rt.V1Client(nil, ""); err != nil {
+		t.Fatalf("V1Client: %v", err)
+	}
+	if _, _, err := rt.V1ClientWithTimeout(nil, "", 45*time.Second); err != nil {
+		t.Fatalf("V1ClientWithTimeout: %v", err)
 	}
 }

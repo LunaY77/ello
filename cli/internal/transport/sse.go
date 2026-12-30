@@ -103,7 +103,7 @@ func (c *Client) StreamSSE(
 
 	// Dedicated streaming client with Timeout: 0 sharing the existing Transport
 	// (including UDS DialContext and redirect rejection) so long-lived streams
-	// are never aborted by the 30s unary JSON timeout.
+	// are never aborted by the 8s unary JSON timeout.
 	streamClient := &http.Client{
 		Transport:     c.httpClient.Transport,
 		Timeout:       0,

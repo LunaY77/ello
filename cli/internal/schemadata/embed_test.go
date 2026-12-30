@@ -119,10 +119,42 @@ func TestIndexRecursiveRefResolutionAndQueries(t *testing.T) {
 		t.Fatalf("expected request_body and response on FocusWorkbench: %+v", focusRes.Items[0])
 	}
 
-	// Unmatched query returns ErrSchemaNotFound with non-empty suggestions.
+	// Unmatched query returns ErrSchemaNotFound with deterministic Top-5 suggestions.
 	_, suggestions, err := idx.Query("nonexistent_route_xyz_999", "", "", 10)
-	if !errors.Is(err, ErrSchemaNotFound) || len(suggestions) == 0 {
-		t.Fatalf("expected ErrSchemaNotFound with suggestions, got err=%v suggestions=%v", err, suggestions)
+	if !errors.Is(err, ErrSchemaNotFound) || len(suggestions) != 5 {
+		t.Fatalf("expected ErrSchemaNotFound with 5 suggestions, got err=%v suggestions=%v", err, suggestions)
+	}
+
+	// Schema name typo (CreateBotInput) returns Top-5 edit-distance candidates including CreateBotRequest.
+	_, botCandidates, err := idx.Query("CreateBotInput", "", "", 10)
+	if !errors.Is(err, ErrSchemaNotFound) || len(botCandidates) != 5 {
+		t.Fatalf("CreateBotInput: expected ErrSchemaNotFound with 5 candidates, got err=%v candidates=%v", err, botCandidates)
+	}
+	foundCreateBot := false
+	for _, c := range botCandidates {
+		if c == "CreateBotRequest" {
+			foundCreateBot = true
+			break
+		}
+	}
+	if !foundCreateBot {
+		t.Fatalf("CreateBotInput candidates = %v, want CreateBotRequest in Top-5", botCandidates)
+	}
+
+	// Route path typo (/v1/botz) returns Top-5 route candidates including /v1/bots.
+	_, routeCandidates, err := idx.Query("/v1/botz", "", "", 10)
+	if !errors.Is(err, ErrSchemaNotFound) || len(routeCandidates) != 5 {
+		t.Fatalf("/v1/botz: expected ErrSchemaNotFound with 5 candidates, got err=%v candidates=%v", err, routeCandidates)
+	}
+	foundBotsRoute := false
+	for _, c := range routeCandidates {
+		if strings.Contains(c, "/v1/bots") {
+			foundBotsRoute = true
+			break
+		}
+	}
+	if !foundBotsRoute {
+		t.Fatalf("/v1/botz candidates = %v, want a /v1/bots route in Top-5", routeCandidates)
 	}
 }
 

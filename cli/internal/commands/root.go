@@ -8,6 +8,7 @@ package commands
 import (
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -47,10 +48,27 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		return err
 	}
 	problem, exitCode := output.NewProblem(output.CodeInvalidRequest, err.Error())
-	problem.Hint = "Run 'ello --help' or 'ello <command> --help' to inspect valid commands and flags."
-	problem.Details = map[string]any{"reason": "invalid_args"}
+	if isUnknownJQFlagError(err) {
+		problem.Hint = "Only 'ello api' supports --jq expression filtering; use --fields <f1,f2> on standard subcommands, or call: ello api <METHOD> <path> --jq '<expr>'."
+		problem.Details = map[string]any{
+			"reason":            "jq_only_supported_on_api",
+			"supported_flag":    "--fields",
+			"supported_command": "ello api",
+		}
+	} else {
+		problem.Hint = "Run 'ello --help' or 'ello <command> --help' to inspect valid commands and flags."
+		problem.Details = map[string]any{"reason": "invalid_args"}
+	}
 	_ = rt.Printer().WriteError(problem)
 	return &ExitError{Code: exitCode, Err: err, Reported: true}
+}
+
+func isUnknownJQFlagError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unknown flag: --jq") || strings.Contains(msg, "unknown flag: --jq=")
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.

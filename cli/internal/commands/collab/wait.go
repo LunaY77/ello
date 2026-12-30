@@ -41,7 +41,7 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 		sessionID      string
 		idempotencyKey string
 	)
-	const hint = "ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] [--dry-run]"
+	const hint = "ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Arm a persistent SQLite event or deadline wait and end the turn without polling",
@@ -77,7 +77,13 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:           "/v1/waits",
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
-			}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
+			}, func(client *api.Client, caller clictx.CallerContext) (any, clictx.ResultOptions, error) {
+				if !caller.IsAgentRun && (strings.TrimSpace(botID) == "" || strings.TrimSpace(sessionID) == "") {
+					return nil, clictx.ResultOptions{}, clictx.HostIdentityErr(
+						"--bot <name> --session <session_id>",
+						"ello wait create --bot <name> --session <session_id> --kind timer --timeout 600",
+					)
+				}
 				resp, err := client.CreateEventWait(cmd.Context(), req)
 				if err != nil {
 					return nil, clictx.ResultOptions{}, err

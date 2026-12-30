@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -336,6 +338,32 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 	const sid = "acp_sess_denial"
 	promptCount := 0
 	nextServerRPCID := 100
+	curModel := "gemini-4-helium"
+	curEffort := "medium"
+	buildModelConfigOpts := func() []map[string]any {
+		return []map[string]any{
+			{
+				"id":           "model",
+				"category":     "model",
+				"currentValue": curModel,
+				"options": []map[string]any{
+					{"value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"},
+					{"value": "gemini-4-helium", "name": "Gemini 4 Helium"},
+				},
+			},
+			{
+				"id":           "thought_level",
+				"category":     "thought_level",
+				"currentValue": curEffort,
+				"options": []map[string]any{
+					{"value": "low", "name": "Low"},
+					{"value": "medium", "name": "Medium"},
+					{"value": "high", "name": "High"},
+					{"value": "xhigh", "name": "XHigh"},
+				},
+			},
+		}
+	}
 
 	for scanner.Scan() {
 		var req struct {
@@ -356,14 +384,62 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 				"result":  map[string]any{"protocolVersion": 1},
 			})
 		case "session/new":
+			if scenario == "model_config_and_effort" {
+				curModel = "gemini-4-helium"
+				curEffort = "medium"
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"sessionId":     sid,
+						"configOptions": buildModelConfigOpts(),
+					},
+				})
+				continue
+			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result":  map[string]any{"sessionId": sid},
 			})
+		case "session/set_config_option":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			switch p.ConfigID {
+			case "model":
+				curModel = p.Value
+			case "thought_level":
+				curEffort = p.Value
+			}
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"configOptions": buildModelConfigOpts()},
+			})
+		case "session/close":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{},
+			})
 		case "session/prompt":
 			promptCount++
 			switch scenario {
+			case "model_config_and_effort":
+				sendTextChunk(sid, "model="+curModel+" effort="+curEffort)
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"usage": map[string]any{
+							"inputTokens":  12,
+							"outputTokens": 8,
+						},
+					},
+				})
 			case "single_l3_then_continue":
 				if promptCount == 1 {
 					nextServerRPCID++
@@ -800,4 +876,303 @@ func TestAGYInitializeAdvertisesTerminalAndAllowsShellInFullAccess(t *testing.T)
 	if len(initTermFlags) != 1 || !initTermFlags[0] {
 		t.Fatalf("expected 1 ACP initialize call with terminal=true, got %v", initTermFlags)
 	}
+}
+
+func TestResolveModelChoiceAndSchemas(t *testing.T) {
+	t.Parallel()
+
+	schemas := []core.ModelCapabilitySchema{
+		{ModelID: "claude-sonnet-5-5"},
+		{ModelID: "gemini-4-helium"},
+	}
+
+	cases := []struct {
+		name           string
+		reqModel       string
+		explicitEffort string
+		wantModel      string
+		wantEffort     string
+		wantFolded     bool
+		wantErr        bool
+	}{
+		{
+			name:      "direct exact match",
+			reqModel:  "claude-sonnet-5-5",
+			wantModel: "claude-sonnet-5-5",
+		},
+		{
+			name:      "direct case insensitive match",
+			reqModel:  "GEMINI-4-HELIUM",
+			wantModel: "gemini-4-helium",
+		},
+		{
+			name:       "fold -low suffix",
+			reqModel:   "gemini-4-helium-low",
+			wantModel:  "gemini-4-helium",
+			wantEffort: "low",
+			wantFolded: true,
+		},
+		{
+			name:       "fold -medium suffix",
+			reqModel:   "claude-sonnet-5-5-medium",
+			wantModel:  "claude-sonnet-5-5",
+			wantEffort: "medium",
+			wantFolded: true,
+		},
+		{
+			name:       "fold -high suffix case insensitive",
+			reqModel:   "claude-sonnet-5-5-HIGH",
+			wantModel:  "claude-sonnet-5-5",
+			wantEffort: "high",
+			wantFolded: true,
+		},
+		{
+			name:       "fold -xhigh suffix",
+			reqModel:   "claude-sonnet-5-5-xhigh",
+			wantModel:  "claude-sonnet-5-5",
+			wantEffort: "xhigh",
+			wantFolded: true,
+		},
+		{
+			name:           "explicit effort overrides suffix effort",
+			reqModel:       "claude-sonnet-5-5-low",
+			explicitEffort: "high",
+			wantModel:      "claude-sonnet-5-5",
+			wantEffort:     "high",
+			wantFolded:     true,
+		},
+		{
+			name:     "unknown model returns 422 fail fast",
+			reqModel: "claude-sonnet-999",
+			wantErr:  true,
+		},
+		{
+			name:     "unsupported suffix does not silently match",
+			reqModel: "claude-sonnet-5-5-ultra",
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveModelInSchemas(tc.reqModel, tc.explicitEffort, schemas)
+			if tc.wantErr {
+				if !errors.Is(err, errno.ValidationError) {
+					t.Fatalf("ResolveModelInSchemas(%q) err=%v, want errno.ValidationError", tc.reqModel, err)
+				}
+				appErr := errno.FromError(err)
+				if appErr.HTTPStatus() != 422 || appErr.Code() != "common.validation_error" || appErr.Retryable() {
+					t.Fatalf("unexpected error metadata: status=%d code=%q retryable=%v", appErr.HTTPStatus(), appErr.Code(), appErr.Retryable())
+				}
+				if !strings.Contains(appErr.Detail(), "claude-sonnet-5-5") || !strings.Contains(appErr.Detail(), "gemini-4-helium") {
+					t.Fatalf("error detail missing available models: %q", appErr.Detail())
+				}
+				if !strings.Contains(appErr.Hint(), "claude-sonnet-5-5") || !strings.Contains(appErr.Details()["available_models"], "gemini-4-helium") {
+					t.Fatalf("error hint/details missing available models: hint=%q details=%+v", appErr.Hint(), appErr.Details())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResolveModelInSchemas(%q, %q): unexpected err=%v", tc.reqModel, tc.explicitEffort, err)
+			}
+			if got.Model != tc.wantModel || got.Effort != tc.wantEffort || got.Folded != tc.wantFolded {
+				t.Fatalf("ResolveModelInSchemas(%q, %q) = %+v, want model=%q effort=%q folded=%v",
+					tc.reqModel, tc.explicitEffort, got, tc.wantModel, tc.wantEffort, tc.wantFolded)
+			}
+		})
+	}
+}
+
+func TestAGYModelSuffixFoldingAndUnknownModelFailFast(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	t.Run("fold_all_four_suffixes_and_echo_normalized_metadata", func(t *testing.T) {
+		cases := []struct {
+			reqModel   string
+			reqEffort  string
+			wantModel  string
+			wantEffort string
+		}{
+			{reqModel: "claude-sonnet-5-5-low", wantModel: "claude-sonnet-5-5", wantEffort: "low"},
+			{reqModel: "claude-sonnet-5-5-medium", wantModel: "claude-sonnet-5-5", wantEffort: "medium"},
+			{reqModel: "claude-sonnet-5-5-high", wantModel: "claude-sonnet-5-5", wantEffort: "high"},
+			{reqModel: "gemini-4-helium-xhigh", wantModel: "gemini-4-helium", wantEffort: "xhigh"},
+			{reqModel: "claude-sonnet-5-5-low", reqEffort: "high", wantModel: "claude-sonnet-5-5", wantEffort: "high"},
+		}
+
+		for _, tc := range cases {
+			tmp := t.TempDir()
+			logFile := filepath.Join(tmp, "calls.jsonl")
+			adapter := makeFakeDenialAGYAdapter(t, logFile, "model_config_and_effort")
+			sink := &testAGYEventSink{}
+
+			h, err := adapter.Start(ctx, core.RunRequest{
+				RunID:     "run_fold_" + tc.reqModel,
+				SessionID: "sess_fold_" + tc.reqModel,
+				Model:     tc.reqModel,
+				Effort:    tc.reqEffort,
+				Inputs:    []scheduler.RunInputItem{{Text: "ping"}},
+				Boundary:  core.ExecutionBoundary{CWD: tmp},
+				EventSink: sink,
+			})
+			if err != nil {
+				_ = adapter.Close()
+				t.Fatalf("Start(%q, %q): %v", tc.reqModel, tc.reqEffort, err)
+			}
+			out, err := h.Wait(ctx)
+			_ = adapter.Close()
+			if err != nil || out.Status != scheduler.RunStatusCompleted {
+				t.Fatalf("Wait(%q): out=%+v err=%v", tc.reqModel, out, err)
+			}
+			wantText := "model=" + tc.wantModel + " effort=" + tc.wantEffort
+			if out.AssistantText != wantText {
+				t.Fatalf("(%q, %q) AssistantText = %q, want %q", tc.reqModel, tc.reqEffort, out.AssistantText, wantText)
+			}
+			if out.Usage == nil || out.Usage.Model != tc.wantModel {
+				t.Fatalf("(%q, %q) Usage = %+v, want normalized model %q", tc.reqModel, tc.reqEffort, out.Usage, tc.wantModel)
+			}
+			agyH, ok := h.(*agyHandle)
+			if !ok {
+				t.Fatalf("expected *agyHandle, got %T", h)
+			}
+			if agyH.EffectiveModel() != tc.wantModel || agyH.EffectiveEffort() != tc.wantEffort {
+				t.Fatalf("Effective=(%q, %q), want (%q, %q)", agyH.EffectiveModel(), agyH.EffectiveEffort(), tc.wantModel, tc.wantEffort)
+			}
+
+			var sawNotice bool
+			for _, ev := range sink.snapshot() {
+				if ev.eventType == sse.EventSystemNotice {
+					if payload, ok := ev.payload.(core.SystemNoticeEventPayload); ok && payload.Code == "AGY_MODEL_NORMALIZED" {
+						if strings.Contains(payload.Message, tc.wantModel) && strings.Contains(payload.Message, tc.wantEffort) {
+							sawNotice = true
+						}
+					}
+				}
+			}
+			if !sawNotice {
+				t.Fatalf("(%q, %q): expected AGY_MODEL_NORMALIZED system notice echoing %q & %q", tc.reqModel, tc.reqEffort, tc.wantModel, tc.wantEffort)
+			}
+		}
+	})
+
+	t.Run("unknown_model_fails_fast_422_and_preserves_pool_health", func(t *testing.T) {
+		tmp := t.TempDir()
+		logFile := filepath.Join(tmp, "calls.jsonl")
+		adapter := makeFakeDenialAGYAdapter(t, logFile, "model_config_and_effort")
+		defer func() { _ = adapter.Close() }()
+
+		sink := &testAGYEventSink{}
+		hBad, err := adapter.Start(ctx, core.RunRequest{
+			RunID:     "run_unknown_model",
+			SessionID: "sess_unknown_model",
+			Model:     "nonexistent-model-999",
+			Inputs:    []scheduler.RunInputItem{{Text: "should not prompt"}},
+			Boundary:  core.ExecutionBoundary{CWD: tmp},
+			EventSink: sink,
+		})
+		if err != nil {
+			t.Fatalf("Start(unknown): %v", err)
+		}
+		badPID := hBad.PID()
+		outBad, err := hBad.Wait(ctx)
+		if err != nil {
+			t.Fatalf("Wait(unknown): %v", err)
+		}
+		if outBad.Status != scheduler.RunStatusFailed {
+			t.Fatalf("Status = %q, want failed (out=%+v)", outBad.Status, outBad)
+		}
+		if outBad.ErrorCode == nil || *outBad.ErrorCode != "common.validation_error" {
+			t.Fatalf("ErrorCode = %v, want common.validation_error", outBad.ErrorCode)
+		}
+		if outBad.ErrorMessage == nil || !strings.Contains(*outBad.ErrorMessage, "claude-sonnet-5-5") || !strings.Contains(*outBad.ErrorMessage, "gemini-4-helium") {
+			t.Fatalf("ErrorMessage = %v, want available AGY models listed", outBad.ErrorMessage)
+		}
+
+		// Verify EventError carried HTTP 422, retryable=false, and available_models hint/details.
+		var saw422Err bool
+		for _, ev := range sink.snapshot() {
+			if ev.eventType == sse.EventError {
+				if payload, ok := ev.payload.(core.ErrorEventPayload); ok {
+					if payload.Status == 422 && payload.Code == "common.validation_error" && !payload.Retryable &&
+						strings.Contains(payload.Hint, "claude-sonnet-5-5") &&
+						strings.Contains(payload.Details["available_models"], "gemini-4-helium") {
+						saw422Err = true
+					}
+				}
+			}
+		}
+		if !saw422Err {
+			t.Fatalf("expected EventError with 422/common.validation_error/retryable=false/available_models, got %+v", sink.snapshot())
+		}
+
+		// Verify session/prompt was NEVER invoked and orphan ACP session was closed.
+		calls := readRecordedACPCalls(t, logFile)
+		var sawClose bool
+		for _, c := range calls {
+			if c.Method == "session/prompt" {
+				t.Fatalf("unknown model must fail fast before session/prompt; calls=%+v", calls)
+			}
+			if c.Method == "session/close" {
+				sawClose = true
+			}
+		}
+		if !sawClose {
+			t.Fatalf("expected session/close on orphan session after 422 model validation failure")
+		}
+
+		// Follow-up valid run must reuse the same healthy pooled ACP subprocess.
+		hGood, err := adapter.Start(ctx, core.RunRequest{
+			RunID:     "run_after_422",
+			SessionID: "sess_after_422",
+			Model:     "claude-sonnet-5-5-high",
+			Inputs:    []scheduler.RunInputItem{{Text: "hello"}},
+			Boundary:  core.ExecutionBoundary{CWD: tmp},
+		})
+		if err != nil {
+			t.Fatalf("Start(valid after 422): %v", err)
+		}
+		if hGood.PID() != badPID {
+			t.Fatalf("expected pooled ACP client to remain healthy after 422 validation error: pid=%d want=%d", hGood.PID(), badPID)
+		}
+		outGood, err := hGood.Wait(ctx)
+		if err != nil || outGood.Status != scheduler.RunStatusCompleted || outGood.AssistantText != "model=claude-sonnet-5-5 effort=high" {
+			t.Fatalf("follow-up valid run failed: out=%+v err=%v", outGood, err)
+		}
+	})
+
+	t.Run("warm_probe_cache_rejects_unknown_model_synchronously_on_start", func(t *testing.T) {
+		tmp := t.TempDir()
+		logFile := filepath.Join(tmp, "calls.jsonl")
+		adapter := makeFakeDenialAGYAdapter(t, logFile, "model_config_and_effort")
+		defer func() { _ = adapter.Close() }()
+
+		adapter.probeCache.set(adapter.currentTime(), agyDiscoverySnapshot{
+			models: []core.ModelCapabilitySchema{
+				{ModelID: "claude-sonnet-5-5"},
+				{ModelID: "gemini-4-helium"},
+			},
+			authKnown: true,
+			authed:    true,
+		})
+
+		_, err := adapter.Start(ctx, core.RunRequest{
+			RunID:     "run_sync_422",
+			SessionID: "sess_sync_422",
+			Model:     "totally-unknown-model",
+			Inputs:    []scheduler.RunInputItem{{Text: "hello"}},
+			Boundary:  core.ExecutionBoundary{CWD: tmp},
+		})
+		if !errors.Is(err, errno.ValidationError) {
+			t.Fatalf("Start with warm probe cache and unknown model: err=%v, want errno.ValidationError", err)
+		}
+		appErr := errno.FromError(err)
+		if appErr.HTTPStatus() != 422 || appErr.Retryable() || !strings.Contains(appErr.Hint(), "claude-sonnet-5-5") {
+			t.Fatalf("unexpected sync 422 error: status=%d retryable=%v hint=%q", appErr.HTTPStatus(), appErr.Retryable(), appErr.Hint())
+		}
+		if _, statErr := os.Stat(logFile); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("sync pre-validation must fail before spawning ACP subprocess")
+		}
+	})
 }

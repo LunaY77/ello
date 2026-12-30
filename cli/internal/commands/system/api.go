@@ -56,8 +56,9 @@ func newAPICmd(rt *clictx.Runtime) *cobra.Command {
 		inputFile      string
 		jqExpr         string
 		idempotencyKey string
+		timeoutSecs    float64
 	)
-	const hint = "ello api <GET|POST|PUT|PATCH|DELETE|HEAD> </v1/...> [-q k=v] [-H k:v] [-d '{...}' | --input-file <path>] [--jq '<expr>' | --fields <cols>] [--idempotency-key <k>] [--dry-run]"
+	const hint = "ello api <GET|POST|PUT|PATCH|DELETE|HEAD> </v1/...> [-q k=v] [-H k:v] [-d '{...}' | --input-file <path>] [--jq '<expr>' | --fields <cols>] [--timeout <sec>] [--idempotency-key <k>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "api <METHOD> <PATH>",
 		Short: "Invoke any public /v1/ endpoint with optional --jq filtering",
@@ -75,6 +76,7 @@ func newAPICmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				func() error { return validatePublicAPIPath(reqPath) },
 				clictx.IdempotencyKey(idempotencyKey),
+				clictx.When(cmd.Flags().Changed("timeout"), clictx.FloatPositiveRange("--timeout", timeoutSecs, 3600, "seconds")),
 				clictx.Reject(hasData && hasInputFile, "Specify either --data (-d) or --input-file, not both."),
 				clictx.Reject(trimmedJQ != "" && rt.Flags() != nil && strings.TrimSpace(rt.Flags().Fields) != "", "--jq and --fields are mutually exclusive; specify only one."),
 			); err != nil {
@@ -120,7 +122,11 @@ func newAPICmd(rt *clictx.Runtime) *cobra.Command {
 				return rt.EmitDryRun(cmd, method, reqPath, queryValues, customHeaders, bodyVal)
 			}
 
-			client, _, err := rt.V1Client(cmd, hint)
+			var httpTimeout time.Duration
+			if cmd.Flags().Changed("timeout") && timeoutSecs > 0 {
+				httpTimeout = time.Duration(timeoutSecs * float64(time.Second))
+			}
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, httpTimeout)
 			if err != nil {
 				return err
 			}
@@ -161,6 +167,7 @@ func newAPICmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&inputFile, "input-file", "", "Path to a local JSON file used as request body")
 	cmd.Flags().StringVar(&jqExpr, "jq", "", "Pure-Go gojq filter expression (mutually exclusive with --fields)")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
+	cmd.Flags().Float64Var(&timeoutSecs, "timeout", 0, "Optional HTTP request timeout in seconds (defaults to 8s)")
 	return cmd
 }
 

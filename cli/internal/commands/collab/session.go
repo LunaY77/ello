@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -280,6 +281,7 @@ func newSessionStopCmd(rt *clictx.Runtime) *cobra.Command {
 				Method:      http.MethodPost,
 				Path:        "/v1/sessions/" + sid + "/stop",
 				HostOnlyCmd: "ello session stop",
+				Timeout:     30 * time.Second,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				return client.StopSession(cmd.Context(), &api.StopSessionRequest{Sid: sid})
 			})

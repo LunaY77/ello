@@ -3,6 +3,7 @@ package automation
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -37,7 +38,7 @@ func newGitHubStatusCmd(rt *clictx.Runtime) *cobra.Command {
 		Short: "Check local gh authentication, scopes, and quota headroom",
 		Args:  cobra.NoArgs,
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
-			client, _, err := rt.V1Client(cmd, hint)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, 20*time.Second)
 			if err != nil {
 				return err
 			}
@@ -73,7 +74,7 @@ func newGitHubPRViewCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			client, _, err := rt.V1Client(cmd, hint)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, 20*time.Second)
 			if err != nil {
 				return err
 			}

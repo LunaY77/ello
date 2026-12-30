@@ -22,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -419,7 +420,9 @@ type harnessModelPoolValidator struct {
 var _ ports.ModelPoolValidator = (*harnessModelPoolValidator)(nil)
 
 // ValidateSessionModel checks whether modelName belongs to the configured
-// model pool for harnessID.
+// model pool for harnessID. For AGY, trailing effort suffixes (-low, -medium,
+// -high, -xhigh) are folded against discovered base families before validation
+// and unknown models fail fast with HTTP 422 listing available model IDs.
 func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, harnessID, modelName string) error {
 	if v == nil || v.registry == nil || strings.TrimSpace(modelName) == "" {
 		return nil
@@ -434,18 +437,35 @@ func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, ha
 		if h.HarnessID != targetHarness {
 			continue
 		}
+		if targetHarness == sse.HarnessAgy && len(h.Models) > 0 {
+			_, resolveErr := agy.ResolveModelInSchemas(wantModel, "", h.Models)
+			return resolveErr
+		}
+		available := make([]string, 0, len(h.Models))
 		for _, m := range h.Models {
-			if strings.EqualFold(strings.TrimSpace(m.ModelID), wantModel) {
+			id := strings.TrimSpace(m.ModelID)
+			if id != "" {
+				available = append(available, id)
+			}
+			if strings.EqualFold(id, wantModel) {
 				return nil
 			}
 		}
-		return errno.ValidationError.WithMessage(
-			fmt.Sprintf("Model %q is not in the configured model pool for harness %q.", wantModel, targetHarness),
-		).WithDetails(map[string]string{
+		details := map[string]string{
 			"field":      "model",
 			"harness_id": string(targetHarness),
 			"model":      wantModel,
-		})
+		}
+		msg := fmt.Sprintf("Model %q is not in the configured model pool for harness %q.", wantModel, targetHarness)
+		appErr := errno.ValidationError.WithMessage(msg)
+		if len(available) > 0 {
+			availStr := strings.Join(available, ", ")
+			details["available_models"] = availStr
+			appErr = appErr.
+				WithMessage(fmt.Sprintf("Model %q is not in the configured model pool for harness %q; available models: %s.", wantModel, targetHarness, availStr)).
+				WithHint(fmt.Sprintf("Choose one of the available %s models: %s.", targetHarness, availStr))
+		}
+		return appErr.WithDetails(details)
 	}
 	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Harness %q is not registered.", harnessID),

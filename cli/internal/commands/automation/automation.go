@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -174,10 +175,15 @@ func newAutomationCreateCmd(rt *clictx.Runtime) *cobra.Command {
 
 func runAutomationCreate(cmd *cobra.Command, rt *clictx.Runtime, f *automationCreateFlags, hint string) error {
 	isAgentRun := rt.IsAgentRunEnv(cmd)
+	if !isAgentRun && strings.TrimSpace(f.botID) == "" {
+		return clictx.HostIdentityErr(
+			"--bot-id <bot_id>",
+			"ello automation create --bot-id <bot_id> --name '<name>' --trigger-kind manual --prompt '<text>'",
+		)
+	}
 	if err := clictx.Check(
 		clictx.Required("Option '--name'", f.name),
 		clictx.NoControl("--name", f.name),
-		clictx.When(!isAgentRun, clictx.Required("Option '--bot-id'", f.botID)),
 		clictx.OptionalResourceID("--bot-id", f.botID),
 		clictx.OptionalResourceID("--project-id", f.projectID),
 		clictx.OptionalResourceID("--worktree-id", f.worktreeID),
@@ -424,6 +430,7 @@ func newAutomationRunCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:           "/v1/automations/" + autoID + "/run",
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
+				Timeout:        60 * time.Second,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				return client.RunAutomation(cmd.Context(), req)
 			})

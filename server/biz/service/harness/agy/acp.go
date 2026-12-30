@@ -164,6 +164,7 @@ type ACPClient struct {
 	loadedSessions           map[string]bool
 	sessionConfigOpts        map[string][]ACPConfigOption
 	sessionModels            map[string]string
+	sessionEfforts           map[string]string
 	onClose                  func(*ACPClient)
 	onCloseOnce              sync.Once
 	nativeSystemPromptAppend bool
@@ -226,6 +227,7 @@ func newACPClientWithArgs(
 		loadedSessions:    make(map[string]bool),
 		sessionConfigOpts: make(map[string][]ACPConfigOption),
 		sessionModels:     make(map[string]string),
+		sessionEfforts:    make(map[string]string),
 	}
 	client.rpc = core.NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
 	client.watchTransportExit(procCtx)
@@ -328,6 +330,7 @@ func (c *ACPClient) watchTransportExit(procCtx context.Context) {
 		c.loadedSessions = make(map[string]bool)
 		c.sessionConfigOpts = make(map[string][]ACPConfigOption)
 		c.sessionModels = make(map[string]string)
+		c.sessionEfforts = make(map[string]string)
 		c.mu.Unlock()
 		c.fireOnClose()
 	})
@@ -358,6 +361,13 @@ func (c *ACPClient) CachedSessionModel(sessionID string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sessionModels[sessionID]
+}
+
+// CachedSessionEffort returns the last thinking effort applied on sessionID in this client.
+func (c *ACPClient) CachedSessionEffort(sessionID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionEfforts[sessionID]
 }
 
 // ClearEarlyBuffer discards any buffered pre-route notifications for sessionID
@@ -461,6 +471,12 @@ func (c *ACPClient) NewSessionWithSystemPrompt(ctx context.Context, cwd, model, 
 		if appliedModel := strings.TrimSpace(parsed.CurrentModelID); appliedModel != "" {
 			c.sessionModels[parsed.SessionID] = appliedModel
 		}
+		if modelOpt, ok := findACPConfigOption(parsed.ConfigOptions, "model"); ok && strings.TrimSpace(modelOpt.CurrentValue) != "" {
+			c.sessionModels[parsed.SessionID] = strings.TrimSpace(modelOpt.CurrentValue)
+		}
+		if effortOpt, ok := findACPConfigOption(parsed.ConfigOptions, "thought_level"); ok && strings.TrimSpace(effortOpt.CurrentValue) != "" {
+			c.sessionEfforts[parsed.SessionID] = strings.TrimSpace(effortOpt.CurrentValue)
+		}
 	}
 	c.mu.Unlock()
 	return parsed, nativeInjected, nil
@@ -506,6 +522,12 @@ func (c *ACPClient) LoadSession(ctx context.Context, sessionID, cwd string) ([]A
 	if !c.closed {
 		c.loadedSessions[sessionID] = true
 		c.sessionConfigOpts[sessionID] = slices.Clone(opts)
+		if modelOpt, ok := findACPConfigOption(opts, "model"); ok && strings.TrimSpace(modelOpt.CurrentValue) != "" {
+			c.sessionModels[sessionID] = strings.TrimSpace(modelOpt.CurrentValue)
+		}
+		if effortOpt, ok := findACPConfigOption(opts, "thought_level"); ok && strings.TrimSpace(effortOpt.CurrentValue) != "" {
+			c.sessionEfforts[sessionID] = strings.TrimSpace(effortOpt.CurrentValue)
+		}
 	}
 	c.mu.Unlock()
 	return opts, nil
@@ -529,9 +551,18 @@ func (c *ACPClient) SetConfigOption(ctx context.Context, sessionID, configID, va
 	if !c.closed && c.loadedSessions[sessionID] {
 		if len(opts) > 0 {
 			c.sessionConfigOpts[sessionID] = slices.Clone(opts)
+			if modelOpt, ok := findACPConfigOption(opts, "model"); ok && strings.TrimSpace(modelOpt.CurrentValue) != "" {
+				c.sessionModels[sessionID] = strings.TrimSpace(modelOpt.CurrentValue)
+			}
+			if effortOpt, ok := findACPConfigOption(opts, "thought_level"); ok && strings.TrimSpace(effortOpt.CurrentValue) != "" {
+				c.sessionEfforts[sessionID] = strings.TrimSpace(effortOpt.CurrentValue)
+			}
 		}
 		if strings.EqualFold(strings.TrimSpace(configID), "model") && strings.TrimSpace(value) != "" {
 			c.sessionModels[sessionID] = strings.TrimSpace(value)
+		}
+		if strings.EqualFold(strings.TrimSpace(configID), "thought_level") && strings.TrimSpace(value) != "" {
+			c.sessionEfforts[sessionID] = strings.TrimSpace(value)
 		}
 	}
 	c.mu.Unlock()
@@ -602,6 +633,7 @@ func (c *ACPClient) CloseSession(ctx context.Context, sessionID string) error {
 	delete(c.loadedSessions, sessionID)
 	delete(c.sessionConfigOpts, sessionID)
 	delete(c.sessionModels, sessionID)
+	delete(c.sessionEfforts, sessionID)
 	c.mu.Unlock()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -655,6 +687,7 @@ func (c *ACPClient) Close() error {
 	c.loadedSessions = make(map[string]bool)
 	c.sessionConfigOpts = make(map[string][]ACPConfigOption)
 	c.sessionModels = make(map[string]string)
+	c.sessionEfforts = make(map[string]string)
 	c.mu.Unlock()
 
 	c.fireOnClose()

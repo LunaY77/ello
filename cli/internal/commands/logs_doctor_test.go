@@ -470,3 +470,63 @@ func TestDoctorLogHealthFreshWarnPanicOTLPAndSecurity(t *testing.T) {
 		}
 	}
 }
+
+func TestLogsLimitFlagAliasAndConflictValidation(t *testing.T) {
+	tmp := t.TempDir()
+	clearAllElloEnv(t, tmp)
+	logDir := filepath.Join(tmp, "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	now := time.Now().UTC()
+	var sb strings.Builder
+	for i := range 5 {
+		sb.WriteString(makeJSONLLine(t, map[string]any{
+			"ts":    now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
+			"level": "info",
+			"msg":   fmt.Sprintf("line-%d", i),
+		}))
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "ello-server.jsonl"), []byte(sb.String()), 0o600); err != nil {
+		t.Fatalf("write server jsonl: %v", err)
+	}
+
+	limitOut, limitErr, err := runCLI([]string{"logs", "--limit", "2"}, nil)
+	if err != nil || limitErr != "" {
+		t.Fatalf("logs --limit 2 failed: err=%v stderr=%q", err, limitErr)
+	}
+	tailOut, tailErr, err := runCLI([]string{"logs", "--tail", "2"}, nil)
+	if err != nil || tailErr != "" {
+		t.Fatalf("logs --tail 2 failed: err=%v stderr=%q", err, tailErr)
+	}
+	if limitOut != tailOut {
+		t.Fatalf("--limit 2 and --tail 2 outputs differ:\nlimit=%s\ntail=%s", limitOut, tailOut)
+	}
+	var resp struct {
+		Entries     []map[string]any `json:"entries"`
+		HasMore     bool             `json:"has_more"`
+		NextCommand string           `json:"next_command"`
+	}
+	if err := json.Unmarshal([]byte(limitOut), &resp); err != nil {
+		t.Fatalf("unmarshal logs response: %v (%s)", err, limitOut)
+	}
+	if len(resp.Entries) != 2 || !resp.HasMore || !strings.Contains(resp.NextCommand, "--limit 2") {
+		t.Fatalf("unexpected --limit 2 response: %+v", resp)
+	}
+
+	// Same value on both --limit and --tail succeeds; differing values or out-of-range fail with exit 2.
+	if _, _, err := runCLI([]string{"logs", "--limit", "2", "--tail", "2"}, nil); err != nil {
+		t.Fatalf("matching --limit and --tail should succeed: %v", err)
+	}
+	for _, argv := range [][]string{
+		{"logs", "--limit", "2", "--tail", "3"},
+		{"logs", "--limit", "0"},
+		{"logs", "--limit", "1001"},
+	} {
+		_, errOut, runErr := runCLI(argv, nil)
+		var exitErr *ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.Code != output.ExitValidation {
+			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, runErr, errOut)
+		}
+	}
+}

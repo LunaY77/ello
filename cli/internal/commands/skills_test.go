@@ -548,3 +548,70 @@ func findRepoRootFromCLITest(t *testing.T) string {
 		dir = parent
 	}
 }
+
+func TestSkillsHeadlessHeadingRenumberingAndCrossEngineGuardrails(t *testing.T) {
+	tmp := t.TempDir()
+	clearAllElloEnv(t, tmp)
+	t.Setenv("ELLO_URL", "http://127.0.0.1:1")
+
+	h2NumRe := regexp.MustCompile(`(?m)^## (\d+)\.\s`)
+
+	assertSequentialHeadings := func(t *testing.T, label, md string, wantCount int) {
+		t.Helper()
+		matches := h2NumRe.FindAllStringSubmatch(md, -1)
+		if len(matches) != wantCount {
+			t.Fatalf("%s: got %d numbered H2 headings, want %d (matches=%v)", label, len(matches), wantCount, matches)
+		}
+		for i, m := range matches {
+			want := string(rune('1' + i))
+			if m[1] != want {
+				t.Fatalf("%s: heading[%d] has number %q, want continuous %q (matches=%v)", label, i, m[1], want, matches)
+			}
+		}
+	}
+
+	// 1. Headless `ello skills get ello` strips desktop-ui and renumbers sections 1..6 cleanly.
+	t.Setenv("ELLO_DESKTOP_AVAILABLE", "0")
+	headlessGuide, stderr, err := runCLI([]string{"skills", "get", "ello"}, nil)
+	if err != nil || stderr != "" {
+		t.Fatalf("headless skills get ello: err=%v stderr=%q", err, stderr)
+	}
+	assertSequentialHeadings(t, "headless guides/ello.md", headlessGuide, 6)
+
+	// Verify AGY background command anti-polling rule and PTY CRLF guardrail in main guide.
+	if !strings.Contains(headlessGuide, "schedule") || !strings.Contains(headlessGuide, "manage_task") {
+		t.Fatalf("guides/ello.md missing AGY background command anti-polling rule (schedule / manage_task)")
+	}
+	if !strings.Contains(headlessGuide, `\r\n`) || !strings.Contains(headlessGuide, "cat -A") {
+		t.Fatalf("guides/ello.md missing PTY CRLF translation warning")
+	}
+
+	// 2. Desktop-enabled `ello skills get ello` keeps all 7 sections 1..7 continuously.
+	t.Setenv("ELLO_DESKTOP_AVAILABLE", "1")
+	desktopGuide, stderr, err := runCLI([]string{"skills", "get", "ello"}, nil)
+	if err != nil || stderr != "" {
+		t.Fatalf("desktop skills get ello: err=%v stderr=%q", err, stderr)
+	}
+	assertSequentialHeadings(t, "desktop guides/ello.md", desktopGuide, 7)
+
+	// 3. Headless `terminal-and-open` strips desktop-ui and renumbers sections 1..3 continuously,
+	//    and includes the PTY CRLF guardrail.
+	t.Setenv("ELLO_DESKTOP_AVAILABLE", "0")
+	termRef, stderr, err := runCLI([]string{"skills", "get", "ello", "--reference", "terminal-and-open"}, nil)
+	if err != nil || stderr != "" {
+		t.Fatalf("headless terminal-and-open: err=%v stderr=%q", err, stderr)
+	}
+	assertSequentialHeadings(t, "headless terminal-and-open.md", termRef, 3)
+	if !strings.Contains(termRef, `\r\n`) || !strings.Contains(termRef, "CRLF") || !strings.Contains(termRef, "git diff") {
+		t.Fatalf("terminal-and-open.md missing PTY CRLF guardrail:\n%s", termRef)
+	}
+
+	// 4. `automations-and-events` includes the AGY background command anti-polling guardrail.
+	autoRef, stderr, err := runCLI([]string{"skills", "get", "ello", "--reference", "automations-and-events"}, nil)
+	if err != nil || stderr != "" {
+		t.Fatalf("automations-and-events: err=%v stderr=%q", err, stderr)
+	}
+	if !strings.Contains(autoRef, "schedule") || !strings.Contains(autoRef, "manage_task") {
+		t.Fatalf("automations-and-events.md missing AGY background command anti-polling rule:\n%s", autoRef)
+	}
+}

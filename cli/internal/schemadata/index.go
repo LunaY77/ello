@@ -301,7 +301,7 @@ func (idx *Index) Query(rawQuery, tag, cursor string, limit int) (*QueryResult, 
 	matchedSchemas := idx.matchSchemas(q, tag)
 
 	if len(matchedOps) == 0 && len(matchedSchemas) == 0 {
-		return nil, idx.suggestAlternatives(q), ErrSchemaNotFound
+		return nil, idx.suggestAlternatives(q, tag), ErrSchemaNotFound
 	}
 
 	totalOps := len(matchedOps)
@@ -459,31 +459,289 @@ func (idx *Index) matchSchemas(q, tag string) []string {
 	return partial
 }
 
-func (idx *Index) suggestAlternatives(q string) []string {
-	lowerQ := strings.ToLower(strings.TrimSpace(q))
-	var out []string
-	seen := make(map[string]struct{})
-	add := func(s string) {
-		if s == "" || len(out) >= 5 {
-			return
-		}
-		if _, dup := seen[s]; dup {
-			return
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
+type rankedCandidate struct {
+	label string
+	score float64
+	dist  int
+}
+
+// suggestAlternatives ranks the Top-5 closest OpenAPI component schema names
+// or public /v1/ route paths by combined token overlap, prefix affinity, and
+// Levenshtein edit distance so unmatched `ello schema <query>` lookups enable
+// single-turn self-recovery.
+func (idx *Index) suggestAlternatives(q, tag string) []string {
+	const topK = 5
+	trimmed := strings.TrimSpace(q)
+	if trimmed == "" {
+		return idx.fallbackCandidates(tag, topK)
 	}
-	for _, t := range idx.tags {
-		if lowerQ == "" || strings.Contains(strings.ToLower(t), lowerQ) || strings.HasPrefix(lowerQ, strings.ToLower(t)) {
-			add(t)
+
+	routeOnly := strings.TrimSpace(tag) != "" || strings.Contains(trimmed, "/") || strings.Contains(trimmed, " ")
+	hasMethodPrefix := false
+	if fields := strings.Fields(trimmed); len(fields) >= 2 && isOpenAPIHTTPMethod(strings.ToUpper(fields[0])) {
+		hasMethodPrefix = true
+	}
+
+	pool := idx.buildCandidatePool(tag, routeOnly, hasMethodPrefix)
+	if len(pool) == 0 {
+		return idx.fallbackCandidates(tag, topK)
+	}
+
+	qTokens := splitIdentifierTokens(trimmed)
+	lowerQ := strings.ToLower(trimmed)
+	hasUpperQ := strings.IndexFunc(trimmed, func(r rune) bool { return r >= 'A' && r <= 'Z' }) >= 0
+
+	ranked := make([]rankedCandidate, 0, len(pool))
+	for _, cand := range pool {
+		score, dist := scoreSchemaCandidate(lowerQ, qTokens, hasUpperQ, routeOnly, cand)
+		ranked = append(ranked, rankedCandidate{
+			label: cand.label,
+			score: score,
+			dist:  dist,
+		})
+	}
+
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		if ranked[i].dist != ranked[j].dist {
+			return ranked[i].dist < ranked[j].dist
+		}
+		if len(ranked[i].label) != len(ranked[j].label) {
+			return len(ranked[i].label) < len(ranked[j].label)
+		}
+		return ranked[i].label < ranked[j].label
+	})
+
+	limit := min(topK, len(ranked))
+	out := make([]string, 0, limit)
+	for i := range limit {
+		out = append(out, ranked[i].label)
+	}
+	return out
+}
+
+type schemaCandidateItem struct {
+	label    string
+	compare  string
+	isSchema bool
+}
+
+func (idx *Index) buildCandidatePool(tag string, routeOnly, hasMethodPrefix bool) []schemaCandidateItem {
+	seen := make(map[string]struct{}, len(idx.schemaNames)+len(idx.operations))
+	pool := make([]schemaCandidateItem, 0, len(idx.schemaNames)+len(idx.operations))
+
+	if !routeOnly {
+		for _, name := range idx.schemaNames {
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			pool = append(pool, schemaCandidateItem{
+				label:    name,
+				compare:  name,
+				isSchema: true,
+			})
 		}
 	}
-	if len(out) == 0 {
-		for _, t := range idx.tags {
-			add(t)
+
+	addOps := func(useTag bool) {
+		for _, op := range idx.operations {
+			if useTag && !matchesTagFilter(op, tag) {
+				continue
+			}
+			label := op.path
+			compare := op.path
+			if hasMethodPrefix {
+				label = op.method + " " + op.path
+				compare = label
+			} else if !routeOnly {
+				compare = strings.TrimPrefix(op.path, "/v1/")
+			}
+			if _, dup := seen[label]; dup {
+				continue
+			}
+			seen[label] = struct{}{}
+			pool = append(pool, schemaCandidateItem{
+				label:    label,
+				compare:  compare,
+				isSchema: false,
+			})
+		}
+	}
+	addOps(strings.TrimSpace(tag) != "")
+	if len(pool) == 0 && strings.TrimSpace(tag) != "" {
+		addOps(false)
+	}
+	return pool
+}
+
+func (idx *Index) fallbackCandidates(tag string, limit int) []string {
+	out := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
+	for _, op := range idx.operations {
+		if strings.TrimSpace(tag) != "" && !matchesTagFilter(op, tag) {
+			continue
+		}
+		if _, dup := seen[op.path]; dup {
+			continue
+		}
+		seen[op.path] = struct{}{}
+		out = append(out, op.path)
+		if len(out) >= limit {
+			return out
+		}
+	}
+	for _, name := range idx.schemaNames {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+		if len(out) >= limit {
+			return out
 		}
 	}
 	return out
+}
+
+func scoreSchemaCandidate(
+	lowerQ string,
+	qTokens []string,
+	hasUpperQ bool,
+	routeOnly bool,
+	cand schemaCandidateItem,
+) (float64, int) {
+	lowerC := strings.ToLower(cand.compare)
+	dist := levenshteinDistance(lowerQ, lowerC)
+	maxLen := max(len([]rune(lowerQ)), len([]rune(lowerC)))
+	editSim := 0.0
+	if maxLen > 0 {
+		editSim = 1.0 - float64(dist)/float64(maxLen)
+		if editSim < 0 {
+			editSim = 0
+		}
+	}
+
+	prefixSim := 0.0
+	if maxLen > 0 {
+		prefixSim = float64(commonRunePrefix(lowerQ, lowerC)) / float64(maxLen)
+	}
+
+	cTokens := splitIdentifierTokens(cand.compare)
+	tokenSim := tokenDiceSimilarity(qTokens, cTokens)
+
+	substrBonus := 0.0
+	if strings.Contains(lowerC, lowerQ) || strings.Contains(lowerQ, lowerC) {
+		substrBonus = 0.25
+	}
+
+	kindBias := 0.0
+	if !routeOnly && hasUpperQ && cand.isSchema {
+		kindBias = 0.08
+	}
+
+	score := 0.45*tokenSim + 0.38*editSim + 0.17*prefixSim + substrBonus + kindBias
+	return score, dist
+}
+
+func splitIdentifierTokens(s string) []string {
+	runes := []rune(s)
+	tokens := make([]string, 0, 6)
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			tokens = append(tokens, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if !isAlphaNum {
+			flush()
+			continue
+		}
+		isUpper := r >= 'A' && r <= 'Z'
+		if isUpper && len(cur) > 0 {
+			prev := runes[i-1]
+			prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			nextLower := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+			if prevLowerOrDigit || nextLower {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return tokens
+}
+
+func tokenDiceSimilarity(a, b []string) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	bSet := make(map[string]struct{}, len(b))
+	for _, tok := range b {
+		bSet[tok] = struct{}{}
+	}
+	matched := 0.0
+	seenA := make(map[string]struct{}, len(a))
+	for _, tok := range a {
+		if _, dup := seenA[tok]; dup {
+			continue
+		}
+		seenA[tok] = struct{}{}
+		if _, exact := bSet[tok]; exact {
+			matched += 1.0
+			continue
+		}
+		for bt := range bSet {
+			if len(tok) >= 3 && len(bt) >= 3 && (strings.HasPrefix(bt, tok) || strings.HasPrefix(tok, bt)) {
+				matched += 0.6
+				break
+			}
+		}
+	}
+	return (2.0 * matched) / float64(len(seenA)+len(bSet))
+}
+
+func commonRunePrefix(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	n := min(len(ra), len(rb))
+	i := 0
+	for i < n && ra[i] == rb[i] {
+		i++
+	}
+	return i
+}
+
+func levenshteinDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := range lb + 1 {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
 }
 
 func (idx *Index) buildOperationDetail(op rawOperation) OperationDetail {

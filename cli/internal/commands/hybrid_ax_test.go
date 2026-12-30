@@ -50,8 +50,8 @@ func TestSchemaCommandOfflineQueriesAndErrors(t *testing.T) {
 		t.Fatalf("ello schema TreeNodeView failed: err=%v stderr=%q out=%s", err, treeErr, treeOut)
 	}
 
-	// 3. Unknown query -> exit 4 + flat RFC 9457 stderr with suggestions.
-	_, nfErr, err := runCLI([]string{"schema", "definitely_unknown_schema_xyz"}, nil)
+	// 3. Unknown query -> exit 4 + flat RFC 9457 stderr with Top-5 edit-distance candidates.
+	_, nfErr, err := runCLI([]string{"schema", "CreateBotInput"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
 		t.Fatalf("expected exit 4 for unknown schema query, got err=%v stderr=%q", err, nfErr)
@@ -59,6 +59,24 @@ func TestSchemaCommandOfflineQueriesAndErrors(t *testing.T) {
 	prob := decodeProblemDetail(t, nfErr)
 	if prob.Code != output.CodeNotFound || prob.Details["entity"] != "schema" || prob.Hint == "" {
 		t.Fatalf("unexpected common.not_found schema problem: %+v", prob)
+	}
+	rawCands, ok := prob.Details["candidates"].([]any)
+	if !ok || len(rawCands) != 5 {
+		t.Fatalf("expected 5 candidates in details.candidates, got %#v", prob.Details["candidates"])
+	}
+	foundCreateBot := false
+	for _, c := range rawCands {
+		if s, _ := c.(string); s == "CreateBotRequest" {
+			foundCreateBot = true
+			break
+		}
+	}
+	if !foundCreateBot || !strings.Contains(prob.Hint, "CreateBotRequest") {
+		t.Fatalf("expected CreateBotRequest in Top-5 candidates & hint, got candidates=%v hint=%q", rawCands, prob.Hint)
+	}
+	rawSuggs, ok := prob.Details["suggestions"].([]any)
+	if !ok || len(rawSuggs) != len(rawCands) {
+		t.Fatalf("expected details.suggestions to mirror details.candidates: %+v", prob.Details)
 	}
 }
 
@@ -118,6 +136,8 @@ func TestAPICommandValidationJQDryRunAndAuthBoundary(t *testing.T) {
 		{"api", "POST", "/v1/items", "-H", "idempotency-key: keyA", "--idempotency-key", "keyB"},
 		{"api", "POST", "/v1/items", "-H", "idempotency-key: keyA", "-H", "Idempotency-Key: keyB"},
 		{"api", "GET", "/v1/bots", "-d", `{"unexpected":true}`},
+		{"api", "GET", "/v1/bots", "--timeout", "0"},
+		{"api", "GET", "/v1/bots", "--timeout", "-5"},
 	}
 	for _, argv := range badCases {
 		_, errOut, err := runCLI(argv, nil)
@@ -139,10 +159,14 @@ func TestAPICommandValidationJQDryRunAndAuthBoundary(t *testing.T) {
 		t.Fatalf("expected 0 network calls for validation & --dry-run, got %d", hits.Load())
 	}
 
-	// 3. Live GET with --jq scalar and multi-value array results.
-	lenOut, stderr, err := runCLI([]string{"api", "GET", "/v1/bots", "--jq", ".items | length"}, nil)
+	// 3. Live GET with --jq scalar, --fields container preservation, --timeout, and multi-value array results.
+	lenOut, stderr, err := runCLI([]string{"api", "GET", "/v1/bots", "--timeout", "5", "--jq", ".items | length"}, nil)
 	if err != nil || stderr != "" || strings.TrimSpace(lenOut) != "2" {
 		t.Fatalf("api --jq length = (%q, stderr=%q, err=%v)", lenOut, stderr, err)
+	}
+	fieldsContainerOut, stderr, err := runCLI([]string{"api", "GET", "/v1/bots", "--fields", "items,has_more"}, nil)
+	if err != nil || stderr != "" || !strings.Contains(fieldsContainerOut, `"bot_1"`) || !strings.Contains(fieldsContainerOut, `"alpha"`) || !strings.Contains(fieldsContainerOut, `"has_more":false`) {
+		t.Fatalf("api --fields items,has_more must preserve container elements verbatim: out=%q stderr=%q err=%v", fieldsContainerOut, stderr, err)
 	}
 	namesOut, stderr, err := runCLI([]string{"api", "GET", "/v1/bots", "--jq", ".items[].name"}, nil)
 	if err != nil || stderr != "" || strings.TrimSpace(namesOut) != `["alpha","beta"]` {
