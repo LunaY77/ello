@@ -1729,9 +1729,46 @@ func extractLatestUserPromptFromOpenAIBody(body []byte) string {
 	if err := json.Unmarshal(body, &chatReq); err == nil {
 		for i := len(chatReq.Messages) - 1; i >= 0; i-- {
 			if chatReq.Messages[i].Role == "user" {
-				return string(chatReq.Messages[i].Content)
+				var content string
+				if err := json.Unmarshal(chatReq.Messages[i].Content, &content); err == nil {
+					return stripRecentActiveChatsDigestForTest(content)
+				}
+				return stripRecentActiveChatsDigestForTest(string(chatReq.Messages[i].Content))
 			}
 		}
 	}
 	return string(body)
+}
+
+// stripRecentActiveChatsDigestForTest removes the ride-along 48h peer-session
+// digest block so mock LLM prompt matchers inspect only the current turn input
+// rather than quoted previews from sibling sessions.
+func stripRecentActiveChatsDigestForTest(text string) string {
+	const headerPrefix = "[Ello recent active chats (last 48h)"
+	idx := strings.Index(text, headerPrefix)
+	if idx < 0 {
+		return text
+	}
+	rest := text[idx:]
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		return text
+	}
+	afterHeader := rest[nl+1:]
+	openEnd := strings.IndexByte(afterHeader, '\n')
+	if openEnd < 0 {
+		return text
+	}
+	openFence := strings.TrimSpace(afterHeader[:openEnd])
+	if len(openFence) < 3 || strings.Trim(openFence, "<") != "" {
+		return text
+	}
+	closeFence := strings.Repeat(">", len(openFence))
+	closeMarker := "\n" + closeFence
+	closeIdx := strings.Index(afterHeader[openEnd+1:], closeMarker)
+	if closeIdx < 0 {
+		return text
+	}
+	blockEnd := idx + nl + 1 + openEnd + 1 + closeIdx + len(closeMarker)
+	return strings.TrimSpace(text[:idx] + "\n" + text[blockEnd:])
 }
