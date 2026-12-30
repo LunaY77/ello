@@ -29,7 +29,6 @@ export {
 } from './components/bot-config-helpers';
 export type {
   BotConfigBrandIconKind,
-  BotConfigComputerTarget,
   BotConfigConnectionState,
   BotConfigConnectorItem,
   BotConfigConnectorKind,

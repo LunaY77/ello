@@ -23,7 +23,6 @@ function buildBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
     archived_at: null,
     avatar_ref: 'preset:lead',
     color: 'indigo',
-    computer_target: 'local',
     created_at: stamp,
     default_effort: 'medium',
     default_fast: false,
@@ -77,7 +76,6 @@ function buildSession(
     },
     created_at: stamp,
     effective_config: {
-      computer_target: 'local',
       effort: 'medium',
       fallback_model: null,
       fast: false,

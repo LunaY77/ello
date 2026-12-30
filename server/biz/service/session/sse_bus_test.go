@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
-	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -38,8 +37,6 @@ func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
 		{sse.EventSubagentProgress, map[string]any{"subagent_id": "sa1", "pct": 50}},
 		{sse.EventSubagentCompleted, map[string]any{"subagent_id": "sa1", "status": "ok"}},
 		{sse.EventQueueUpdated, map[string]any{"count": 1}},
-		{sse.EventBrowserAgentCursor, map[string]any{"browser_tab_id": "tab_1", "x": 10, "y": 20}},
-		{sse.EventBrowserHandoffRequired, map[string]any{"browser_tab_id": "tab_1", "reason": "captcha"}},
 		{sse.EventWorkbenchCommand, map[string]any{"command": "open_file", "path": "main.go"}},
 		{sse.EventSuggestionGenerated, map[string]any{"suggestion": "Run tests"}},
 		{sse.EventSystemNotice, map[string]any{"code": "info", "message": "API key sk-proj-1234567890abcdefghijklmnop"}},
@@ -61,19 +58,6 @@ func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
 		if tc.evType == sse.EventTextDelta && !strings.Contains(wire, "hello & <world>") {
 			t.Fatalf("expected SetEscapeHTML(false) literal characters, got %s", wire)
 		}
-	}
-
-	// Browser contract: reject forbidden browser_page_id and invalid handoff reason.
-	if _, err := bus.Publish("sess_1", sse.EventBrowserAgentCursor, sse.HarnessClaude, &runID, map[string]any{
-		"browser_page_id": "stale_page",
-	}); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected ValidationError for browser_page_id, got %v", err)
-	}
-	if _, err := bus.Publish("sess_1", sse.EventBrowserHandoffRequired, sse.HarnessClaude, &runID, map[string]any{
-		"browser_tab_id": "tab_1",
-		"reason":         "invalid_reason",
-	}); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected ValidationError for invalid handoff reason, got %v", err)
 	}
 }
 
@@ -334,34 +318,6 @@ func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	emptyEv, err := bus.Publish("sess_redact", sse.EventRunState, sse.HarnessClaude, nil, nil)
 	if err != nil || string(emptyEv.Payload) != "{}" {
 		t.Fatalf("expected {} fallback for nil payload, got payload=%s err=%v", string(emptyEv.Payload), err)
-	}
-
-	// 2. Browser event contract: reject case-insensitive browser_page_id, case-smuggled
-	// browser_tab_id, JSON null / non-string / blank browser_tab_id, and null/invalid reason.
-	invalidCases := []struct {
-		name    string
-		evType  sse.EventType
-		payload json.RawMessage
-	}{
-		{"lowercase browser_page_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_page_id":"p1","browser_tab_id":"t1"}`)},
-		{"uppercase BROWSER_PAGE_ID", sse.EventBrowserAgentCursor, json.RawMessage(`{"BROWSER_PAGE_ID":"p1","browser_tab_id":"t1"}`)},
-		{"mixed Browser_Page_Id", sse.EventBrowserHandoffRequired, json.RawMessage(`{"Browser_Page_Id":"p1","browser_tab_id":"t1","reason":"captcha"}`)},
-		{"mixed Browser_Tab_Id", sse.EventBrowserAgentCursor, json.RawMessage(`{"Browser_Tab_Id":"t1"}`)},
-		{"null browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":null}`)},
-		{"numeric browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":42}`)},
-		{"blank browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":"   "}`)},
-		{"null handoff reason", sse.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":null}`)},
-		{"invalid handoff reason", sse.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":"unknown"}`)},
-	}
-	for _, tc := range invalidCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := bus.Publish("sess_browser", tc.evType, sse.HarnessNative, nil, tc.payload); !errors.Is(err, errno.ValidationError) {
-				t.Fatalf("expected ValidationError for %s, got %v", tc.name, err)
-			}
-		})
-	}
-	if _, err := bus.Publish("sess_browser", sse.EventBrowserHandoffRequired, sse.HarnessNative, nil, json.RawMessage(`{"browser_tab_id":"tab_ok","reason":"captcha"}`)); err != nil {
-		t.Fatalf("expected valid browser handoff event to pass, got %v", err)
 	}
 }
 

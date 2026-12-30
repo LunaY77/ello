@@ -3,32 +3,21 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	dalmodel "github.com/LunaY77/ello/server/biz/dal/model"
-	autohandler "github.com/LunaY77/ello/server/biz/handler/automation"
 	connhandler "github.com/LunaY77/ello/server/biz/handler/connector"
 	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
 	orchhandler "github.com/LunaY77/ello/server/biz/handler/orchestrate"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
-	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
@@ -39,12 +28,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 )
 
 func initExtendedDomains(
-	ctx context.Context,
+	_ context.Context,
 	opts Options,
 	dataDir string,
 	pair *dal.DBPair,
@@ -58,74 +45,17 @@ func initExtendedDomains(
 		hub:     hub,
 		sessBus: b.sessionSvc.Bus(),
 	}
-	b.hostBridge = hbhub.NewBridge(protocol.Config{}, hbhub.WithEventPublisher(hbPub), hbhub.WithSecretRedactor(redactor.Redactor()), hbhub.WithArtifactsRoot(artifactsRoot), hbhub.WithHostEventHook(func(evCtx context.Context, eventName string, payload json.RawMessage) error {
-		if b.browserSvc == nil {
-			return nil
-		}
-		return b.browserSvc.HandleHostEvent(evCtx, eventName, payload)
-	}),
+	b.hostBridge = hbhub.NewBridge(
+		protocol.Config{},
+		hbhub.WithEventPublisher(hbPub),
+		hbhub.WithSecretRedactor(redactor.Redactor()),
+		hbhub.WithArtifactsRoot(artifactsRoot),
 	)
 
-	if err := initAutomationDomain(ctx, dataDir, pair, hub, redactor, b); err != nil {
-		return err
-	}
 	if err := initConnectorDomain(opts, dataDir, pair, drain, redactor, b); err != nil {
 		return err
 	}
 	return initOrchestrateDomain(dataDir, pair, hub, drain, redactor, b)
-}
-
-func initAutomationDomain(
-	ctx context.Context,
-	dataDir string,
-	pair *dal.DBPair,
-	hub *realtime.Hub,
-	redactor *SecretRedactorAdapter,
-	b *domainBundle,
-) error {
-	driver := browser.NewHeadlessDriver("", nil, redactor.Redactor())
-	pool := browser.NewHeadlessBrowserPool(dataDir, driver, browser.HeadlessBrowserPoolConfig{}, nil)
-	ledger := browser.NewPageLedger(filepath.Join(dataDir, "browser", "ledger.json"))
-	_, _ = ledger.Load()
-	rtBridge := &browserRealtimeBridge{
-		hub:     hub,
-		sessBus: b.sessionSvc.Bus(),
-	}
-	worktreesRoot := filepath.Join(dataDir, "worktrees")
-	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
-		DB:                   pair,
-		Dispatcher:           b.hostBridge,
-		Driver:               driver,
-		HeadlessPool:         pool,
-		Permissions:          b.permissionEng,
-		Inbox:                b.inboxSvc,
-		Waiters:              b.askWaiters,
-		SessionBus:           b.sessionSvc.Bus(),
-		Realtime:             rtBridge,
-		SessionWaker:         &browserHandoffSessionWaker{db: pair, sessions: b.sessionSvc},
-		SecretResolver:       &browserConnectorSecretAdapter{bundle: b},
-		Redactor:             redactor.Redactor(),
-		Ledger:               ledger,
-		AllowedFileRoots:     []string{worktreesRoot},
-		AllowedRootsProvider: makeDynamicBrowserRootsProvider(pair, worktreesRoot),
-	})
-	if err != nil {
-		_ = pool.Close(context.WithoutCancel(ctx))
-		return fmt.Errorf("init browser service: %w", err)
-	}
-	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
-		_ = pool.Close(context.WithoutCancel(ctx))
-		return fmt.Errorf("ensure default browser profile: %w", err)
-	}
-	b.headlessPool = pool
-	b.browserSvc = browserSvc
-	if b.workbenchSvc != nil {
-		b.workbenchSvc.SetBrowserOpener(&workbenchBrowserOpenerAdapter{
-			db:      pair,
-			browser: browserSvc,
-		})
-	}
-	return nil
 }
 
 func initConnectorDomain(
@@ -292,7 +222,7 @@ func initOrchestrateDomain(
 
 func mountExtendedPublicRouters(
 	h *server.Hertz,
-	pair *dal.DBPair,
+	_ *dal.DBPair,
 	verifier middleware.TokenVerifier,
 	domains *domainBundle,
 	drain *DrainState,
@@ -316,13 +246,6 @@ func mountExtendedPublicRouters(
 	})
 	orchrouter.RegisterProtected(h, orchHandler, mwCfg)
 
-	autoHandler := autohandler.NewHandler(autohandler.Config{
-		Browser:                    domains.browserSvc,
-		ResolveInternalExecContext: makeAgentAutomationExecContextResolver(pair, domains.dataDir),
-		ApprovalWaitTimeout:        resolveBrowserApprovalWaitTimeout(),
-	})
-	autorouter.RegisterProtected(h, autoHandler, mwCfg, autorouter.RejectForbiddenBrowserPageIDMiddleware())
-
 	connHandler := connhandler.NewHandler(connhandler.Config{
 		Manager:      domains.connectorMgr,
 		GitHub:       domains.githubSvc,
@@ -330,106 +253,4 @@ func mountExtendedPublicRouters(
 		Redactor:     redactor.Redactor(),
 	})
 	connrouter.RegisterProtected(h, connHandler, mwCfg)
-}
-
-// makeAgentAutomationExecContextResolver resolves live Session > Bot > Global
-// permission tiers and computer_target defaults for scoped RoleAgentRun browser
-// actions, enabling full_access and smart_auto policies without leaking DAL
-// dependencies into biz/handler/automation.
-func makeAgentAutomationExecContextResolver(
-	pair *dal.DBPair,
-	dataDir string,
-) autohandler.InternalExecContextResolver {
-	return func(ctx context.Context, scope *workitem.InternalCallerScope) autohandler.InternalExecContextResolved {
-		globalPerm := scheduler.ReadGlobalDefaultPermissionMode(ctx, pair)
-		var (
-			sessRow *dalmodel.Session
-			botRow  *dalmodel.Bot
-		)
-		if pair != nil && scope != nil {
-			if sid := strings.TrimSpace(scope.SessionID); sid != "" {
-				row, err := pair.ReaderQuery.Session.WithContext(ctx).
-					Where(pair.ReaderQuery.Session.ID.Eq(sid)).First()
-				if err == nil {
-					sessRow = row
-				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-					slog.WarnContext(ctx, "internal automation permission resolver failed to load session",
-						"session_id", sid, "bot_id", scope.BotID, "error", err)
-				}
-			}
-			if bid := strings.TrimSpace(scope.BotID); bid != "" {
-				row, err := pair.ReaderQuery.Bot.WithContext(ctx).
-					Where(pair.ReaderQuery.Bot.ID.Eq(bid)).First()
-				if err == nil {
-					botRow = row
-				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-					slog.WarnContext(ctx, "internal automation permission resolver failed to load bot",
-						"session_id", scope.SessionID, "bot_id", bid, "error", err)
-				}
-			}
-		}
-
-		safeSess := sessRow
-		if safeSess == nil {
-			safeSess = &dalmodel.Session{}
-		}
-		eff := scheduler.ResolveEffectiveConfig(safeSess, botRow, globalPerm)
-
-		sessionMode := permission.ModeInherit
-		if sessRow != nil && sessRow.PermissionModeOverride != nil {
-			if m := parseConcretePermissionMode(*sessRow.PermissionModeOverride); m != "" {
-				sessionMode = m
-			}
-		}
-		botMode := permission.ModeInherit
-		if botRow != nil {
-			if m := parseConcretePermissionMode(botRow.DefaultPermissionMode); m != "" {
-				botMode = m
-			}
-		}
-
-		var compTarget *string
-		if ct := strings.TrimSpace(eff.ComputerTarget); ct != "" {
-			compTarget = &ct
-		}
-		return autohandler.InternalExecContextResolved{
-			SessionPermissionMode: sessionMode,
-			BotPermissionMode:     botMode,
-			PermissionPolicy: permission.Policy{
-				ElloHome:        dataDir,
-				DefaultMode:     permission.Mode(globalPerm),
-				AllowFullAccess: true,
-			},
-			ComputerTarget: compTarget,
-		}
-	}
-}
-
-func parseConcretePermissionMode(raw string) permission.Mode {
-	switch permission.Mode(strings.TrimSpace(raw)) {
-	case permission.ModeAsk, permission.ModeAcceptEdits, permission.ModeSmartAuto, permission.ModeFullAccess:
-		return permission.Mode(strings.TrimSpace(raw))
-	default:
-		return ""
-	}
-}
-
-// resolveBrowserApprovalWaitTimeout parses an optional bounded millisecond
-// override (ELLO_BROWSER_APPROVAL_WAIT_TIMEOUT_MS) for internal browser
-// approval waits; unset or invalid values return 0 so autohandler applies its
-// 5-minute default.
-func resolveBrowserApprovalWaitTimeout() time.Duration {
-	raw := strings.TrimSpace(os.Getenv("ELLO_BROWSER_APPROVAL_WAIT_TIMEOUT_MS"))
-	if raw == "" {
-		return 0
-	}
-	ms, err := strconv.Atoi(raw)
-	if err != nil || ms < 100 {
-		return 0
-	}
-	const maxWaitMS = 30 * 60 * 1000
-	if ms > maxWaitMS {
-		ms = maxWaitMS
-	}
-	return time.Duration(ms) * time.Millisecond
 }

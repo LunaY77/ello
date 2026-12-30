@@ -61,7 +61,7 @@ When sharing diagnostic output in issues or chat, include the `trace_id` and `re
 
 ## 5. Common Failure Matrix
 
-All control-plane errors use 35 canonical `domain.reason` codes serialized as flat RFC 9457 JSON (`application/problem+json`) with `origin` (`client` | `system` | `upstream`), `retryable`, `hint`, `trace_id`, and `request_id`:
+All control-plane errors use 34 canonical `domain.reason` codes serialized as flat RFC 9457 JSON (`application/problem+json`) with `origin` (`client` | `system` | `upstream`), `retryable`, `hint`, `trace_id`, and `request_id`:
 
 | Symptom / Error Code | Root Cause | Safe Resolution |
 | :--- | :--- | :--- |

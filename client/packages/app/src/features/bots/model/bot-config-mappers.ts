@@ -230,7 +230,6 @@ export function mapBotToConfigProfile(
     defaultFast: bot.default_fast,
     fallbackModel: bot.fallback_model ?? null,
     defaultPermissionMode: bot.default_permission_mode,
-    computerTarget: bot.computer_target,
     whoCanAsk: bot.who_can_ask,
     chatsCount: counts?.chatsCount ?? bot.runtime_summary.session_count,
     itemsCount: counts?.itemsCount,
@@ -309,9 +308,6 @@ export function mapProfilePatchToUpdateBotInput(
     patch.defaultPermissionMode !== undefined
   ) {
     out.default_permission_mode = patch.defaultPermissionMode;
-  }
-  if ('computerTarget' in patch && patch.computerTarget !== undefined) {
-    out.computer_target = patch.computerTarget;
   }
   if ('whoCanAsk' in patch && patch.whoCanAsk !== undefined) {
     out.who_can_ask = patch.whoCanAsk;

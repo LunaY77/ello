@@ -147,7 +147,6 @@ type EffectiveConfig struct {
 	Effort         string  `json:"effort"`
 	Fast           bool    `json:"fast"`
 	PermissionMode string  `json:"permission_mode"`
-	ComputerTarget string  `json:"computer_target"`
 }
 
 // ReadGlobalDefaultPermissionMode reads `default_permission_mode` from the
@@ -195,7 +194,6 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 	if len(globalDefaultPermMode) > 0 && isValidConcretePermissionMode(strings.TrimSpace(globalDefaultPermMode[0])) {
 		permMode = strings.TrimSpace(globalDefaultPermMode[0])
 	}
-	compTarget := "local"
 
 	if bot != nil {
 		if effModel == nil {
@@ -209,9 +207,6 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 		if isValidConcretePermissionMode(strings.TrimSpace(bot.DefaultPermissionMode)) {
 			permMode = strings.TrimSpace(bot.DefaultPermissionMode)
 		}
-		if bot.ComputerTarget != "" {
-			compTarget = bot.ComputerTarget
-		}
 	}
 	if row.EffortOverride != nil && *row.EffortOverride != "" {
 		effort = *row.EffortOverride
@@ -222,16 +217,12 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 	if row.PermissionModeOverride != nil && isValidConcretePermissionMode(strings.TrimSpace(*row.PermissionModeOverride)) {
 		permMode = strings.TrimSpace(*row.PermissionModeOverride)
 	}
-	if row.ComputerTargetOverride != nil && *row.ComputerTargetOverride != "" {
-		compTarget = *row.ComputerTargetOverride
-	}
 	return EffectiveConfig{
 		Model:          effModel,
 		FallbackModel:  fallback,
 		Effort:         effort,
 		Fast:           fast,
 		PermissionMode: permMode,
-		ComputerTarget: compTarget,
 	}
 }
 

@@ -21,7 +21,7 @@ export function findApproval(
   );
 }
 
-/** 读取统一收件箱中的审批与决策项（待处理与已处理历史，含 cmd / browser_write / computer_foreground / choice）。 */
+/** 读取统一收件箱中的审批与决策项（待处理与已处理历史，含 cmd / choice / soul_edit）。 */
 export function useWatchApprovals(): ApprovalLists {
   const { locale } = useI18n();
   const pendingQuery = useInbox({ state: 'pending', limit: 100 });

@@ -388,7 +388,6 @@ export function NewBotDialog({
         default_effort: form.effort,
         default_fast: form.fast,
         default_permission_mode: form.perm,
-        computer_target: 'local',
         who_can_ask: 'owner_only',
         allowed_skills: [],
         enabled: true,

@@ -43,7 +43,6 @@ message EffectiveConfigView {
   string effort = 3 [(api.go_tag) = 'json:"effort"'];
   bool fast = 4 [(api.go_tag) = 'json:"fast"'];
   string permission_mode = 5 [(api.go_tag) = 'json:"permission_mode"'];
-  string computer_target = 6 [(api.go_tag) = 'json:"computer_target"'];
 }
 
 // SessionOverridesView captures explicit per-session overrides.
@@ -52,7 +51,6 @@ message SessionOverridesView {
   optional string effort = 2;
   optional bool fast = 3;
   optional string permission_mode = 4;
-  optional string computer_target = 5;
 }
 
 // ContextBreakdownView stores the 7-row context window breakdown.
@@ -161,7 +159,6 @@ message CreateSessionRequest {
   optional string effort_override = 10 [(api.body) = "effort_override"];
   optional bool fast_override = 11 [(api.body) = "fast_override"];
   optional string permission_mode_override = 12 [(api.body) = "permission_mode_override"];
-  optional string computer_target_override = 13 [(api.body) = "computer_target_override"];
 }
 
 // GetSessionRequest fetches one session by ID.
@@ -184,7 +181,6 @@ message PatchSessionRequest {
   optional string effort_override = 11 [(api.body) = "effort_override"];
   optional bool fast_override = 12 [(api.body) = "fast_override"];
   optional string permission_mode_override = 13 [(api.body) = "permission_mode_override"];
-  optional string computer_target_override = 14 [(api.body) = "computer_target_override"];
 }
 
 // DeleteSessionRequest soft-deletes or removes a session.

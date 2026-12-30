@@ -171,7 +171,6 @@ type Overrides struct {
 	Effort         *string `json:"effort"`
 	Fast           *bool   `json:"fast"`
 	PermissionMode *string `json:"permission_mode"`
-	ComputerTarget *string `json:"computer_target"`
 }
 
 // ContextStats holds real-time context window usage stats for a session.
@@ -277,7 +276,6 @@ type CreateRequest struct {
 	EffortOverride         *string                `json:"effort_override,omitempty"`
 	FastOverride           *bool                  `json:"fast_override,omitempty"`
 	PermissionModeOverride *string                `json:"permission_mode_override,omitempty"`
-	ComputerTargetOverride *string                `json:"computer_target_override,omitempty"`
 	ConnectorRoute         *ConnectorRouteBinding `json:"-"`
 }
 
@@ -301,7 +299,6 @@ type PatchRequest struct {
 	EffortOverride         OptionalField[string]
 	FastOverride           OptionalField[bool]
 	PermissionModeOverride OptionalField[string]
-	ComputerTargetOverride OptionalField[string]
 }
 
 // RecordItemResponse represents one DAG JSONL v4 record projected via O(k) ReadAt.

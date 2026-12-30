@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"strings"
 
 	"gorm.io/gorm"
@@ -17,7 +16,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
@@ -219,112 +217,6 @@ func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workit
 		RunID:       sub.RunID,
 		QueueItemID: sub.QueueItemID,
 	}, nil
-}
-
-// workbenchBrowserOpenerAdapter bridges workbench.ManagedBrowserOpener to
-// browser.Service so `ello workbench stage` and `ello browser open` open or
-// reuse real managed browser_tabs rows controllable via `ello browser`.
-type workbenchBrowserOpenerAdapter struct {
-	db      *dal.DBPair
-	browser *browser.Service
-}
-
-var _ workbench.ManagedBrowserOpener = (*workbenchBrowserOpenerAdapter)(nil)
-
-// OpenOrReuseTab reuses the most recently active managed browser tab matching
-// the same origin in the caller's session when in.ReuseOrigin is true, or
-// creates a new managed browser tab under the default profile otherwise.
-func (a *workbenchBrowserOpenerAdapter) OpenOrReuseTab(
-	ctx context.Context,
-	in workbench.ManagedBrowserOpenInput,
-) (workbench.ManagedBrowserOpenResult, error) {
-	if a == nil || a.browser == nil {
-		return workbench.ManagedBrowserOpenResult{}, errno.ServiceUnavailable.WithMessage("Browser service is not configured.")
-	}
-	var sessPtr, projPtr *string
-	if sid := strings.TrimSpace(in.SessionID); sid != "" {
-		if a.db != nil {
-			if row, err := a.db.ReaderQuery.Session.WithContext(ctx).
-				Select(a.db.ReaderQuery.Session.ID, a.db.ReaderQuery.Session.ProjectID).
-				Where(a.db.ReaderQuery.Session.ID.Eq(sid)).
-				First(); err == nil && row != nil {
-				idCopy := row.ID
-				sessPtr = &idCopy
-				projPtr = cloneOptionalString(row.ProjectID)
-			}
-		} else {
-			idCopy := sid
-			sessPtr = &idCopy
-		}
-	}
-
-	targetOrigin := managedBrowserOriginKey(in.URL)
-	if in.ReuseOrigin && targetOrigin != "" && sessPtr != nil {
-		if tabs, err := a.browser.ListTabs(ctx, sessPtr, nil); err == nil {
-			for _, tab := range tabs {
-				if managedBrowserOriginKey(tab.URL) != targetOrigin {
-					continue
-				}
-				effURL := tab.URL
-				title := strings.TrimSpace(in.Title)
-				needsUpdate := tab.URL != in.URL || (title != "" && tab.Title != title)
-				if needsUpdate {
-					urlCopy := in.URL
-					updIn := browser.UpdateTabInput{URL: &urlCopy}
-					if title != "" {
-						updIn.Title = &title
-					}
-					if updated, uErr := a.browser.UpdateTab(ctx, tab.BrowserTabID, updIn); uErr == nil {
-						effURL = updated.URL
-					}
-				}
-				return workbench.ManagedBrowserOpenResult{
-					BrowserTabID: tab.BrowserTabID,
-					URL:          effURL,
-					Reused:       true,
-				}, nil
-			}
-		}
-	}
-
-	openedBy := "user"
-	if bid := strings.TrimSpace(in.BotID); bid != "" {
-		openedBy = "bot:" + bid
-	}
-	tab, err := a.browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID: browser.DefaultProfileID,
-		SessionID: sessPtr,
-		ProjectID: projPtr,
-		URL:       in.URL,
-		Title:     strings.TrimSpace(in.Title),
-		OpenedBy:  openedBy,
-	})
-	if err != nil {
-		return workbench.ManagedBrowserOpenResult{}, err
-	}
-	return workbench.ManagedBrowserOpenResult{
-		BrowserTabID: tab.BrowserTabID,
-		URL:          tab.URL,
-		Reused:       false,
-	}, nil
-}
-
-func managedBrowserOriginKey(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme == "http" || scheme == "https" {
-		if u.Host == "" {
-			return ""
-		}
-		return scheme + "://" + strings.ToLower(u.Host)
-	}
-	if scheme == "file" {
-		return u.String()
-	}
-	return ""
 }
 
 // SessionEventBusBridge adapts session.EventBus to workspacert.SessionEventPublisher

@@ -37,7 +37,7 @@
 4. **主会话实时委派过程感知（`LiveDelegationPill` + `LiveDelegationPopover` + `LiveDelegationPeekPane`）**：
    - **底部活态脉搏胶囊（`LiveDelegationPill`）**：锚定于纯净 Composer 正上方 `8px`，与 `ScrolledAwayDecisionPill` 水平单行并排居中共存（宽度 `< 520px` 自动收短次要文案不折行）；无委派时彻底隐藏，全部完成后收敛为安静绿勾胶囊；支持点击或 **`⌥⇧D`（Win/Linux `Alt+Shift+D`）** 展开/收起。
    - **上弹协作者清单（`LiveDelegationPopover`）**：最大宽 `600px`、列表区 `max-h-[340px]` 内部纵滚，实时展示所有关联委派队友头像、纯名、任务标题、当前执行动词（由 Global SSE **`run.activity`** 纯内存节流流即时刷新）、耗时、分支与子 Worker 数；`needs_you` 行直显「处理 >」，其余行悬停/聚焦显示「分屏围观」与「↗ 打开完整会话」。
-   - **右侧分屏单流围观与直接纠偏（`LiveDelegationPeekPane`）**：点击任意队友在右侧分屏打开实时围观面板，仅在当前标签激活可见时订阅**单条**子会话 SSE（`GET /v1/sessions/:child_sid/stream`），失活、切队友或关闭分屏立即断流，杜绝多路并发 SSE 泄漏；顶栏支持多队友快速切台，底部支持直接输入消息向运行中子会话发送 `steer` 纠偏或停止运行，并支持按权威 `InboxItem.kind`（`choice`、`cmd`、`browser_write`、`computer_foreground`、`soul_edit`、`browser_handoff`）携带 `expected_revision` / `expected_args_hash` / `Idempotency-Key` 就地裁决。
+   - **右侧分屏单流围观与直接纠偏（`LiveDelegationPeekPane`）**：点击任意队友在右侧分屏打开实时围观面板，仅在当前标签激活可见时订阅**单条**子会话 SSE（`GET /v1/sessions/:child_sid/stream`），失活、切队友或关闭分屏立即断流，杜绝多路并发 SSE 泄漏；顶栏支持多队友快速切台，底部支持直接输入消息向运行中子会话发送 `steer` 纠偏或停止运行，并支持按权威 `InboxItem.kind`（`choice`、`cmd`、`soul_edit`）携带 `expected_revision` / `expected_args_hash` / `Idempotency-Key` 就地裁决。
 5. **长汇报自然分段、`N updates` 统一活动流、当轮变更与时光倒流**：
    - 流式 `liveDraft` 与落盘历史复用同一分段构建器（`segmentDraftItems`），长汇报正文与工具过程时间线按时间顺序交错呈现；多智能体邮件（`mail`）、Swarm 派发（`swarm`）、工作项状态迁移（`work_item`）与 `watch-pr` 盯单生命周期（`watch`）统一聚合为紧凑可展开的 `N updates` 活动流（`SessionActivityRow`）。
    - 顶栏会话 `⋯` 菜单支持切换三档过程细节显示（`显示全部 / 隐藏成功步骤 / 专注模式`），工具报错、运行失败卡、内联审批卡与 `SOUL.md` Diff 审批卡在任意档位下均强制展开；每轮结束生成可展开内联 Diff 的 `ChangedFilesCard`，交互式可视化运行于无同源权限沙箱 `ElloVisualCard`。悬停历史用户消息点击「时光倒流」打开 `RewindDialog`（支持可选还原工作区磁盘文件），倒流后原消息回填输入框并在顶部挂载 `RewindRestoreBanner` 支持一键恢复。
@@ -213,7 +213,7 @@ erDiagram
 - **Global Delta SSE（`GET /v1/events/stream`）**：
   - 除持久化实体的 Outbox 变更外，额外广播纯内存每 Run 节流的 **`run.activity`** 事件（`entity = "run"`、`op = "activity"`，不写 SQLite `change_events` 表），携带 `session_id`、`parent_session_id`、`run_id`、`status`、`current_activity` 实时驱动主会话 `LiveDelegationPill` 与 `LiveDelegationPopover`。
 - **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：
-  - 实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `session.activity` 四域活动事件、`bot.soul_proposal`、`bot.create_offer.resolved` 与 `side_chat.merged`）、`error` 与 `resync_required`。
+  - 实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `session.activity` 四域活动事件、`bot.soul_proposal`、`bot.create_offer.resolved` 与 `side_chat.merged`）、`error` 与 `resync_required`。
 
 ### 5.3 `ello` CLI 契约
 

@@ -5,7 +5,7 @@
 // into client_gen.go by server/cmd/idlgen. Hand-written helpers in this file
 // are restricted to transport combinators, non-IDL endpoints (/healthz),
 // explicit-null PATCH payloads, base64 attachment decoding, and runtime
-// workbench/browser payloads that carry dynamic fields beyond the current
+// workbench payloads that carry dynamic fields beyond the current
 // proto response messages.
 package api
 
@@ -217,20 +217,6 @@ func (c *Client) TerminalCleanup(ctx context.Context, req *WorkbenchCleanupReque
 		ensureMapSlices(report, "cleaned_leases", "terminated_terminals", "released_ports", "errors")
 	}
 	return resp, nil
-}
-
-// BrowserBatchRequest executes a sequence of actions via POST /v1/browser/batch
-// preserving explicit bail=false and verbatim JSON step objects.
-type BrowserBatchRequest struct {
-	BrowserTabID string          `json:"browser_tab_id"`
-	Steps        json.RawMessage `json:"steps"`
-	Bail         bool            `json:"bail"`
-	ExpectURL    string          `json:"expect_url,omitempty"`
-}
-
-// BrowserPost posts a managed browser command to /v1/browser/<action>.
-func (c *Client) BrowserPost(ctx context.Context, action string, body any) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserPost("+action+")", "/v1/browser/"+action, body)
 }
 
 func (c *Client) postMap(ctx context.Context, op, routePath string, body any) (map[string]any, error) {

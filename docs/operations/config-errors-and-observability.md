@@ -1,6 +1,6 @@
 # 配置加载、错误码规范、全链路脱敏与可观测性
 
-本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` **35 项规范 `domain.reason` 错误码**与顶层扁平 RFC 9457（`application/problem+json`）错误信封、全 HTTP 响应头 `X-Request-ID` / `X-Trace-ID`、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/` 与 `deploy/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
+本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` **34 项规范 `domain.reason` 错误码**与顶层扁平 RFC 9457（`application/problem+json`）错误信封、全 HTTP 响应头 `X-Request-ID` / `X-Trace-ID`、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/` 与 `deploy/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
 
 ---
 
@@ -65,9 +65,9 @@ telemetry:
 
 ---
 
-## 2. `pkg/errno` 35 项规范错误码、扁平 RFC 9457 信封与 7 档 CLI 退出码
+## 2. `pkg/errno` 34 项规范错误码、扁平 RFC 9457 信封与 7 档 CLI 退出码
 
-控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常（含全局 `404` / `405` 路由错误与 Per-Session SSE `event: error`）统一收敛为 `server/pkg/errno/` 中唯一注册的 **35 项 `domain.reason` 规范码**（格式严格满足 `^[a-z]+\.[a-z0-9_]+$`，按 `common` 与 8 个领域 owner 分域归属校验，由 `archcheck` 强制校验 100% 同步覆盖前端双语词典），由 `middleware.WriteError` / `pack.Error` 以 **`Content-Type: application/problem+json; charset=utf-8`** 序列化为顶层扁平 RFC 9457 `ProblemDetail`：
+控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常（含全局 `404` / `405` 路由错误与 Per-Session SSE `event: error`）统一收敛为 `server/pkg/errno/` 中唯一注册的 **34 项 `domain.reason` 规范码**（格式严格满足 `^[a-z]+\.[a-z0-9_]+$`，按 `common` 与 7 个领域 owner 分域归属校验，由 `archcheck` 强制校验 100% 同步覆盖前端双语词典），由 `middleware.WriteError` / `pack.Error` 以 **`Content-Type: application/problem+json; charset=utf-8`** 序列化为顶层扁平 RFC 9457 `ProblemDetail`：
 
 ```json
 {
@@ -93,7 +93,7 @@ telemetry:
 > - 返回限流或退避类错误（如 `429 common.rate_limited` / `common.upstream_rate_limited`）时同步写入标准 HTTP **`Retry-After`** 头与 `retry_after_seconds` 字段；
 > - 领域无关内核 `server/pkg/agent` 产生的 `*agent.RuntimeError` 在 `biz/service/harness/` 边界统一映射为对应 `harness.*` / `common.*` 规范码；上游认证失败固定返回 `502`（`harness.auth_required` / `connector.auth_error`，`origin: "upstream"`），严禁返回 `401` 误触发控制面登出。
 
-### 35 项规范错误码全表（`server/pkg/errno/catalog.go`）
+### 34 项规范错误码全表（`server/pkg/errno/catalog.go`）
 
 | 域 | 错误码 `code` | HTTP | `origin` | `retryable` | CLI 退出码 | 语义与标准处置 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -124,7 +124,6 @@ telemetry:
 | `session` | `session.run_cancelled` | `409` | `client` | `false` | `1` | 会话运行或工具执行已被用户或协调者主动取消 |
 | `session` | `session.stop_unknown` | `503` | `system` | `true` | `6` | 已发送停止信号但尚未确认子进程树完全退出；重试停止或核查进程后再复用租约 |
 | `collab` | `collab.already_resolved` | `409` | `client` | `false` | `5` | 审批项或决策提问已被他端或此前操作处理，前端自动收敛为只读回执 |
-| `browser` | `browser.driver_error` | `502` | `upstream` | `true` | `6` | 受管浏览器驱动（CDP / 无头池）或 DOM 动作执行失败；重新抓取快照后重试 |
 | `connector` | `connector.auth_error` | `502` | `upstream` | `false` | `3` | 飞书/GitHub 外部连接器或 Git 远端拒绝所配凭据（不触发控制面 401 登出） |
 | `harness` | `harness.auth_required` | `502` | `upstream` | `false` | `3` | 上游大模型或外部 CLI 引擎（Claude/Codex/AGY）需要登录或有效 API Key |
 | `harness` | `harness.model_unavailable` | `503` | `upstream` | `true` | `6` | 所选模型暂时不可用或过载；退避重试或切换备用模型 |
@@ -146,12 +145,12 @@ telemetry:
 | 退出码 | 语义类别 | 典型触发场景与规范码 |
 | :-: | :--- | :--- |
 | **`0`** | 成功 | 请求成功或 `--dry-run` 预演通过 |
-| **`1`** | 非可重试运行/内部/子命令失败 | `500 common.internal_error`、`session.run_cancelled`、`ello doctor` 体检不通过、`ello terminal run --wait-exit` 托管子命令非零退出（`command_ok:false`）、`ello browser action\|batch` 动作失败 |
+| **`1`** | 非可重试运行/内部/子命令失败 | `500 common.internal_error`、`session.run_cancelled`、`ello doctor` 体检不通过、`ello terminal run --wait-exit` 托管子命令非零退出（`command_ok:false`） |
 | **`2`** | 参数、契约与不可信输入校验失败 | `common.invalid_request`、`common.validation_error`、`common.method_not_allowed`、`common.payload_too_large`、`common.unsupported_media`、`workspace.invalid_path`、`workspace.git_error`、`harness.context_overflow`、未知命令/标志、路径穿越 `..`、控制字符、多项目歧义 |
 | **`3`** | 鉴权、作用域与安全策略拒绝 | `auth.unauthenticated`、`auth.pairing_invalid`、`auth.forbidden`、`auth.host_token_required`、`common.policy_blocked`、`workspace.path_forbidden`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`、Agent Run Fail-Closed 缺 `ELLO_RUN_TOKEN` |
 | **`4`** | 资源或路由不存在 | `404 common.not_found`（含路由、工作项、会话、记忆条目、技能或 Schema 缺失） |
 | **`5`** | 冲突或安全确认缺失 | `409 common.conflict`、`common.revision_conflict`、`common.resource_busy`、`common.idempotency_conflict`、`collab.already_resolved`、缺失显式安全标志（如 `--yes` / `--force` / `--offer`） |
-| **`6`** | 可重试瞬态/限流/不可用/超时 | `429 common.rate_limited` / `common.upstream_rate_limited`、`502 common.upstream_error` / `browser.driver_error` / `harness.execution_error`、`503 common.service_unavailable` / `session.stop_unknown` / `harness.model_unavailable` / `host.unavailable`、`504 common.timeout`、本机连接拒绝或流意外断连 |
+| **`6`** | 可重试瞬态/限流/不可用/超时 | `429 common.rate_limited` / `common.upstream_rate_limited`、`502 common.upstream_error` / `harness.execution_error`、`503 common.service_unavailable` / `session.stop_unknown` / `harness.model_unavailable` / `host.unavailable`、`504 common.timeout`、本机连接拒绝或流意外断连 |
 
 ---
 

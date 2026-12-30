@@ -95,7 +95,6 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/service/bot/workitem",
 			"biz/service/session/visuals",
 			"biz/service/session/journal",
-			"biz/service/automation/browser",
 			"biz/service/hostbridge",
 			"biz/service/auth",
 		},
@@ -111,7 +110,6 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/service/bot/workitem",
 			"biz/service/session/visuals",
 			"biz/service/session/journal",
-			"biz/service/automation/browser",
 			"biz/service/hostbridge",
 			"biz/service/auth",
 		},
@@ -144,15 +142,6 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 		},
 	},
 
-	// Browser domain
-	"BrowserDriverError": {
-		code: "browser.driver_error",
-		allowed: []string{
-			"biz/service/automation",
-			"biz/handler/automation",
-		},
-	},
-
 	// Connector domain
 	"ConnectorAuthError": {
 		code: "connector.auth_error",
@@ -160,7 +149,6 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 			"biz/service/connector",
 			"biz/handler/connector",
 			"biz/service/workspace/git",
-			"biz/service/automation/browser",
 		},
 	},
 
@@ -210,7 +198,6 @@ var nonCommonSpecOwners = map[string]specOwnerRule{
 		allowed: []string{
 			"biz/service/hostbridge",
 			"biz/handler/hostbridge",
-			"biz/service/automation",
 		},
 	},
 }

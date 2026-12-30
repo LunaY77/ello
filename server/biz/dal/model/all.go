@@ -49,9 +49,6 @@ func AllModels() []any {
 		// Automations
 		Automation{},
 		AutomationRun{},
-		// Browser
-		BrowserProfile{},
-		BrowserTab{},
 		// GitHub Snapshots
 		GitHubObjectSnapshot{},
 		// Devices & Pairing

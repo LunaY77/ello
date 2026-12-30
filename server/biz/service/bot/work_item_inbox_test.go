@@ -250,18 +250,8 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 		t.Fatalf("NewInboxService: %v", err)
 	}
 
-	// Reject forbidden browser_page_id on browser cards.
-	if _, err := svc.CreateItem(ctx, inbox.CreateItemInput{
-		Kind:    inbox.KindBrowserWrite,
-		BotID:   b.ID,
-		Title:   "Bad browser card",
-		Payload: json.RawMessage(`{"browser_page_id":"page_1","origin":"https://example.com","action_summary":"Click submit"}`),
-	}); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected InboxInvalidPayload for browser_page_id, got %v", err)
-	}
-
-	// Create and resolve all 7 canonical Inbox kinds.
-	sevenCards := []struct {
+	// Create and resolve core canonical Inbox kinds.
+	coreCards := []struct {
 		kind          inbox.Kind
 		payload       json.RawMessage
 		decision      any
@@ -296,30 +286,9 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 			expectedState: inbox.StateResolved,
 			expectedOut:   inbox.OutcomeApproved,
 		},
-		{
-			kind:          inbox.KindBrowserHandoff,
-			payload:       json.RawMessage(`{"reason":"2fa","browser_tab_id":"btab_01","origin":"https://github.com","instruction":"Complete 2FA challenge"}`),
-			decision:      "completed",
-			expectedState: inbox.StateResolved,
-			expectedOut:   inbox.OutcomeApproved,
-		},
-		{
-			kind:          inbox.KindBrowserWrite,
-			payload:       json.RawMessage(`{"browser_tab_id":"btab_01","origin":"https://github.com","action_summary":"Submit review"}`),
-			decision:      "deny",
-			expectedState: inbox.StateRejected,
-			expectedOut:   inbox.OutcomeDenied,
-		},
-		{
-			kind:          inbox.KindComputerForeground,
-			payload:       json.RawMessage(`{"app_name":"Terminal","bundle_id":"com.apple.Terminal","action_summary":"Focus window"}`),
-			decision:      "allow",
-			expectedState: inbox.StateResolved,
-			expectedOut:   inbox.OutcomeApproved,
-		},
 	}
 
-	for _, tc := range sevenCards {
+	for _, tc := range coreCards {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			created, err := svc.CreateItem(ctx, inbox.CreateItemInput{
 				Kind:    tc.kind,
@@ -453,30 +422,6 @@ func TestInboxArgsHashCanonicalPayloadValidationAndConcurrency(t *testing.T) {
 	// Structured map command_or_args is also accepted alongside plain strings.
 	if _, err := inbox.ValidatePayload(inbox.KindCmd, json.RawMessage(`{"tool":"edit_file","command_or_args":{"file_path":"main.go","old":"a","new":"b"}}`)); err != nil {
 		t.Fatalf("expected structured map command_or_args to be valid, got %v", err)
-	}
-
-	bwNorm, err := inbox.ValidatePayload(inbox.KindBrowserWrite, json.RawMessage(`{"browser_tab_id":"btab_1","origin":"https://example.com","action_summary":"Click submit"}`))
-	if err != nil {
-		t.Fatalf("ValidateInboxPayload(browser_write): %v", err)
-	}
-	var bwKeys map[string]json.RawMessage
-	if err := json.Unmarshal(bwNorm, &bwKeys); err != nil {
-		t.Fatalf("unmarshal bwNorm: %v", err)
-	}
-	if _, ok := bwKeys["action_args"]; !ok {
-		t.Fatalf("expected browser_write normalized payload to preserve empty action_args, got %s", string(bwNorm))
-	}
-
-	cfNorm, err := inbox.ValidatePayload(inbox.KindComputerForeground, json.RawMessage(`{"app_name":"Terminal","bundle_id":"com.apple.Terminal","action_summary":"Focus"}`))
-	if err != nil {
-		t.Fatalf("ValidateInboxPayload(computer_foreground): %v", err)
-	}
-	var cfKeys map[string]json.RawMessage
-	if err := json.Unmarshal(cfNorm, &cfKeys); err != nil {
-		t.Fatalf("unmarshal cfNorm: %v", err)
-	}
-	if _, ok := cfKeys["action_args"]; !ok {
-		t.Fatalf("expected computer_foreground normalized payload to preserve empty action_args, got %s", string(cfNorm))
 	}
 
 	// Missing confidence on memory_candidate must fail with InboxInvalidPayload.
@@ -646,11 +591,6 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 		{"fail null retryable", inbox.KindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","retryable":null}`},
 		{"fail null priority", inbox.KindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","priority":null}`},
 		{"memory_candidate null confidence", inbox.KindMemoryCandidate, `{"bot_id":"b1","topic_name":"t","proposed_diff":"d","confidence":null}`},
-		{"browser_handoff null reason", inbox.KindBrowserHandoff, `{"reason":null,"browser_tab_id":"t1","origin":"https://x","instruction":"do"}`},
-		{"browser_write null action_args", inbox.KindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","action_args":null}`},
-		{"browser_write array action_args", inbox.KindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","action_args":[]}`},
-		{"computer_foreground null requires_foreground", inbox.KindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","requires_foreground":null}`},
-		{"computer_foreground null action_args", inbox.KindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","action_args":null}`},
 	}
 	for _, tc := range invalidPayloads {
 		t.Run("payload/"+tc.name, func(t *testing.T) {
@@ -675,13 +615,8 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 		{"choice null selected_option_ids", inbox.KindChoice, choicePayload, `{"kind":"choice","decision":"selected","selected_option_ids":null}`},
 		{"choice selected_option_ids null elem", inbox.KindChoice, choicePayload, `{"kind":"choice","decision":"selected","selected_option_ids":[null]}`},
 		{"fail null action", inbox.KindFail, json.RawMessage(`{}`), `{"kind":"fail","action":null}`},
-		{"memory_candidate null action", inbox.KindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":null}`},
+		{"memory_candidate action", inbox.KindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":null}`},
 		{"memory_candidate edit_accept null edited_body", inbox.KindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":"edit_accept","edited_body":null}`},
-		{"browser_handoff null action", inbox.KindBrowserHandoff, json.RawMessage(`{}`), `{"kind":"browser_handoff","action":null}`},
-		{"browser_write null decision", inbox.KindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","decision":null}`},
-		{"browser_write null remember_scope", inbox.KindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","decision":"allow","remember_scope":null}`},
-		{"computer_foreground null decision", inbox.KindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","decision":null}`},
-		{"computer_foreground null remember_scope", inbox.KindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","decision":"allow","remember_scope":null}`},
 	}
 	for _, tc := range invalidResolutions {
 		t.Run("resolution/"+tc.name, func(t *testing.T) {
@@ -689,25 +624,6 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
 			}
 		})
-	}
-
-	for _, k := range []inbox.Kind{inbox.KindBrowserWrite, inbox.KindComputerForeground} {
-		for _, validRaw := range []string{
-			`{"kind":"` + string(k) + `","decision":"allow"}`,
-			`{"kind":"` + string(k) + `","decision":"allow","remember_scope":""}`,
-			`{"kind":"` + string(k) + `","decision":"allow","remember_scope":"once"}`,
-			`{"kind":"` + string(k) + `","decision":"deny","remember_scope":"once"}`,
-		} {
-			if _, _, _, err := inbox.ValidateAndNormalizeResolution(k, json.RawMessage(`{}`), json.RawMessage(validRaw), nil); err != nil {
-				t.Fatalf("expected valid resolution for %s: %v", validRaw, err)
-			}
-		}
-		for _, badScope := range []string{"session", "always", "project"} {
-			badRaw := `{"kind":"` + string(k) + `","decision":"allow","remember_scope":"` + badScope + `"}`
-			if _, _, _, err := inbox.ValidateAndNormalizeResolution(k, json.RawMessage(`{}`), json.RawMessage(badRaw), nil); !errors.Is(err, errno.ValidationError) {
-				t.Fatalf("expected ValidationError for %s, got %v", badRaw, err)
-			}
-		}
 	}
 
 	// ComputeArgsHash must sort nested object keys identically and never HTML-escape && / >.
@@ -756,12 +672,6 @@ func TestInboxCaseVariantKeySmugglingRejected(t *testing.T) {
 		{"fail PRIORITY null", inbox.KindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","PRIORITY":null}`},
 		{"fail RETRYABLE null", inbox.KindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","RETRYABLE":null}`},
 		{"memory_candidate CONFIDENCE uppercase", inbox.KindMemoryCandidate, `{"bot_id":"b1","topic_name":"t","proposed_diff":"d","CONFIDENCE":0.9}`},
-		{"browser_handoff REASON uppercase", inbox.KindBrowserHandoff, `{"REASON":"2fa","browser_tab_id":"t1","origin":"https://x","instruction":"do"}`},
-		{"browser_write ACTION_ARGS null", inbox.KindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","ACTION_ARGS":null}`},
-		{"browser_write ACTION_ARGS array", inbox.KindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","ACTION_ARGS":[1,2,3]}`},
-		{"browser_write BROWSER_PAGE_ID uppercase", inbox.KindBrowserWrite, `{"BROWSER_PAGE_ID":"p1","origin":"https://x","action_summary":"click"}`},
-		{"computer_foreground ACTION_ARGS array", inbox.KindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","ACTION_ARGS":[1,2,3]}`},
-		{"computer_foreground REQUIRES_FOREGROUND null", inbox.KindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","REQUIRES_FOREGROUND":null}`},
 	}
 	for _, tc := range caseSmugglingPayloads {
 		t.Run("payload/"+tc.name, func(t *testing.T) {
@@ -786,9 +696,6 @@ func TestInboxCaseVariantKeySmugglingRejected(t *testing.T) {
 		{"choice DECISION null", inbox.KindChoice, choicePayload, `{"kind":"choice","DECISION":null,"selected_option_ids":["a"]}`},
 		{"fail ACTION uppercase", inbox.KindFail, json.RawMessage(`{}`), `{"kind":"fail","ACTION":"ignore"}`},
 		{"memory_candidate ACTION uppercase", inbox.KindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","ACTION":"accept"}`},
-		{"browser_handoff ACTION uppercase", inbox.KindBrowserHandoff, json.RawMessage(`{}`), `{"kind":"browser_handoff","ACTION":"completed"}`},
-		{"browser_write DECISION uppercase", inbox.KindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","DECISION":"allow"}`},
-		{"computer_foreground DECISION uppercase", inbox.KindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","DECISION":"deny"}`},
 	}
 	for _, tc := range caseSmugglingResolutions {
 		t.Run("resolution/"+tc.name, func(t *testing.T) {

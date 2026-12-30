@@ -35,9 +35,7 @@ import {
   syncBrowserTabBounds,
 } from './bridge';
 import type {
-  BrowserAgentCursorEvent,
   BrowserElementCommentEvent,
-  BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
   ProxySseEventPayload,
@@ -47,15 +45,11 @@ import { describeError } from '@/lib/errors';
 
 function makeMockBridge(): {
   bridge: ElloDesktopBridge;
-  emitCursor: (payload: BrowserAgentCursorEvent) => void;
-  emitHandoff: (payload: BrowserHandoffEvent) => void;
   emitComment: (payload: BrowserElementCommentEvent) => void;
   emitQuitHoldPrompt: (remainingMs: number) => void;
   emitProxySse: (payload: ProxySseEventPayload) => void;
   emitNotificationClick: (id: number) => void;
 } {
-  let cursorCb: ((payload: BrowserAgentCursorEvent) => void) | null = null;
-  let handoffCb: ((payload: BrowserHandoffEvent) => void) | null = null;
   let commentCb: ((payload: BrowserElementCommentEvent) => void) | null = null;
   let quitHoldPromptCb: ((payload: { remainingMs: number }) => void) | null =
     null;
@@ -223,18 +217,6 @@ function makeMockBridge(): {
     focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
       Promise.resolve({ focused: true }),
     ),
-    onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
-      cursorCb = cb;
-      return () => {
-        cursorCb = null;
-      };
-    }),
-    onHandoffRequired: vi.fn<ElloDesktopBridge['onHandoffRequired']>((cb) => {
-      handoffCb = cb;
-      return () => {
-        handoffCb = null;
-      };
-    }),
     onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>(
       () => () => undefined,
     ),
@@ -276,8 +258,6 @@ function makeMockBridge(): {
 
   return {
     bridge,
-    emitCursor: (payload) => cursorCb?.(payload),
-    emitHandoff: (payload) => handoffCb?.(payload),
     emitComment: (payload) => commentCb?.(payload),
     emitQuitHoldPrompt: (remainingMs) => quitHoldPromptCb?.({ remainingMs }),
     emitProxySse: (payload) => proxySseCb?.(payload),
@@ -325,13 +305,7 @@ describe('lib/desktop bridge', () => {
   });
 
   it('routes openIn, keepAwake, quitHold, tokens, notifications, logs, and browser events through Electron preload bridge', async () => {
-    const {
-      bridge,
-      emitCursor,
-      emitHandoff,
-      emitComment,
-      emitNotificationClick,
-    } = makeMockBridge();
+    const { bridge, emitComment, emitNotificationClick } = makeMockBridge();
     window.elloDesktop = bridge;
 
     expect(isElectronDesktop()).toBe(true);
@@ -387,12 +361,8 @@ describe('lib/desktop bridge', () => {
     expect(error).toBeInstanceOf(Error);
     expect(describeError(error).text).toBe('读不到 /x/run/api.token');
 
-    const cursors: BrowserAgentCursorEvent[] = [];
-    const handoffs: BrowserHandoffEvent[] = [];
     const comments: BrowserElementCommentEvent[] = [];
     const unsub = subscribeDesktopBrowserEvents({
-      onAgentCursor: (ev) => cursors.push(ev),
-      onHandoffRequired: (ev) => handoffs.push(ev),
       onElementCommentAdded: (ev) => comments.push(ev),
     });
 
@@ -426,18 +396,6 @@ describe('lib/desktop bridge', () => {
     });
     expect(inspectSnap?.inspect_mode).toBe(true);
 
-    emitCursor({
-      browser_tab_id: 'btab_01',
-      x: 120,
-      y: 80,
-      action: 'click',
-      label: 'Submit',
-    });
-    emitHandoff({
-      browser_tab_id: 'btab_01',
-      reason: 'passkey',
-      origin: 'https://github.com',
-    });
     emitComment({
       id: 'bcmt_1',
       browser_tab_id: 'btab_01',
@@ -455,8 +413,6 @@ describe('lib/desktop bridge', () => {
       createdAt: '2026-12-02T00:00:00.000Z',
     });
 
-    expect(cursors).toHaveLength(1);
-    expect(handoffs).toHaveLength(1);
     expect(comments).toHaveLength(1);
     unsub();
   });

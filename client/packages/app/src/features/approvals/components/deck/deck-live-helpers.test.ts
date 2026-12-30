@@ -140,8 +140,6 @@ describe('deck-live-helpers', () => {
 
   it('identifies command/security inbox kinds and excludes cmd-only attention items from Deck queue', () => {
     expect(isCommandApprovalInboxKind('cmd')).toBe(true);
-    expect(isCommandApprovalInboxKind('browser_write')).toBe(true);
-    expect(isCommandApprovalInboxKind('computer_foreground')).toBe(true);
     expect(isCommandApprovalInboxKind('choice')).toBe(false);
 
     const botsById = new Map([[BOT_ALPHA.id, BOT_ALPHA]]);

@@ -60,7 +60,6 @@ function makeBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
     archived_at: null,
     avatar_ref: 'preset:lead',
     color: 'indigo',
-    computer_target: 'local',
     created_at: now,
     default_effort: 'medium',
     default_fast: false,
@@ -131,7 +130,6 @@ function makeSession(
     },
     created_at: now,
     effective_config: {
-      computer_target: 'local',
       effort: 'medium',
       fallback_model: null,
       fast: false,

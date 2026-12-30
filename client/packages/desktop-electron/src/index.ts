@@ -12,20 +12,6 @@ export {
   type ProxyTokenSource,
 } from './api-proxy.js';
 export {
-  CdpWsProxy,
-  ElectronDebuggerLease,
-  decodeClientWsFrame,
-  encodeServerWsFrame,
-  extractPresentedToken,
-  generateCdpToken,
-  isAllowedOriginHeader,
-  isLoopbackHostHeader,
-  verifyTokenConstantTime,
-  type CdpDetachListener,
-  type CdpEventListener,
-  type CdpTargetResolver,
-} from './cdp-proxy.js';
-export {
   DESKTOP_IPC_CHANNELS,
   KeepAwakeController,
   QuitHoldGuard,
@@ -66,7 +52,6 @@ export {
   type ElectronBrowserWindow,
   type ElectronContentView,
   type ElectronContextBridge,
-  type ElectronDebugger,
   type ElectronDock,
   type ElectronIpcMain,
   type ElectronIpcRenderer,
@@ -94,7 +79,6 @@ export {
   JSONRPC_METHOD_NOT_FOUND,
   JSONRPC_PARSE_ERROR,
   JsonRpcMethodError,
-  extractRequiredBrowserTabId,
   type HostBridgeClientOptions,
   type HostCapability,
   type WebSocketFactory,
@@ -142,8 +126,6 @@ export {
   clampZoomFactor,
   createPreloadApi,
   exposeDesktopBridge,
-  type DesktopAgentCursorPayload,
-  type DesktopHandoffPayload,
   type ElloDesktopPreloadApi,
 } from './preload.js';
 export {
@@ -203,7 +185,6 @@ export {
   MAX_HIDDEN_KEEP_ALIVE_TABS,
   WindowManager,
   buildProfilePartitionKey,
-  downloadHandoffReasonLabel,
   extractBrowserLoadErrorCode,
   generateBrowserTabId,
   isErrAborted,
@@ -222,6 +203,4 @@ export {
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
   type LocalPathGuardOptions,
-  type TabDownloadNotification,
-  type TabWindowOpenNotification,
 } from './window-manager.js';

@@ -155,7 +155,7 @@ message BotView {
   string default_effort = 14 [(api.go_tag) = 'json:"default_effort"'];
   bool default_fast = 15 [(api.go_tag) = 'json:"default_fast"'];
   string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
-  string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
+  reserved 17;
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
@@ -190,7 +190,7 @@ message BotDetailView {
   string default_effort = 14 [(api.go_tag) = 'json:"default_effort"'];
   bool default_fast = 15 [(api.go_tag) = 'json:"default_fast"'];
   string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
-  string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
+  reserved 17;
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
@@ -243,7 +243,7 @@ message CreateBotRequest {
   string default_effort = 12 [(api.body) = "default_effort"];
   bool default_fast = 13 [(api.body) = "default_fast"];
   string default_permission_mode = 14 [(api.body) = "default_permission_mode"];
-  string computer_target = 15 [(api.body) = "computer_target"];
+  reserved 15;
   string who_can_ask = 16 [(api.body) = "who_can_ask"];
   repeated string allowed_skills = 18 [(api.body) = "allowed_skills"];
   optional BotMemoryTidyConfig mem_tidy_config = 20 [(api.body) = "mem_tidy_config"];
@@ -277,7 +277,7 @@ message UpdateBotRequest {
   optional string default_effort = 14 [(api.body) = "default_effort"];
   optional bool default_fast = 15 [(api.body) = "default_fast"];
   optional string default_permission_mode = 16 [(api.body) = "default_permission_mode"];
-  optional string computer_target = 17 [(api.body) = "computer_target"];
+  reserved 17;
   optional string who_can_ask = 18 [(api.body) = "who_can_ask"];
   repeated string allowed_skills = 20 [(api.body) = "allowed_skills"];
   optional BotMemoryTidyConfig mem_tidy_config = 22 [(api.body) = "mem_tidy_config"];

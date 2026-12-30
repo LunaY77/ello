@@ -50,7 +50,7 @@ ello terminal stage \
   --lease session --no-open
 ```
 
-- Pass `--no-open` when running headless or when the owner did not ask to open a browser preview tab.
+- Pass `--no-open` when running headless or when the owner did not ask to open a desktop web preview tab.
 - Default `--focus` is `false` so staging never steals desktop window focus.
 
 Always inspect and release temporary servers when finished:
@@ -85,3 +85,9 @@ ello open terminal term_01ABC
   - `ello open url` permits `http://`, `https://`, and local `.html`/`.htm` previews inside authorized workspaces; `javascript:`, `data:`, and non-HTML local files are rejected with exit `2`.
   - `ello open bot --tab` accepts `chats`, `items`, or `about`.
 <!-- /capability -->
+
+## 4. Preview vs External Browser & Desktop GUI Automation
+
+- **Human desktop split-workbench preview**: When you want the owner to preview a local `localhost` dev page or static `.html` report alongside the chat in the desktop split workbench, use `ello open url <url>` (or `ello open file <path>` for workspace files).
+- **Web browser automation & Web QA**: When you need logged-in browser automation, form filling, button clicking, page extraction, or Web QA testing, invoke the external **`ego-browser` (`ego-lite`)** Skill / CLI directly.
+- **Native desktop GUI automation**: When you need to drive a native desktop GUI application on the host, invoke the external **`cua-driver`** Skill / CLI directly.

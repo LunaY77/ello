@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -436,43 +435,7 @@ func TestWorkbenchSpaceCleanupReportSnakeCaseAndRealReleasedPorts(t *testing.T) 
 	}
 }
 
-type fakeManagedBrowserOpener struct {
-	mu      sync.Mutex
-	calls   []ManagedBrowserOpenInput
-	origins map[string]string
-	seq     int
-}
-
-func (f *fakeManagedBrowserOpener) OpenOrReuseTab(_ context.Context, in ManagedBrowserOpenInput) (ManagedBrowserOpenResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, in)
-	if f.origins == nil {
-		f.origins = make(map[string]string)
-	}
-	key := extractOriginKey(in.URL)
-	if in.ReuseOrigin {
-		if existingID, ok := f.origins[key]; ok {
-			return ManagedBrowserOpenResult{
-				BrowserTabID: existingID,
-				URL:          in.URL,
-				Reused:       true,
-			}, nil
-		}
-	}
-	f.seq++
-	tabID := fmt.Sprintf("btab_managed_%d", f.seq)
-	if key != "" {
-		f.origins[key] = tabID
-	}
-	return ManagedBrowserOpenResult{
-		BrowserTabID: tabID,
-		URL:          in.URL,
-		Reused:       false,
-	}, nil
-}
-
-func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T) {
+func TestWorkbenchStageAndBrowserOpenOriginReuseAndNoOpen(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -483,7 +446,6 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	sh := newTestShellCmds(t, termSvc.DefaultShell())
 
 	sessPub := &recordingSessionPub{}
-	opener := &fakeManagedBrowserOpener{}
 	// Inject deterministic PortScanner to confirm custom PortScanner wiring too.
 	scanner := wsports.NewScanner(wsports.Config{
 		CacheTTL: -1,
@@ -503,7 +465,6 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 		ElloHome:         tmp,
 		Terminals:        termSvc,
 		PortScanner:      scanner,
-		BrowserOpener:    opener,
 		SessionPublisher: sessPub,
 		Leases:           proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
 		ProbeInterval:    20 * time.Millisecond,
@@ -514,8 +475,7 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 		BotID:     "bot_stage_1",
 	}
 
-	// 1. Stage with NoOpen=true starts terminal without calling ManagedBrowserOpener
-	//    or emitting a browser open_tab command.
+	// 1. Stage with NoOpen=true starts terminal without emitting a preview open_tab command.
 	noOpenStage, err := wb.Stage(ctx, caller, SpaceStageRequest{
 		Cmd:         sh.keepAlive("STAGE_NO_OPEN_OK"),
 		Name:        "bg-service",
@@ -527,11 +487,8 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	if err != nil {
 		t.Fatalf("Stage(NoOpen=true): %v", err)
 	}
-	if !noOpenStage.OK || !noOpenStage.NoOpen || noOpenStage.BrowserTabID != nil || noOpenStage.BrowserCommandID != "" || noOpenStage.Reused {
+	if !noOpenStage.OK || !noOpenStage.NoOpen || noOpenStage.BrowserCommandID != "" || noOpenStage.Reused {
 		t.Fatalf("unexpected Stage(NoOpen=true) response: %+v", noOpenStage)
-	}
-	if len(opener.calls) != 0 {
-		t.Fatalf("ManagedBrowserOpener must not be called when NoOpen=true, got %d calls", len(opener.calls))
 	}
 	for _, ev := range sessPub.events {
 		if ev.TabKind == "browser" {
@@ -539,7 +496,7 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 		}
 	}
 
-	// 2. Stage with NoOpen=false invokes ManagedBrowserOpener and returns real BrowserTabID + Reused=false.
+	// 2. Stage with NoOpen=false opens preview URL with Reused=false.
 	stage1, err := wb.Stage(ctx, caller, SpaceStageRequest{
 		Cmd:         sh.keepAlive("STAGE_NO_OPEN_OK"),
 		Name:        "bg-service",
@@ -551,11 +508,11 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	if err != nil {
 		t.Fatalf("Stage(1): %v", err)
 	}
-	if !stage1.OK || stage1.NoOpen || stage1.BrowserTabID == nil || *stage1.BrowserTabID != "btab_managed_1" || stage1.Reused {
+	if !stage1.OK || stage1.NoOpen || stage1.Reused {
 		t.Fatalf("unexpected Stage(1) response: %+v", stage1)
 	}
 
-	// 3. Second BrowserOpen to same origin with ReuseOrigin=true returns Reused=true and same BrowserTabID.
+	// 3. Second BrowserOpen to same origin with ReuseOrigin=true returns Reused=true.
 	open2, err := wb.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:5173/settings",
 		ReuseOrigin: true,
@@ -563,11 +520,11 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	if err != nil {
 		t.Fatalf("BrowserOpen(reuse): %v", err)
 	}
-	if !open2.OK || !open2.Reused || open2.BrowserTabID == nil || *open2.BrowserTabID != "btab_managed_1" {
-		t.Fatalf("expected Reused=true with btab_managed_1, got %+v", open2)
+	if !open2.OK || !open2.Reused {
+		t.Fatalf("expected Reused=true, got %+v", open2)
 	}
 
-	// 4. BrowserOpen with ReuseOrigin=false opens a brand-new tab with Reused=false.
+	// 4. BrowserOpen with ReuseOrigin=false opens a fresh preview tab with Reused=false.
 	open3, err := wb.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:5173/fresh",
 		ReuseOrigin: false,
@@ -575,25 +532,24 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	if err != nil {
 		t.Fatalf("BrowserOpen(no-reuse): %v", err)
 	}
-	if !open3.OK || open3.Reused || open3.BrowserTabID == nil || *open3.BrowserTabID != "btab_managed_2" {
-		t.Fatalf("expected Reused=false with btab_managed_2, got %+v", open3)
+	if !open3.OK || open3.Reused {
+		t.Fatalf("expected Reused=false, got %+v", open3)
 	}
 
-	// 5. Fallback origin-reuse tracking works accurately even without a ManagedBrowserOpener.
-	wb.SetBrowserOpener(nil)
+	// 5. Distinct origin returns Reused=false on first open and Reused=true on second open.
 	noOpener1, err := wb.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:4173/a",
 		ReuseOrigin: true,
 	})
 	if err != nil || noOpener1.Reused {
-		t.Fatalf("first BrowserOpen without opener should return Reused=false: (%+v, %v)", noOpener1, err)
+		t.Fatalf("first BrowserOpen on new origin should return Reused=false: (%+v, %v)", noOpener1, err)
 	}
 	noOpener2, err := wb.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:4173/b",
 		ReuseOrigin: true,
 	})
 	if err != nil || !noOpener2.Reused {
-		t.Fatalf("second BrowserOpen same origin without opener should return Reused=true: (%+v, %v)", noOpener2, err)
+		t.Fatalf("second BrowserOpen same origin should return Reused=true: (%+v, %v)", noOpener2, err)
 	}
 
 	// Clean up live terminal lease cleanly.

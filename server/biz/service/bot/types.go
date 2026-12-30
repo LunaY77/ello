@@ -71,7 +71,6 @@ type View struct {
 	DefaultEffort         string           `json:"default_effort"`
 	DefaultFast           bool             `json:"default_fast"`
 	DefaultPermissionMode string           `json:"default_permission_mode"`
-	ComputerTarget        string           `json:"computer_target"`
 	WhoCanAsk             string           `json:"who_can_ask"`
 	AllowedSkills         []string         `json:"allowed_skills"`
 	MemTidyConfig         MemoryTidyConfig `json:"mem_tidy_config"`
@@ -141,7 +140,6 @@ type CreateBotInput struct {
 	DefaultEffort         string
 	DefaultFast           bool
 	DefaultPermissionMode string
-	ComputerTarget        string
 	WhoCanAsk             string
 	AllowedSkills         []string
 	MemTidyConfig         *MemoryTidyConfig
@@ -171,7 +169,6 @@ type UpdateBotInput struct {
 	DefaultEffort         *string
 	DefaultFast           *bool
 	DefaultPermissionMode *string
-	ComputerTarget        *string
 	WhoCanAsk             *string
 	AllowedSkills         pack.Patch[[]string]
 	MemTidyConfig         *MemoryTidyConfig
@@ -239,7 +236,6 @@ type SessionOverridesView struct {
 	Effort         *string `json:"effort"`
 	Fast           *bool   `json:"fast"`
 	PermissionMode *string `json:"permission_mode"`
-	ComputerTarget *string `json:"computer_target"`
 }
 
 // SessionEffectiveConfigView mirrors SessionEffectiveConfig in docs/openapi.json.
@@ -249,7 +245,6 @@ type SessionEffectiveConfigView struct {
 	Effort         string  `json:"effort"`
 	Fast           bool    `json:"fast"`
 	PermissionMode string  `json:"permission_mode"`
-	ComputerTarget string  `json:"computer_target"`
 }
 
 // SessionContextStatsView mirrors SessionContextStats in docs/openapi.json.
@@ -413,7 +408,6 @@ type botUpdatePlan struct {
 	fallbackModel         *string
 	defaultEffort         *string
 	defaultPermissionMode *string
-	computerTarget        *string
 	whoCanAsk             *string
 	setFolderID           bool
 	folderID              *string
@@ -446,7 +440,6 @@ func (p botUpdatePlan) MarshalJSON() ([]byte, error) {
 		{p.setDefaultModel, "default_model", p.defaultModel},
 		{p.setFallbackModel, "fallback_model", p.fallbackModel},
 		{p.defaultPermissionMode != nil, "default_permission_mode", p.defaultPermissionMode},
-		{p.computerTarget != nil, "computer_target", p.computerTarget},
 		{p.whoCanAsk != nil, "who_can_ask", p.whoCanAsk},
 		{p.setFolderID, "folder_id", p.folderID},
 		{p.folderPosition != nil, "folder_position", p.folderPosition},

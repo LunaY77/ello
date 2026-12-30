@@ -87,9 +87,6 @@ func BlockingApprovalInboxKinds() []string {
 	return []string{
 		"cmd",
 		"choice",
-		"browser_handoff",
-		"browser_write",
-		"computer_foreground",
 	}
 }
 

@@ -17,14 +17,14 @@ func TestLoadBundleAndDefensiveCopies(t *testing.T) {
 	if !ok {
 		t.Fatal("missing 'ello' topic")
 	}
-	if len(elloTopic.References) != 7 {
-		t.Fatalf("expected 7 references under ello, got %d", len(elloTopic.References))
+	if len(elloTopic.References) != 6 {
+		t.Fatalf("expected 6 references under ello, got %d", len(elloTopic.References))
 	}
-	if ref, found := elloTopic.ReferenceByName("browser"); !found || ref.Path != "references/browser.md" {
-		t.Fatalf("ReferenceByName(browser) = (%+v, %v)", ref, found)
+	if ref, found := elloTopic.ReferenceByName("terminal-and-open"); !found || ref.Path != "references/terminal-and-open.md" {
+		t.Fatalf("ReferenceByName(terminal-and-open) = (%+v, %v)", ref, found)
 	}
-	if ref, found := elloTopic.ReferenceByName("references/browser.md"); !found || ref.Name != "browser" {
-		t.Fatalf("ReferenceByName(references/browser.md) = (%+v, %v)", ref, found)
+	if ref, found := elloTopic.ReferenceByName("references/terminal-and-open.md"); !found || ref.Name != "terminal-and-open" {
+		t.Fatalf("ReferenceByName(references/terminal-and-open.md) = (%+v, %v)", ref, found)
 	}
 	if !b1.IsReleasedDigest("ello", elloTopic.StubSHA256) {
 		t.Fatalf("current ello stub SHA-256 %s missing from released digests", elloTopic.StubSHA256)

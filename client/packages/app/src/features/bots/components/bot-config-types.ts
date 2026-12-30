@@ -36,9 +36,6 @@ export type BotConfigPermissionMode =
 export type BotConfigPrimaryPermissionMode =
   'ask' | 'accept_edits' | 'full_access';
 
-/** 运行主机目标（对齐 OpenAPI `ComputerTarget`）。 */
-export type BotConfigComputerTarget = 'local' | 'cloud';
-
 /** 谁能调用策略（对齐 OpenAPI `WhoCanAskMode`）。 */
 export type BotConfigWhoCanAsk =
   'owner_only' | 'whitelist' | 'any_connector_peer';
@@ -206,7 +203,6 @@ export interface BotConfigProfile {
   readonly defaultFast: boolean;
   readonly fallbackModel: string | null;
   readonly defaultPermissionMode: BotConfigPermissionMode;
-  readonly computerTarget: BotConfigComputerTarget;
   readonly whoCanAsk: BotConfigWhoCanAsk;
   readonly chatsCount?: number;
   readonly itemsCount?: number;

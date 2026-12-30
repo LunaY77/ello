@@ -24,7 +24,6 @@ function makeBot(partial: Partial<Bot> & { id: string; name: string }): Bot {
     archived_at: null,
     avatar_ref: null,
     color: 'indigo',
-    computer_target: 'local',
     created_at: BASE_TIME,
     default_effort: 'medium',
     default_fast: false,
@@ -90,7 +89,6 @@ function makeSession(
     },
     created_at: BASE_TIME,
     effective_config: {
-      computer_target: 'local',
       effort: 'medium',
       fallback_model: null,
       fast: false,

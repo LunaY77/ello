@@ -383,16 +383,14 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.default_effort).toBe('low');
     });
 
-    // 3. Permissions & Workspaces：切换权限模式、主机、谁能调用与目录读写/只读授权
+    // 3. Permissions & Workspaces：切换权限模式、谁能调用与目录读写/只读授权
     await screen.findByTestId('bot-config-section-permissions');
     await user.click(screen.getByTestId('perm-tile-full_access'));
-    await user.click(screen.getByTestId('computer-target-cloud'));
     await user.click(screen.getByTestId('who-can-ask-whitelist'));
 
     await waitFor(() => {
       const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
       expect(updated?.default_permission_mode).toBe('full_access');
-      expect(updated?.computer_target).toBe('cloud');
       expect(updated?.who_can_ask).toBe('whitelist');
     });
 

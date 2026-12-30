@@ -9,11 +9,10 @@ import "public/auth_options.proto";
 
 option go_package = "public/hostbridge";
 
-// HostLeaseMetadata holds desktop CDP lease details and host runtime metadata.
+// HostLeaseMetadata holds execution host lease details and runtime metadata.
 message HostLeaseMetadata {
   string lease_id = 1 [(api.go_tag) = 'json:"lease_id,omitempty"'];
-  string cdp_ws_url = 2 [(api.go_tag) = 'json:"cdp_ws_url,omitempty"'];
-  string cdp_token_header = 3 [(api.go_tag) = 'json:"cdp_token_header,omitempty"'];
+  reserved 2, 3;
   string electron_version = 4 [(api.go_tag) = 'json:"electron_version,omitempty"'];
   string platform = 5 [(api.go_tag) = 'json:"platform,omitempty"'];
   string app_version = 6 [(api.go_tag) = 'json:"app_version,omitempty"'];
@@ -25,7 +24,7 @@ message HostInfo {
   string host_id = 1 [(api.go_tag) = 'json:"host_id"'];
   string connection_id = 2 [(api.go_tag) = 'json:"connection_id"'];
   repeated string capabilities = 3 [(api.go_tag) = 'json:"capabilities"'];
-  string cdp_ws_url = 4 [(api.go_tag) = 'json:"cdp_ws_url,omitempty"'];
+  reserved 4;
   HostLeaseMetadata lease = 5 [(api.go_tag) = 'json:"lease"'];
   string connected_at = 6 [(api.go_tag) = 'json:"connected_at"'];
   string last_heartbeat_at = 7 [(api.go_tag) = 'json:"last_heartbeat_at"'];

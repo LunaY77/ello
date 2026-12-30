@@ -16,7 +16,6 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	publicauth "github.com/LunaY77/ello/server/biz/model/public/auth"
-	publicautomation "github.com/LunaY77/ello/server/biz/model/public/automation"
 	publicbot "github.com/LunaY77/ello/server/biz/model/public/bot"
 	publicconnector "github.com/LunaY77/ello/server/biz/model/public/connector"
 	publicharness "github.com/LunaY77/ello/server/biz/model/public/harness"
@@ -248,7 +247,6 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 
 	compiledPublic := map[string]protoreflect.FileDescriptor{
 		"public/auth.proto":              publicauth.File_auth_proto,
-		"public/automation.proto":        publicautomation.File_automation_proto,
 		"public/bot.proto":               publicbot.File_bot_proto,
 		"public/connector.proto":         publicconnector.File_connector_proto,
 		"public/harness.proto":           publicharness.File_harness_proto,

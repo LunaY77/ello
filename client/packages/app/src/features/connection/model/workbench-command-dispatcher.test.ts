@@ -9,7 +9,10 @@ import {
 import {
   acquirePtyEntry,
   destroyAllPtyEntries,
+  getBrowserSessionSnapshot,
   hasPtyPoolEntry,
+  resetBrowserSessionSnapshots,
+  setBrowserSessionSnapshot,
   usePtyStore,
 } from '@/features/workspace-panel';
 import { registerNavigator } from '@/lib/navigation';
@@ -374,6 +377,29 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       },
       'secondary',
     );
+    resetBrowserSessionSnapshots();
+    setBrowserSessionSnapshot('btab_close_cmd_1', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_close_cmd_1',
+          url: 'https://example.com/close-test',
+          title: 'Main',
+        },
+        {
+          browser_tab_id: 'btab_close_cmd_sub1',
+          url: 'https://example.com/sub-1',
+          title: 'Sub 1',
+        },
+        {
+          browser_tab_id: 'btab_close_cmd_sub2',
+          url: 'https://example.com/sub-2',
+          title: 'Sub 2',
+        },
+      ],
+      activeSubTabId: 'btab_close_cmd_sub2',
+      history: ['https://example.com/close-test'],
+      historyIndex: 0,
+    });
 
     const onDisconnectPty = vi.fn();
     usePtyStore.getState().ensureSession('term_close_cmd_1', 'Closeable PTY');
@@ -428,7 +454,11 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
         },
       },
     );
+    expect(closeBrowserTabSpy).toHaveBeenCalledTimes(3);
     expect(closeBrowserTabSpy).toHaveBeenCalledWith('btab_close_cmd_1');
+    expect(closeBrowserTabSpy).toHaveBeenCalledWith('btab_close_cmd_sub1');
+    expect(closeBrowserTabSpy).toHaveBeenCalledWith('btab_close_cmd_sub2');
+    expect(getBrowserSessionSnapshot('btab_close_cmd_1')).toBeUndefined();
     expect(closedHooks).toContain(browserTab.id);
 
     // Attempting close_tab on pinned Home must neither close it nor invoke cleanup hook

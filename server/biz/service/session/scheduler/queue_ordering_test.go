@@ -69,7 +69,6 @@ func seedQueueOrderingSession(t *testing.T, db *dal.DBPair) string {
 		DefaultHarnessID:      "native",
 		DefaultEffort:         "medium",
 		DefaultPermissionMode: "full_access",
-		ComputerTarget:        "local",
 		WhoCanAsk:             "owner_only",
 		Enabled:               1,
 		Revision:              1,

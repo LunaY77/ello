@@ -48,8 +48,6 @@ const (
 
 	CodeCollabAlreadyResolved = "collab.already_resolved"
 
-	CodeBrowserDriverError = "browser.driver_error"
-
 	CodeConnectorAuthError = "connector.auth_error"
 
 	CodeHarnessAuthRequired     = "harness.auth_required"
@@ -106,8 +104,6 @@ var (
 		{Code: CodeSessionStopUnknown, Title: "Stop Status Unknown", HTTPStatus: http.StatusServiceUnavailable, Origin: OriginSystem, Retryable: true, CLIExitCode: ExitRetryable},
 
 		{Code: CodeCollabAlreadyResolved, Title: "Already Resolved", HTTPStatus: http.StatusConflict, Origin: OriginClient, Retryable: false, CLIExitCode: ExitConflict},
-
-		{Code: CodeBrowserDriverError, Title: "Browser Driver Error", HTTPStatus: http.StatusBadGateway, Origin: OriginUpstream, Retryable: true, CLIExitCode: ExitRetryable},
 
 		{Code: CodeConnectorAuthError, Title: "Connector Auth Error", HTTPStatus: http.StatusBadGateway, Origin: OriginUpstream, Retryable: false, CLIExitCode: ExitAuth},
 

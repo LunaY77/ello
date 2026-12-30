@@ -17,20 +17,17 @@ import (
 	"strings"
 )
 
-// Kind identifies one of the 9 canonical approval/intervention card kinds.
+// Kind identifies one of the 6 canonical approval/intervention card kinds.
 type Kind string
 
 // Canonical Inbox approval card kinds enforced by ck_inbox_items_kind.
 const (
-	KindCmd                Kind = "cmd"
-	KindChoice             Kind = "choice"
-	KindFail               Kind = "fail"
-	KindMemoryCandidate    Kind = "memory_candidate"
-	KindBrowserHandoff     Kind = "browser_handoff"
-	KindBrowserWrite       Kind = "browser_write"
-	KindComputerForeground Kind = "computer_foreground"
-	KindSoulEdit           Kind = "soul_edit"
-	KindBotOffer           Kind = "bot_offer"
+	KindCmd             Kind = "cmd"
+	KindChoice          Kind = "choice"
+	KindFail            Kind = "fail"
+	KindMemoryCandidate Kind = "memory_candidate"
+	KindSoulEdit        Kind = "soul_edit"
+	KindBotOffer        Kind = "bot_offer"
 )
 
 // SoulProposalNoticeCode is the session system.notice code emitted when a Bot
@@ -77,9 +74,7 @@ const (
 )
 
 var highRiskKinds = map[Kind]struct{}{
-	KindCmd:                {},
-	KindBrowserWrite:       {},
-	KindComputerForeground: {},
+	KindCmd: {},
 }
 
 // IsHighRiskKind reports whether kind requires anti-tamper hash confirmation
@@ -239,18 +234,6 @@ type MemoryCandidateResolutionDecision struct {
 	Kind       string  `json:"kind"`
 	Action     string  `json:"action"`
 	EditedBody *string `json:"edited_body,omitempty"`
-}
-
-// BrowserHandoffResolutionDecision is the typed decision payload for a "browser_handoff" card.
-type BrowserHandoffResolutionDecision struct {
-	Kind   string `json:"kind"`
-	Action string `json:"action"`
-}
-
-// AllowDenyResolutionDecision is the typed decision payload for browser_write and computer_foreground cards.
-type AllowDenyResolutionDecision struct {
-	Kind     string `json:"kind"`
-	Decision string `json:"decision"`
 }
 
 // SoulEditPayload is the canonical payload persisted on kind="soul_edit" inbox cards.
@@ -738,13 +721,6 @@ type cmdResolutionNormalized struct {
 	Outcome       ResolutionOutcome `json:"outcome"`
 }
 
-type allowDenyResolutionNormalized struct {
-	Kind     string            `json:"kind"`
-	Decision string            `json:"decision"`
-	Note     *string           `json:"note,omitempty"`
-	Outcome  ResolutionOutcome `json:"outcome"`
-}
-
 type choiceResolutionNormalized struct {
 	Kind              string            `json:"kind"`
 	Decision          string            `json:"decision,omitempty"`
@@ -767,13 +743,6 @@ type memoryCandidateResolutionNormalized struct {
 	EditedBody *string           `json:"edited_body,omitempty"`
 	Note       *string           `json:"note,omitempty"`
 	Outcome    ResolutionOutcome `json:"outcome"`
-}
-
-type browserHandoffResolutionNormalized struct {
-	Kind    string            `json:"kind"`
-	Action  string            `json:"action"`
-	Note    *string           `json:"note,omitempty"`
-	Outcome ResolutionOutcome `json:"outcome"`
 }
 
 type soulEditResolutionNormalized struct {

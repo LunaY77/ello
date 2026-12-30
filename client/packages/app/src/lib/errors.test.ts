@@ -21,7 +21,7 @@ import {
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
-const ALL_35_CANONICAL_CODES = [
+const ALL_34_CANONICAL_CODES = [
   'common.invalid_request',
   'common.validation_error',
   'common.policy_blocked',
@@ -49,7 +49,6 @@ const ALL_35_CANONICAL_CODES = [
   'session.run_cancelled',
   'session.stop_unknown',
   'collab.already_resolved',
-  'browser.driver_error',
   'connector.auth_error',
   'harness.auth_required',
   'harness.model_unavailable',
@@ -59,10 +58,10 @@ const ALL_35_CANONICAL_CODES = [
   'host.unavailable',
 ] as const;
 
-describe('35-code bilingual error catalog', () => {
-  it('covers 100% of all 35 canonical domain.reason codes in both zh-CN and en with zero English CJK residue', () => {
-    expect(ALL_35_CANONICAL_CODES).toHaveLength(35);
-    for (const code of ALL_35_CANONICAL_CODES) {
+describe('34-code bilingual error catalog', () => {
+  it('covers 100% of all 34 canonical domain.reason codes in both zh-CN and en with zero English CJK residue', () => {
+    expect(ALL_34_CANONICAL_CODES).toHaveLength(34);
+    for (const code of ALL_34_CANONICAL_CODES) {
       const zh = errorText(code, '__MISSING__', 'zh-CN');
       const en = errorText(code, '__MISSING__', 'en');
       expect(zh, `zh-CN missing ${code}`).not.toBe('__MISSING__');

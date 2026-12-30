@@ -4,7 +4,6 @@ import type {
   ElectronBeforeQuitEvent,
   ElectronBeforeRequestDetails,
   ElectronBrowserWindow,
-  ElectronDebugger,
   ElectronDownloadItem,
   ElectronIpcMain,
   ElectronPowerSaveBlocker,
@@ -19,105 +18,7 @@ import type {
 } from './electron-types.js';
 import type { WebSocketLike } from './host-bridge-client.js';
 
-export interface MockDebugger extends ElectronDebugger {
-  attachCalls: string[];
-  detachCalls: number;
-  commands: { method: string; params?: Record<string, unknown> }[];
-  emitEvent(method: string, params: Record<string, unknown>): void;
-  emitDetach(reason: string): void;
-  setCommandResponder(
-    responder: (method: string, params?: Record<string, unknown>) => unknown,
-  ): void;
-}
-
-export function createMockDebugger(): MockDebugger {
-  let attached = false;
-  const attachCalls: string[] = [];
-  let detachCalls = 0;
-  const commands: { method: string; params?: Record<string, unknown> }[] = [];
-  const messageListeners = new Set<
-    (event: unknown, method: string, params: Record<string, unknown>) => void
-  >();
-  const detachListeners = new Set<(event: unknown, reason: string) => void>();
-  let responder: (
-    method: string,
-    params?: Record<string, unknown>,
-  ) => unknown = (method, params) => ({
-    echoedMethod: method,
-    echoedParams: params ?? {},
-  });
-
-  return {
-    attachCalls,
-    get detachCalls() {
-      return detachCalls;
-    },
-    commands,
-    isAttached: () => attached,
-    attach: (version = '1.3') => {
-      attached = true;
-      attachCalls.push(version);
-    },
-    detach: () => {
-      attached = false;
-      detachCalls += 1;
-    },
-    sendCommand: async (method, params) => {
-      commands.push({ method, params });
-      return await responder(method, params);
-    },
-    on(event: 'message' | 'detach', listener: (...args: never[]) => void) {
-      if (event === 'message') {
-        messageListeners.add(
-          listener as (
-            event: unknown,
-            method: string,
-            params: Record<string, unknown>,
-          ) => void,
-        );
-      } else {
-        detachListeners.add(
-          listener as (event: unknown, reason: string) => void,
-        );
-      }
-    },
-    removeListener(
-      event: 'message' | 'detach',
-      listener: (...args: never[]) => void,
-    ) {
-      if (event === 'message') {
-        messageListeners.delete(
-          listener as (
-            event: unknown,
-            method: string,
-            params: Record<string, unknown>,
-          ) => void,
-        );
-      } else {
-        detachListeners.delete(
-          listener as (event: unknown, reason: string) => void,
-        );
-      }
-    },
-    emitEvent(method, params) {
-      for (const listener of messageListeners) {
-        listener({}, method, params);
-      }
-    },
-    emitDetach(reason) {
-      attached = false;
-      for (const listener of detachListeners) {
-        listener({}, reason);
-      }
-    },
-    setCommandResponder(fn) {
-      responder = fn;
-    },
-  };
-}
-
 export interface MockWebContents extends ElectronWebContents {
-  readonly mockDebugger: MockDebugger;
   readonly sentMessages: { channel: string; args: unknown[] }[];
   readonly executedScripts: string[];
   readonly captureCalls: (ElectronRectangle | undefined)[];
@@ -148,7 +49,6 @@ export function createMockWebContents(): MockWebContents {
   const id = nextWebContentsId;
   nextWebContentsId += 1;
 
-  const mockDebugger = createMockDebugger();
   const history: string[] = [];
   let historyIndex = -1;
   let title = '';
@@ -191,8 +91,6 @@ export function createMockWebContents(): MockWebContents {
 
   return {
     id,
-    debugger: mockDebugger,
-    mockDebugger,
     sentMessages,
     executedScripts,
     captureCalls,

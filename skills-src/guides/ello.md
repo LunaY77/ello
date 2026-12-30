@@ -37,7 +37,7 @@
    - Pass `--dry-run` on any mutating command to validate locally and inspect the planned HTTP request JSON with zero network calls.
    - Pass `--idempotency-key <key>` on write/send/create commands (`items create`, `mail send`, `delegate start`, `session send`, `terminal run`, `api`, etc.) for safe retries.
 5. **Respect 7 semantic exit codes**:
-   - `0` OK · `1` non-retryable internal/runtime/`session.run_cancelled`/subcommand failure · `2` validation/`common.invalid_request`/`common.method_not_allowed`/`harness.context_overflow`/unknown command/untrusted input · `3` auth/scope/policy (`auth.*`, `common.policy_blocked`, `workspace.path_forbidden`, `connector.auth_error`, `harness.auth_required`, `harness.policy_violation`) · `4` `common.not_found` · `5` conflict (`409` `common.conflict`/`common.revision_conflict`/`common.resource_busy`/`common.idempotency_conflict`/`collab.already_resolved`) or missing safety flag (`--yes` / `--force` / `--offer`) · `6` retryable transient/rate-limit/unavailable/timeout (`429`/`502`/`503`/`504`: `common.rate_limited`, `common.upstream_rate_limited`, `common.upstream_error`, `common.service_unavailable`, `common.timeout`, `session.stop_unknown`, `browser.driver_error`, `harness.model_unavailable`, `harness.execution_error`, `host.unavailable`).
+   - `0` OK · `1` non-retryable internal/runtime/`session.run_cancelled`/subcommand failure · `2` validation/`common.invalid_request`/`common.method_not_allowed`/`harness.context_overflow`/unknown command/untrusted input · `3` auth/scope/policy (`auth.*`, `common.policy_blocked`, `workspace.path_forbidden`, `connector.auth_error`, `harness.auth_required`, `harness.policy_violation`) · `4` `common.not_found` · `5` conflict (`409` `common.conflict`/`common.revision_conflict`/`common.resource_busy`/`common.idempotency_conflict`/`collab.already_resolved`) or missing safety flag (`--yes` / `--force` / `--offer`) · `6` retryable transient/rate-limit/unavailable/timeout (`429`/`502`/`503`/`504`: `common.rate_limited`, `common.upstream_rate_limited`, `common.upstream_error`, `common.service_unavailable`, `common.timeout`, `session.stop_unknown`, `harness.model_unavailable`, `harness.execution_error`, `host.unavailable`).
 6. **Safety guards on destructive actions**: `ello` never prompts interactively on `stdin`. Destructive mutations require explicit flags (`--yes`, `--force`, `--offer`, `--expected-revision`).
 
 ## 4. Offline Schema Discovery & Raw `/v1/` Calls
@@ -58,9 +58,9 @@ ello api GET /v1/bots --jq '.items | map({id, name, role})'
 - `ello api` strictly permits `/v1/*` paths only (query params go in `-q key=value`, never embedded in `<PATH>`). Never pass `Authorization` or `X-Ello-*` headers via `-H`.
 
 <!-- capability: desktop-ui -->
-## 5. Desktop Workbench Navigation (`ello open`)
+## 5. Desktop Workbench Navigation & Preview (`ello open`)
 
-A desktop UI client is online. Use `ello open` only when the owner explicitly asks to view a file, URL, diff, session, item, Bot, or terminal in the desktop window:
+A desktop UI client is online. Use `ello open` when the owner asks to preview a local `localhost` frontend page, static `.html` report, source file, diff, session, item, Bot, or terminal in the desktop split workbench:
 
 ```sh
 ello open file 'server/biz/app/server.go:120' --worktree wt_123
@@ -72,7 +72,13 @@ ello open url 'http://127.0.0.1:5173'
 - When headless (`desktop_online: false`), `ello open` returns immediately with `ack_status:"no_gui_connected"` without blocking or launching Electron.
 <!-- /capability -->
 
-## 6. Reference Manuals (Load On Demand)
+## 6. Web & Desktop GUI Automation Boundary
+
+- **Human split-workbench preview**: To open a local `localhost` page or `.html` report in the owner's desktop split workbench for human viewing, use `ello open url <url>` (or open a workspace path with `ello open`; see `--reference terminal-and-open`).
+- **Web browser automation & QA**: For logged-in web automation, form interaction, page data extraction, or Web QA testing, invoke the external **`ego-browser` (`ego-lite`)** Skill / CLI directly.
+- **Native desktop GUI automation**: For native desktop GUI application automation, invoke the external **`cua-driver`** Skill / CLI directly.
+
+## 7. Reference Manuals (Load On Demand)
 
 Load only the topic reference needed for your current task using `ello skills get ello --reference <topic>` (raw Markdown, do not pass `--json`):
 
@@ -81,7 +87,6 @@ Load only the topic reference needed for your current task using `ello skills ge
 | `bots-and-sessions` | Creating/listing/deleting Bots, proposing `SOUL.md` edits, inspecting or messaging sessions (`--behavior`, `--stream`) |
 | `items-and-decisions` | Managing flat work items, progress/comments/shares, item artifact storage, `ello ask` decision cards, and `ello approvals` |
 | `mail-and-delegate` | Sending/replying to peer Bot mail (`status` silent rule) and running `ello delegate` fan-out or batch delegation |
-| `terminal-and-open` | Running/waiting/killing/staging managed PTY terminals (`--wait-exit` semantics) and desktop `ello open` navigation |
-| `browser` | Controlling managed browser profiles, tabs, incremental snapshots, screenshots (`--out`), action batches, and human handoff |
+| `terminal-and-open` | Running/waiting/killing/staging managed PTY terminals (`--wait-exit` semantics), desktop `ello open` split-workbench preview, and external `ego-browser` / `cua-driver` routing |
 | `memory-worktree-github` | Managing `bot`/`project` scoped memory, Git worktree leases/handovers, and GitHub PR snapshots, audit logs, and policy |
 | `automations-and-events` | Creating/running scheduled or event automations, GitHub PR watches (`watch-pr`/`unwatch`), persistent `ello wait` rules, `ello events watch` NDJSON streams, and host `devices`/`token` |

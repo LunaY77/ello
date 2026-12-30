@@ -155,7 +155,7 @@ func newSkillsGetCmd(rt *clictx.Runtime) *cobra.Command {
 			return renderSkillTopic(cmd, rt, topic, reference, listRefs, full, explicitJSON, hint)
 		}),
 	}
-	cmd.Flags().StringVar(&reference, "reference", "", "Load one topic reference (e.g. browser or references/browser.md)")
+	cmd.Flags().StringVar(&reference, "reference", "", "Load one topic reference (e.g. terminal-and-open or references/terminal-and-open.md)")
 	cmd.Flags().BoolVar(&listRefs, "references", false, "List available reference manuals for this topic")
 	cmd.Flags().BoolVar(&full, "full", false, "Emit the main guide followed by all visible references")
 	return cmd

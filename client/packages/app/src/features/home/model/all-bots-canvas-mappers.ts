@@ -109,11 +109,7 @@ function pickLatestIso(
 
 function isStandaloneCommandInbox(entry: AttentionItem): boolean {
   if (entry.kind !== 'inbox' || !entry.inboxItem) return false;
-  return (
-    entry.inboxItem.kind === 'cmd' ||
-    entry.inboxItem.kind === 'browser_write' ||
-    entry.inboxItem.kind === 'computer_foreground'
-  );
+  return entry.inboxItem.kind === 'cmd';
 }
 
 function mapSessionKindToThumbnailKind(

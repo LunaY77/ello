@@ -18,8 +18,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
@@ -210,58 +208,19 @@ func TestAppBridgesSwarmWorktreeSlotReleaseAutomationTrustFeishuBrowserAndOnline
 	}
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 
-	// 1. Default browser profile + SecretResolver + dynamic AllowedFileRoots + OnlineHosts.
-	defProf, err := rt.Browser.GetProfile(ctx, "default")
-	if err != nil || defProf.PartitionKey != "persist:ello-profile-default" {
-		t.Fatalf("GetProfile(default) = (%+v, %v), want persist:ello-profile-default", defProf, err)
-	}
-	secRef, err := rt.Connectors.Secrets().Put(ctx, "browser:login", "super-secret-pw")
-	if err != nil {
-		t.Fatalf("Secrets().Put: %v", err)
-	}
-	resolvedSec, err := (&browserConnectorSecretAdapter{bundle: rt.domains}).Resolve(ctx, autoports.SecretRef{SecretRef: secRef})
-	if err != nil || resolvedSec != "super-secret-pw" {
-		t.Fatalf("browser SecretResolver = (%q, %v)", resolvedSec, err)
-	}
-
+	// 1. Project registration + OnlineHosts health reflection.
 	repoDir := filepath.Join(tmp, "ext-project")
 	initTempGitRepo(t, repoDir)
 	proj, err := rt.Workspace.RegisterProject(ctx, repoDir, nil, nil, "local")
 	if err != nil {
 		t.Fatalf("RegisterProject: %v", err)
 	}
-	projHTML := filepath.Join(proj.GetRootPath(), "index.html")
-	if err := os.WriteFile(projHTML, []byte("<h1>ok</h1>"), 0o600); err != nil {
-		t.Fatalf("write projHTML: %v", err)
-	}
-	fileURL := "file://" + filepath.ToSlash(projHTML)
-	if !strings.HasPrefix(filepath.ToSlash(projHTML), "/") {
-		fileURL = "file:///" + filepath.ToSlash(projHTML)
-	}
-	if _, err := rt.Browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID: "default",
-		URL:       fileURL,
-		OpenedBy:  "user",
-	}); err != nil {
-		t.Fatalf("CreateTab on registered project file:// URL failed: %v", err)
-	}
-	tokenFileURL := "file://" + filepath.ToSlash(rt.TokenPath)
-	if !strings.HasPrefix(filepath.ToSlash(rt.TokenPath), "/") {
-		tokenFileURL = "file:///" + filepath.ToSlash(rt.TokenPath)
-	}
-	if _, err := rt.Browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID: "default",
-		URL:       tokenFileURL,
-		OpenedBy:  "user",
-	}); err == nil {
-		t.Fatal("expected ELLO_HOME api.token file:// URL to be blocked by browser AllowedFileRoots")
-	}
 
 	// Register a live HostBridge node and confirm Bootstrap/Health sees desktop_host_online=true.
 	if _, _, err := rt.HostBridge.Registry().Register(protocol.RegisterParams{
 		HostID:       "host_mac_1",
 		Platform:     "darwin",
-		Capabilities: []protocol.Capability{protocol.CapabilityWebviewBrowser, protocol.CapabilityMacOSComputerUse},
+		Capabilities: []protocol.Capability{protocol.CapabilityDesignMode},
 	}, &stubHostBridgePeerConn{id: "conn_mac_1", deviceID: "dev_mac_1"}); err != nil {
 		t.Fatalf("HostBridge Register: %v", err)
 	}

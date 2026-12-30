@@ -35,9 +35,7 @@ import (
 //     or calling `ello workbench cleanup` terminates the staged process PID cleanly.
 //  5. Triggering a real Automation waits for actual session Run completion before
 //     marking `automation_runs.status = "completed"` with the real assistant output.
-//  6. A clean ELLO_HOME automatically exposes the default `"default"` Browser
-//     Profile (`ello browser profiles --json`, zero `NO_BROWSER_PROFILE`).
-func TestL1DelegationWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t *testing.T) {
+func TestL1DelegationWorktreeDAGMailSlotStageLeaseAndAutomation(t *testing.T) {
 	ctx := t.Context()
 
 	freeLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -317,22 +315,6 @@ func TestL1DelegationWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t 
 		ElloHome: elloHome,
 	})
 
-	// ---- Scenario 6: Clean ELLO_HOME exposes built-in "default" Browser Profile ----
-	cliEnv := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
-	profOut, profErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, cliEnv,
-		"browser", "profiles",
-		"--base-url", srv.BaseURL,
-		"--token", srv.APIToken,
-		"--data-dir", srv.ElloHome,
-		"--json",
-	)
-	if err != nil {
-		t.Fatalf("ello browser profiles --json failed: %v (stdout=%s stderr=%s)", err, profOut, profErr)
-	}
-	if !strings.Contains(profOut, `"id":"default"`) || !strings.Contains(profOut, `"persist:ello-profile-default"`) {
-		t.Fatalf("Scenario 6 failed: clean environment missing default browser profile:\n%s", profOut)
-	}
-
 	// Register Git project and Bots.
 	projResp, projBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/projects", srv.APIToken, map[string]any{
 		"root_path": repoDir,
@@ -561,5 +543,5 @@ func TestL1DelegationWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t 
 		t.Fatalf("Scenario 5 failed: automation session records missing assistant output AUTOMATION_TRUE_SUMMARY_327:\n%s", string(recBody))
 	}
 
-	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree delegation start, DAG auto-advance + settled wake, mail ask --wait slot release, workbench stage optional --url + acceptance lease cleanup, true automation completion (>=100ms), and default browser profile", srv.PID, stageJSON.PGID)
+	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree delegation start, DAG auto-advance + settled wake, mail ask --wait slot release, workbench stage optional --url + acceptance lease cleanup, and true automation completion (>=100ms)", srv.PID, stageJSON.PGID)
 }

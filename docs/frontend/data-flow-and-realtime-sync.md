@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart LR
-  Proto["idl/public/*.proto\n(11 份控制面业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(269 操作 / 0 internal)"]
+  Proto["idl/public/*.proto\n(10 份控制面业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(247 操作 / 0 internal)"]
   OpenAPI -->|"pnpm --filter @ello/app gen:api\n(openapi-typescript)"| Schema["src/lib/api/schema.d.ts\n(编译期只读生成文件)"]
   Schema --> Client["openapi-fetch ApiClient\n(src/lib/api/client.ts & domains/*)"]
   Client --> Zod["Zod 4 运行时校验层\n(SSE 帧 / 错误信封 / 动态载荷)"]
@@ -20,7 +20,7 @@ flowchart LR
 
 **工程约束与确定性错误分流**：
 - **零手工漂移**：`src/lib/api/domains/*` 基于 `openapi-fetch` 与生成的 `paths` 类型封装领域接口，路径参数、Query 参数与请求/响应体在 `pnpm typecheck` 阶段全量校验；严禁手改 `schema.d.ts` 或用 `as any` 绕过契约。
-- **确定性错误处理（扁平 RFC 9457 `ProblemDetail` + 35 码双语词典）**：
+- **确定性错误处理（扁平 RFC 9457 `ProblemDetail` + 34 码双语词典）**：
   - `401`（`auth.unauthenticated` / `auth.pairing_invalid`）：立即中止当前 `ConnectionSession` 的全部 SSE/WS 流并清理非本机失效凭据，展示单色 401 重新配对卡，绝不死循环重试；上游引擎或连接器认证失败固定返回 `502`（`harness.auth_required` / `connector.auth_error`，`origin: 'upstream'`），绝不误触发控制面登出；
   - `409`（`common.revision_conflict` / `common.resource_busy` / `common.conflict` / `collab.already_resolved` / `common.idempotency_conflict`）：保留草稿并原地收敛（如他端已答复的决策卡自动收敛为已答回执，`/btw` 合并遇主会话忙碌展示双语温和阻断提示；`common.idempotency_conflict` 保留草稿并重新签发 `Idempotency-Key`）；
   - `422`（`common.validation_error` / `harness.context_overflow`）：由 `retryable: false` 判定不可重试，直接向用户展示友好提示与 `hint` 恢复建议；
@@ -103,8 +103,8 @@ sequenceDiagram
   loop Run 执行期高频流事件
     API-->>Stream: "run.started / text.delta / thinking.delta / tool.started / tool.delta"
     Stream->>Buffer: "按 (session_id, run_id, item_index) 累加流式草稿片段"
-    API-->>Stream: "approval.requested / browser.handoff_required / browser.agent_cursor"
-    Stream->>QC: "实时刷新内联审批卡、决策卡、人工接力提示与浏览器虚拟光标"
+    API-->>Stream: "approval.requested / approval.resolved"
+    Stream->>QC: "实时刷新内联审批卡与决策卡"
   end
 
   API-->>Stream: "tool.finished / run.state (completed | failed | cancelled | interrupted)"
@@ -120,7 +120,7 @@ sequenceDiagram
 
 1. **按需单流生命周期**：仅当该分屏标签处于激活可见态（`isActive === true`）时，才按需建立**唯一一条** `GET /v1/sessions/{child_sid}/stream`；当标签失活、切换另一位队友或关闭分屏时，立即中止并释放旧流，彻底防止多路后台 SSE 泄漏。
 2. **数据融合**：将 `useTranscript(childSessionId)`（落盘记录）、`useStreamBuffers(childSessionId)`（实时增量）与 `useSessionDelegations(parentSessionId)`（同会话全部队友列表，供顶栏一键切台）融合渲染于 `DelegatedSessionPeekPane`。
-3. **强类型内联决策保护**：在围观分屏内处理队友待办时，严格按真实 `InboxItem.kind`（`choice`、`cmd`、`browser_write`、`computer_foreground`、`soul_edit`、`browser_handoff`）构造对应 `ResolveInboxItemRequest` 载荷，强制校验 `expected_revision`、`expected_args_hash`（高危类缺失哈希自动引导跳往完整会话处理）、同步互斥锁与按指纹缓存的稳定 `Idempotency-Key`。
+3. **强类型内联决策保护**：在围观分屏内处理队友待办时，严格按真实 `InboxItem.kind`（`choice`、`cmd`、`soul_edit`）构造对应 `ResolveInboxItemRequest` 载荷，强制校验 `expected_revision`、`expected_args_hash`（高危类缺失哈希自动引导跳往完整会话处理）、同步互斥锁与按指纹缓存的稳定 `Idempotency-Key`。
 
 ### 4.3 `/btw` 旁问面板与真实 `inb_*` 审批：`LiveSideQuestionPane`
 

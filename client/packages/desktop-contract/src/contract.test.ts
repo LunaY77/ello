@@ -25,7 +25,7 @@ describe('@ello/desktop-contract', () => {
       expect(channel.startsWith('ello:desktop:')).toBe(true);
     }
 
-    // 安全红线与死 IPC 清理：明文 Token、已下线 ello-preview:// 及 4 个零调用死 IPC 均不得重现
+    // 安全红线与无用 IPC 约束：明文 Token 读取与非工作台预览通道均不得暴露
     const keys = new Set(Object.keys(DESKTOP_IPC_CHANNELS));
     expect(keys.has('localToken')).toBe(false);
     expect(keys.has('remoteTokenLoad')).toBe(false);
@@ -35,6 +35,9 @@ describe('@ello/desktop-contract', () => {
     expect(keys.has('getState')).toBe(false);
     expect(keys.has('browserGetCdpEndpoint')).toBe(false);
     expect(keys.has('browserSwitchProfile')).toBe(false);
+    expect(keys.has('browserResolveDownload')).toBe(false);
+    expect(keys.has('eventAgentCursor')).toBe(false);
+    expect(keys.has('eventHandoffRequired')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:local')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:remote-load')).toBe(false);
     expect(uniqueValues.has('ello:desktop:preview:authorize-html')).toBe(false);
@@ -45,6 +48,11 @@ describe('@ello/desktop-contract', () => {
       false,
     );
     expect(uniqueValues.has('ello:desktop:browser:switch-profile')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:browser:resolve-download')).toBe(
+      false,
+    );
+    expect(uniqueValues.has('ello:desktop:event:agent-cursor')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:event:handoff-required')).toBe(false);
   });
 
   it('clamps zoom factor safely to [0.75, 1.5]', () => {
@@ -116,7 +124,6 @@ describe('@ello/desktop-contract', () => {
     await bridge.focusWindow();
     await bridge.setThemeSource('dark');
     await bridge.setUnreadBadge({ count: 3, hasNeedsYou: true });
-    await bridge.resolveBrowserDownload('btab_1', 'dl_abc123', 'allow');
     await bridge.captureBrowserFreezeFrame('btab_1');
 
     expect(invoked).toEqual([
@@ -148,10 +155,6 @@ describe('@ello/desktop-contract', () => {
       {
         channel: DESKTOP_IPC_CHANNELS.setUnreadBadge,
         args: [{ count: 3, hasNeedsYou: true }],
-      },
-      {
-        channel: DESKTOP_IPC_CHANNELS.browserResolveDownload,
-        args: ['btab_1', 'dl_abc123', 'allow'],
       },
       {
         channel: DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,

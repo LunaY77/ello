@@ -321,7 +321,6 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		EffortOverride:         sse.CloneStringPtr(req.EffortOverride),
 		FastOverride:           fastOverride,
 		PermissionModeOverride: permModeOverride,
-		ComputerTargetOverride: sse.CloneStringPtr(req.ComputerTargetOverride),
 		Revision:               1,
 		CreatedAt:              now,
 		UpdatedAt:              now,
@@ -1526,10 +1525,6 @@ func appendOverridePatchAssigns(
 	if req.PermissionModeOverride.Set {
 		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, req.PermissionModeOverride.Value))
 		patch["permission_mode_override"] = mustRawJSON(req.PermissionModeOverride.Value)
-	}
-	if req.ComputerTargetOverride.Set {
-		assigns = append(assigns, nullableStringAssign(sess.ComputerTargetOverride, req.ComputerTargetOverride.Value))
-		patch["computer_target_override"] = mustRawJSON(req.ComputerTargetOverride.Value)
 	}
 	return assigns
 }

@@ -7,12 +7,10 @@ import { promisify } from 'node:util';
 import {
   DESKTOP_IPC_CHANNELS,
   type BrowserCaptureFreezeFrameResult,
-  type DesktopBrowserDownloadDecision,
   type DesktopLocale,
   type DesktopLogLevel,
   type DesktopReadLocalTextFileRequest,
   type DesktopReadLocalTextFileResult,
-  type DesktopResolveBrowserDownloadResult,
   type DesktopThemeSource,
   type DesktopThemeState,
   type DesktopTitlebarDoubleClickResult,
@@ -30,7 +28,6 @@ import type {
   ProxySseStartResponse,
   ProxyTokenSource,
 } from './api-proxy.js';
-import type { CdpWsProxy } from './cdp-proxy.js';
 import {
   DARK_WINDOW_BACKGROUND_COLOR,
   resolveStartupBackgroundColor,
@@ -485,7 +482,6 @@ export interface DesktopIpcDependencies {
   app: ElectronApp;
   shell: ElectronShell;
   windowManager: WindowManager;
-  cdpProxy: CdpWsProxy;
   keepAwake: KeepAwakeController;
   quitHold: QuitHoldGuard;
   tokenStore?: DesktopTokenStore;
@@ -626,7 +622,6 @@ export function registerDesktopIpcHandlers(
     app,
     shell,
     windowManager,
-    cdpProxy,
     keepAwake,
     quitHold,
     tokenStore,
@@ -975,7 +970,6 @@ export function registerDesktopIpcHandlers(
       if (typeof browserTabId !== 'string') {
         throw new Error('browserCloseTab requires browserTabId');
       }
-      cdpProxy.disconnectTab(browserTabId);
       return { closed: windowManager.destroyTab(browserTabId) };
     },
   );
@@ -1110,33 +1104,6 @@ export function registerDesktopIpcHandlers(
         browserTabId,
         commentId,
         parseInspectLabels(labels),
-      );
-    },
-  );
-
-  register(
-    DESKTOP_IPC_CHANNELS.browserResolveDownload,
-    (
-      _event,
-      browserTabId: unknown,
-      downloadId: unknown,
-      decision: unknown,
-    ): DesktopResolveBrowserDownloadResult => {
-      if (typeof browserTabId !== 'string' || typeof downloadId !== 'string') {
-        throw new Error(
-          'browserResolveDownload requires browserTabId and downloadId',
-        );
-      }
-      if (decision !== 'allow' && decision !== 'cancel') {
-        throw new Error(
-          'browserResolveDownload decision must be "allow" or "cancel"',
-        );
-      }
-      const typedDecision: DesktopBrowserDownloadDecision = decision;
-      return windowManager.resolveBrowserDownload(
-        browserTabId,
-        downloadId,
-        typedDecision,
       );
     },
   );

@@ -271,10 +271,6 @@ func (m *AutomationConstraintsResponse) ensureNonNilSlices() {
 	}
 }
 
-// AutomationEmptyResponse is an IDL-generated DTO for the Ello CLI.
-type AutomationEmptyResponse struct {
-}
-
 // AutomationHarnessConstraintView is an IDL-generated DTO for the Ello CLI.
 type AutomationHarnessConstraintView struct {
 	HarnessId                   string   `json:"harness_id"`
@@ -527,7 +523,6 @@ type BotDetailView struct {
 	DefaultEffort         string               `json:"default_effort"`
 	DefaultFast           bool                 `json:"default_fast"`
 	DefaultPermissionMode string               `json:"default_permission_mode"`
-	ComputerTarget        string               `json:"computer_target"`
 	WhoCanAsk             string               `json:"who_can_ask"`
 	AllowedSkills         []string             `json:"allowed_skills"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config"`
@@ -776,7 +771,6 @@ type BotView struct {
 	DefaultEffort         string               `json:"default_effort"`
 	DefaultFast           bool                 `json:"default_fast"`
 	DefaultPermissionMode string               `json:"default_permission_mode"`
-	ComputerTarget        string               `json:"computer_target"`
 	WhoCanAsk             string               `json:"who_can_ask"`
 	AllowedSkills         []string             `json:"allowed_skills"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config"`
@@ -823,225 +817,6 @@ type BranchSummaryView struct {
 	LatestSeq           int64   `json:"latest_seq"`
 	CreatedAt           string  `json:"created_at"`
 	UpdatedAt           string  `json:"updated_at"`
-}
-
-// BrowserActionEffects is an IDL-generated DTO for the Ello CLI.
-type BrowserActionEffects struct {
-	Url             string                   `json:"url"`
-	Title           string                   `json:"title"`
-	Navigated       bool                     `json:"navigated"`
-	NewTabIds       []string                 `json:"new_tab_ids"`
-	ConsoleErrors   []string                 `json:"console_errors"`
-	Dialogs         []string                 `json:"dialogs"`
-	Downloads       []BrowserDownloadEffect  `json:"downloads"`
-	BlockedPrint    bool                     `json:"blocked_print"`
-	DeltaSnapshot   *string                  `json:"delta_snapshot,omitempty"`
-	HandoffDetected *BrowserHandoffDetection `json:"handoff_detected,omitempty"`
-}
-
-// BrowserActionExtraArgs is an IDL-generated DTO for the Ello CLI.
-type BrowserActionExtraArgs struct {
-	Annotate   bool   `json:"annotate,omitempty"`
-	Direction  string `json:"direction,omitempty"`
-	Amount     int32  `json:"amount,omitempty"`
-	Ms         int32  `json:"ms,omitempty"`
-	PromptText string `json:"prompt_text,omitempty"`
-}
-
-// BrowserActionResult is an IDL-generated DTO for the Ello CLI.
-type BrowserActionResult struct {
-	BrowserTabId        string                `json:"browser_tab_id"`
-	Action              string                `json:"action"`
-	Ok                  bool                  `json:"ok"`
-	HostKind            string                `json:"host_kind"`
-	Output              string                `json:"output"`
-	Effects             *BrowserActionEffects `json:"effects"`
-	PausedForHandoff    bool                  `json:"paused_for_handoff"`
-	HandoffInboxItemId  *string               `json:"handoff_inbox_item_id,omitempty"`
-	ApprovalRequired    bool                  `json:"approval_required"`
-	ApprovalInboxItemId *string               `json:"approval_inbox_item_id,omitempty"`
-	ErrorCode           *string               `json:"error_code,omitempty"`
-	ErrorMessage        *string               `json:"error_message,omitempty"`
-}
-
-// BrowserActionStep is an IDL-generated DTO for the Ello CLI.
-type BrowserActionStep struct {
-	Action          string                   `json:"action"`
-	Url             *string                  `json:"url,omitempty"`
-	Selector        *string                  `json:"selector,omitempty"`
-	Ref             *string                  `json:"ref,omitempty"`
-	Value           *string                  `json:"value,omitempty"`
-	SecretRef       *BrowserSecretRefPayload `json:"secret_ref,omitempty"`
-	Key             *string                  `json:"key,omitempty"`
-	ExpectUrl       *string                  `json:"expect_url,omitempty"`
-	Delta           *bool                    `json:"delta,omitempty"`
-	InteractiveOnly *bool                    `json:"interactive_only,omitempty"`
-	Compact         *bool                    `json:"compact,omitempty"`
-	TimeoutMs       int32                    `json:"timeout_ms,omitempty"`
-	Cursor          *BrowserCursorPosition   `json:"cursor,omitempty"`
-	ExtraArgs       *BrowserActionExtraArgs  `json:"extra_args,omitempty"`
-}
-
-// BrowserBatchResult is an IDL-generated DTO for the Ello CLI.
-type BrowserBatchResult struct {
-	BrowserTabId        string                   `json:"browser_tab_id"`
-	HostKind            string                   `json:"host_kind"`
-	Ok                  bool                     `json:"ok"`
-	Bail                bool                     `json:"bail"`
-	CompletedSteps      int32                    `json:"completed_steps"`
-	TotalSteps          int32                    `json:"total_steps"`
-	StoppedAtIndex      *int32                   `json:"stopped_at_index,omitempty"`
-	PausedForHandoff    bool                     `json:"paused_for_handoff"`
-	HandoffInboxItemId  *string                  `json:"handoff_inbox_item_id,omitempty"`
-	ApprovalRequired    bool                     `json:"approval_required"`
-	ApprovalInboxItemId *string                  `json:"approval_inbox_item_id,omitempty"`
-	ErrorCode           *string                  `json:"error_code,omitempty"`
-	ErrorMessage        *string                  `json:"error_message,omitempty"`
-	Results             []BrowserBatchStepResult `json:"results"`
-	FinalEffects        *BrowserActionEffects    `json:"final_effects"`
-}
-
-func (m *BrowserBatchResult) ensureNonNilSlices() {
-	if m.Results == nil {
-		m.Results = []BrowserBatchStepResult{}
-	}
-}
-
-// BrowserBatchStepResult is an IDL-generated DTO for the Ello CLI.
-type BrowserBatchStepResult struct {
-	Index        int32                 `json:"index"`
-	Action       string                `json:"action"`
-	Ok           bool                  `json:"ok"`
-	Output       string                `json:"output"`
-	Effects      *BrowserActionEffects `json:"effects"`
-	ErrorCode    *string               `json:"error_code,omitempty"`
-	ErrorMessage *string               `json:"error_message,omitempty"`
-}
-
-// BrowserCursorPosition is an IDL-generated DTO for the Ello CLI.
-type BrowserCursorPosition struct {
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	Label *string `json:"label,omitempty"`
-}
-
-// BrowserDownloadEffect is an IDL-generated DTO for the Ello CLI.
-type BrowserDownloadEffect struct {
-	Filename           string  `json:"filename"`
-	Url                string  `json:"url"`
-	MimeType           *string `json:"mime_type,omitempty"`
-	SizeBytes          *int64  `json:"size_bytes,omitempty"`
-	InitiatedByBotId   *string `json:"initiated_by_bot_id,omitempty"`
-	InitiatedByBotName *string `json:"initiated_by_bot_name,omitempty"`
-}
-
-// BrowserHandoffDetection is an IDL-generated DTO for the Ello CLI.
-type BrowserHandoffDetection struct {
-	Category           string  `json:"category"`
-	InboxReason        string  `json:"inbox_reason"`
-	RealtimeReason     string  `json:"realtime_reason"`
-	Origin             string  `json:"origin"`
-	MatchedSignal      string  `json:"matched_signal"`
-	Instruction        string  `json:"instruction"`
-	Reason             string  `json:"reason"`
-	ReasonLabel        string  `json:"reason_label"`
-	Domain             *string `json:"domain,omitempty"`
-	TriggerAction      *string `json:"trigger_action,omitempty"`
-	TriggerSelector    *string `json:"trigger_selector,omitempty"`
-	MatchedRule        *string `json:"matched_rule,omitempty"`
-	InitiatedByBotId   *string `json:"initiated_by_bot_id,omitempty"`
-	InitiatedByBotName *string `json:"initiated_by_bot_name,omitempty"`
-}
-
-// BrowserHandoffResumeResponse is an IDL-generated DTO for the Ello CLI.
-type BrowserHandoffResumeResponse struct {
-	Tab                 *BrowserTabView `json:"tab"`
-	ResolvedInboxItemId *string         `json:"resolved_inbox_item_id,omitempty"`
-	SessionWoken        *bool           `json:"session_woken,omitempty"`
-	WakeRunId           *string         `json:"wake_run_id,omitempty"`
-}
-
-// BrowserHandoffTakeoverResponse is an IDL-generated DTO for the Ello CLI.
-type BrowserHandoffTakeoverResponse struct {
-	Tab *BrowserTabView `json:"tab"`
-}
-
-// BrowserProfileListResponse is an IDL-generated DTO for the Ello CLI.
-type BrowserProfileListResponse struct {
-	Items []BrowserProfileView `json:"items"`
-}
-
-func (m *BrowserProfileListResponse) ensureNonNilSlices() {
-	if m.Items == nil {
-		m.Items = []BrowserProfileView{}
-	}
-}
-
-// BrowserProfileView is an IDL-generated DTO for the Ello CLI.
-type BrowserProfileView struct {
-	Id           string  `json:"id"`
-	Name         string  `json:"name"`
-	ScopeKind    string  `json:"scope_kind"`
-	OwnerId      *string `json:"owner_id,omitempty"`
-	PartitionKey string  `json:"partition_key"`
-	CreatedAt    string  `json:"created_at"`
-}
-
-// BrowserSecretRefPayload is an IDL-generated DTO for the Ello CLI.
-type BrowserSecretRefPayload struct {
-	SecretRef string `json:"secret_ref"`
-}
-
-// BrowserSnapshotResult is an IDL-generated DTO for the Ello CLI.
-type BrowserSnapshotResult struct {
-	BrowserTabId    string   `json:"browser_tab_id"`
-	HostKind        string   `json:"host_kind"`
-	Url             string   `json:"url"`
-	Title           string   `json:"title"`
-	Snapshot        string   `json:"snapshot"`
-	IsDelta         bool     `json:"is_delta"`
-	ChangedLines    int32    `json:"changed_lines"`
-	FullCharCount   int32    `json:"full_char_count"`
-	OutputCharCount int32    `json:"output_char_count"`
-	SavingsRatio    float64  `json:"savings_ratio"`
-	PreservedRefs   []string `json:"preserved_refs"`
-}
-
-func (m *BrowserSnapshotResult) ensureNonNilSlices() {
-	if m.PreservedRefs == nil {
-		m.PreservedRefs = []string{}
-	}
-}
-
-// BrowserTabListResponse is an IDL-generated DTO for the Ello CLI.
-type BrowserTabListResponse struct {
-	Items []BrowserTabView `json:"items"`
-}
-
-func (m *BrowserTabListResponse) ensureNonNilSlices() {
-	if m.Items == nil {
-		m.Items = []BrowserTabView{}
-	}
-}
-
-// BrowserTabView is an IDL-generated DTO for the Ello CLI.
-type BrowserTabView struct {
-	BrowserTabId       string                   `json:"browser_tab_id"`
-	SessionId          *string                  `json:"session_id,omitempty"`
-	ProjectId          *string                  `json:"project_id,omitempty"`
-	ProfileId          string                   `json:"profile_id"`
-	Url                string                   `json:"url"`
-	Title              string                   `json:"title"`
-	HostKind           string                   `json:"host_kind"`
-	IsPinned           bool                     `json:"is_pinned"`
-	OpenedBy           string                   `json:"opened_by"`
-	HandoffActive      bool                     `json:"handoff_active"`
-	HandoffInboxItemId *string                  `json:"handoff_inbox_item_id,omitempty"`
-	ControlOwner       string                   `json:"control_owner"`
-	ControlEpoch       int64                    `json:"control_epoch"`
-	LastActiveAt       string                   `json:"last_active_at"`
-	CreatedAt          string                   `json:"created_at"`
-	HandoffDetection   *BrowserHandoffDetection `json:"handoff_detection,omitempty"`
 }
 
 // CancelAskRequest is an IDL-generated DTO for the Ello CLI.
@@ -1108,18 +883,6 @@ type CancelEventWaitRequest struct {
 	WaitId string `json:"-"`
 }
 
-// CaptureBrowserSnapshotRequest is an IDL-generated DTO for the Ello CLI.
-type CaptureBrowserSnapshotRequest struct {
-	BrowserTabId           string  `json:"browser_tab_id"`
-	Delta                  *bool   `json:"delta,omitempty"`
-	InteractiveOnly        *bool   `json:"interactive_only,omitempty"`
-	Compact                *bool   `json:"compact,omitempty"`
-	Selector               *string `json:"selector,omitempty"`
-	ComputerTarget         *string `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool    `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string `json:"preferred_host_id,omitempty"`
-}
-
 // ChangeEventItem is an IDL-generated DTO for the Ello CLI.
 type ChangeEventItem struct {
 	Seq       int32             `json:"seq"`
@@ -1171,19 +934,6 @@ type CloneJob struct {
 	ErrorMessage *string `json:"error_message,omitempty"`
 	CreatedAt    string  `json:"created_at"`
 	UpdatedAt    string  `json:"updated_at"`
-}
-
-// CloseBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type CloseBrowserTabRequest struct {
-	BrowserTabId string `json:"browser_tab_id,omitempty"`
-	Force        bool   `json:"force,omitempty"`
-}
-
-// CloseBrowserTabResponse is an IDL-generated DTO for the Ello CLI.
-type CloseBrowserTabResponse struct {
-	Ok           bool   `json:"ok"`
-	BrowserTabId string `json:"browser_tab_id"`
-	Closed       bool   `json:"closed"`
 }
 
 // CodeCommentListResponse is an IDL-generated DTO for the Ello CLI.
@@ -1525,7 +1275,6 @@ type CreateBotRequest struct {
 	DefaultEffort         string               `json:"default_effort,omitempty"`
 	DefaultFast           bool                 `json:"default_fast,omitempty"`
 	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
-	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -1534,29 +1283,6 @@ type CreateBotRequest struct {
 	FolderId              *string              `json:"folder_id,omitempty"`
 	FolderPosition        int64                `json:"folder_position,omitempty"`
 	InitialSoul           *string              `json:"initial_soul,omitempty"`
-}
-
-// CreateBrowserProfileRequest is an IDL-generated DTO for the Ello CLI.
-type CreateBrowserProfileRequest struct {
-	Name         string  `json:"name,omitempty"`
-	ScopeKind    string  `json:"scope_kind,omitempty"`
-	OwnerId      *string `json:"owner_id,omitempty"`
-	PartitionKey *string `json:"partition_key,omitempty"`
-	ProfileId    *string `json:"profile_id,omitempty"`
-}
-
-// CreateBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type CreateBrowserTabRequest struct {
-	ProfileId              string  `json:"profile_id,omitempty"`
-	SessionId              *string `json:"session_id,omitempty"`
-	ProjectId              *string `json:"project_id,omitempty"`
-	Url                    string  `json:"url,omitempty"`
-	Title                  string  `json:"title,omitempty"`
-	IsPinned               bool    `json:"is_pinned,omitempty"`
-	OpenedBy               string  `json:"opened_by,omitempty"`
-	ComputerTarget         *string `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool    `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string `json:"preferred_host_id,omitempty"`
 }
 
 // CreateCodeCommentRequest is an IDL-generated DTO for the Ello CLI.
@@ -1637,7 +1363,6 @@ type CreateSessionRequest struct {
 	EffortOverride         *string `json:"effort_override,omitempty"`
 	FastOverride           *bool   `json:"fast_override,omitempty"`
 	PermissionModeOverride *string `json:"permission_mode_override,omitempty"`
-	ComputerTargetOverride *string `json:"computer_target_override,omitempty"`
 }
 
 // CreateTerminalRequest is an IDL-generated DTO for the Ello CLI.
@@ -1795,18 +1520,6 @@ type DeleteBotResult struct {
 	ReassignedRunCount        int64   `json:"reassigned_run_count"`
 	ReassignedAutomationCount int64   `json:"reassigned_automation_count"`
 	ArchivedSessionCount      int64   `json:"archived_session_count"`
-}
-
-// DeleteBrowserProfileRequest is an IDL-generated DTO for the Ello CLI.
-type DeleteBrowserProfileRequest struct {
-	ProfileId string `json:"-"`
-}
-
-// DeleteBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type DeleteBrowserTabRequest struct {
-	BrowserTabId string `json:"-"`
-	Actor        string `json:"-"`
-	Force        bool   `json:"-"`
 }
 
 // DeleteCodeCommentRequest is an IDL-generated DTO for the Ello CLI.
@@ -1989,7 +1702,6 @@ type EffectiveConfigView struct {
 	Effort         string  `json:"effort"`
 	Fast           bool    `json:"fast"`
 	PermissionMode string  `json:"permission_mode"`
-	ComputerTarget string  `json:"computer_target"`
 }
 
 // EmptyResponse is an IDL-generated DTO for the Ello CLI.
@@ -2027,55 +1739,6 @@ type EventWaitView struct {
 	State           string  `json:"state"`
 	CreatedAt       string  `json:"created_at"`
 	ResolvedAt      *string `json:"resolved_at,omitempty"`
-}
-
-// ExecuteBrowserTabActionRequest is an IDL-generated DTO for the Ello CLI.
-type ExecuteBrowserTabActionRequest struct {
-	BrowserTabId           string                   `json:"-"`
-	Action                 string                   `json:"action,omitempty"`
-	Url                    *string                  `json:"url,omitempty"`
-	Selector               *string                  `json:"selector,omitempty"`
-	Ref                    *string                  `json:"ref,omitempty"`
-	Value                  *string                  `json:"value,omitempty"`
-	SecretRef              *BrowserSecretRefPayload `json:"secret_ref,omitempty"`
-	Key                    *string                  `json:"key,omitempty"`
-	ExpectUrl              *string                  `json:"expect_url,omitempty"`
-	Delta                  *bool                    `json:"delta,omitempty"`
-	InteractiveOnly        *bool                    `json:"interactive_only,omitempty"`
-	Compact                *bool                    `json:"compact,omitempty"`
-	TimeoutMs              int32                    `json:"timeout_ms,omitempty"`
-	Cursor                 *BrowserCursorPosition   `json:"cursor,omitempty"`
-	ExtraArgs              *BrowserActionExtraArgs  `json:"extra_args,omitempty"`
-	BotId                  string                   `json:"bot_id,omitempty"`
-	SessionId              *string                  `json:"session_id,omitempty"`
-	RunId                  *string                  `json:"run_id,omitempty"`
-	SessionPermissionMode  string                   `json:"session_permission_mode,omitempty"`
-	BotPermissionMode      string                   `json:"bot_permission_mode,omitempty"`
-	AllowFullAccess        bool                     `json:"allow_full_access,omitempty"`
-	ComputerTarget         *string                  `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool                     `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string                  `json:"preferred_host_id,omitempty"`
-	Harness                string                   `json:"harness,omitempty"`
-	Actor                  string                   `json:"actor,omitempty"`
-}
-
-// ExecuteBrowserTabBatchRequest is an IDL-generated DTO for the Ello CLI.
-type ExecuteBrowserTabBatchRequest struct {
-	BrowserTabId           string              `json:"-"`
-	Steps                  []BrowserActionStep `json:"steps,omitempty"`
-	Bail                   *bool               `json:"bail,omitempty"`
-	ExpectUrl              *string             `json:"expect_url,omitempty"`
-	BotId                  string              `json:"bot_id,omitempty"`
-	SessionId              *string             `json:"session_id,omitempty"`
-	RunId                  *string             `json:"run_id,omitempty"`
-	SessionPermissionMode  string              `json:"session_permission_mode,omitempty"`
-	BotPermissionMode      string              `json:"bot_permission_mode,omitempty"`
-	AllowFullAccess        bool                `json:"allow_full_access,omitempty"`
-	ComputerTarget         *string             `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool                `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string             `json:"preferred_host_id,omitempty"`
-	Harness                string              `json:"harness,omitempty"`
-	Actor                  string              `json:"actor,omitempty"`
 }
 
 // ExportHealthView is an IDL-generated DTO for the Ello CLI.
@@ -2239,29 +1902,6 @@ type GetBotSoulRequest struct {
 type GetBotTidyRunRequest struct {
 	BotId string `json:"-"`
 	RunId string `json:"-"`
-}
-
-// GetBrowserProfileRequest is an IDL-generated DTO for the Ello CLI.
-type GetBrowserProfileRequest struct {
-	ProfileId string `json:"-"`
-}
-
-// GetBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type GetBrowserTabRequest struct {
-	BrowserTabId string `json:"-"`
-}
-
-// GetBrowserTabSnapshotRequest is an IDL-generated DTO for the Ello CLI.
-type GetBrowserTabSnapshotRequest struct {
-	BrowserTabId          string  `json:"-"`
-	Delta                 *bool   `json:"-"`
-	InteractiveOnly       *bool   `json:"-"`
-	Compact               *bool   `json:"-"`
-	Selector              *string `json:"-"`
-	BotId                 string  `json:"-"`
-	SessionId             *string `json:"-"`
-	SessionPermissionMode string  `json:"-"`
-	ComputerTarget        *string `json:"-"`
 }
 
 // GetCloneJobRequest is an IDL-generated DTO for the Ello CLI.
@@ -2866,7 +2506,6 @@ type HostInfo struct {
 	HostId          string             `json:"host_id"`
 	ConnectionId    string             `json:"connection_id"`
 	Capabilities    []string           `json:"capabilities"`
-	CdpWsUrl        string             `json:"cdp_ws_url,omitempty"`
 	Lease           *HostLeaseMetadata `json:"lease"`
 	ConnectedAt     string             `json:"connected_at"`
 	LastHeartbeatAt string             `json:"last_heartbeat_at"`
@@ -2884,8 +2523,6 @@ type HostInfo struct {
 // HostLeaseMetadata is an IDL-generated DTO for the Ello CLI.
 type HostLeaseMetadata struct {
 	LeaseId         string          `json:"lease_id,omitempty"`
-	CdpWsUrl        string          `json:"cdp_ws_url,omitempty"`
-	CdpTokenHeader  string          `json:"cdp_token_header,omitempty"`
 	ElectronVersion string          `json:"electron_version,omitempty"`
 	Platform        string          `json:"platform,omitempty"`
 	AppVersion      string          `json:"app_version,omitempty"`
@@ -3073,17 +2710,6 @@ type ListBotsRequest struct {
 type ListBotsResponse struct {
 	Items []BotSummary `json:"items"`
 	Page  *PageMeta    `json:"page"`
-}
-
-// ListBrowserProfilesRequest is an IDL-generated DTO for the Ello CLI.
-type ListBrowserProfilesRequest struct {
-	ScopeKind *string `json:"-"`
-}
-
-// ListBrowserTabsRequest is an IDL-generated DTO for the Ello CLI.
-type ListBrowserTabsRequest struct {
-	SessionId *string `json:"-"`
-	ProjectId *string `json:"-"`
 }
 
 // ListChangesRequest is an IDL-generated DTO for the Ello CLI.
@@ -3554,17 +3180,6 @@ type ObservabilityStatusResponse struct {
 	ExportHealth       *ExportHealthView `json:"export_health"`
 }
 
-// OpenBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type OpenBrowserTabRequest struct {
-	ProfileId              string  `json:"profile_id"`
-	Url                    string  `json:"url"`
-	Title                  string  `json:"title,omitempty"`
-	IsPinned               bool    `json:"is_pinned"`
-	ComputerTarget         *string `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool    `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string `json:"preferred_host_id,omitempty"`
-}
-
 // OrchestrateEmptyResponse is an IDL-generated DTO for the Ello CLI.
 type OrchestrateEmptyResponse struct {
 }
@@ -3616,17 +3231,6 @@ func (m *PairingExchangeResponse) ensureNonNilSlices() {
 	}
 }
 
-// PatchBrowserTabRequest is an IDL-generated DTO for the Ello CLI.
-type PatchBrowserTabRequest struct {
-	BrowserTabId string  `json:"-"`
-	Url          *string `json:"url,omitempty"`
-	Title        *string `json:"title,omitempty"`
-	HostKind     *string `json:"host_kind,omitempty"`
-	IsPinned     *bool   `json:"is_pinned,omitempty"`
-	SessionId    *string `json:"session_id,omitempty"`
-	ProjectId    *string `json:"project_id,omitempty"`
-}
-
 // PatchSessionQueueItemRequest is an IDL-generated DTO for the Ello CLI.
 type PatchSessionQueueItemRequest struct {
 	Sid          string                `json:"-"`
@@ -3651,7 +3255,6 @@ type PatchSessionRequest struct {
 	EffortOverride         *string `json:"effort_override,omitempty"`
 	FastOverride           *bool   `json:"fast_override,omitempty"`
 	PermissionModeOverride *string `json:"permission_mode_override,omitempty"`
-	ComputerTargetOverride *string `json:"computer_target_override,omitempty"`
 }
 
 // PendingApprovalSummary is an IDL-generated DTO for the Ello CLI.
@@ -4394,26 +3997,6 @@ type RestoreSessionView struct {
 	Revision           int64  `json:"revision"`
 }
 
-// ResumeBrowserHandoffRequest is an IDL-generated DTO for the Ello CLI.
-type ResumeBrowserHandoffRequest struct {
-	BrowserTabId         string  `json:"browser_tab_id,omitempty"`
-	Action               string  `json:"action,omitempty"`
-	Note                 *string `json:"note,omitempty"`
-	ExpectedArgsHash     *string `json:"expected_args_hash,omitempty"`
-	DecidedVia           string  `json:"decided_via,omitempty"`
-	ExpectedControlEpoch *int64  `json:"expected_control_epoch,omitempty"`
-}
-
-// ResumeBrowserTabHandoffRequest is an IDL-generated DTO for the Ello CLI.
-type ResumeBrowserTabHandoffRequest struct {
-	BrowserTabId         string  `json:"-"`
-	Action               string  `json:"action,omitempty"`
-	Note                 *string `json:"note,omitempty"`
-	ExpectedArgsHash     *string `json:"expected_args_hash,omitempty"`
-	DecidedVia           string  `json:"decided_via,omitempty"`
-	ExpectedControlEpoch *int64  `json:"expected_control_epoch,omitempty"`
-}
-
 // ResumeSessionRequest is an IDL-generated DTO for the Ello CLI.
 type ResumeSessionRequest struct {
 	Sid                 string  `json:"-"`
@@ -4484,39 +4067,6 @@ type RunAutomationRequest struct {
 	AutomationId   string          `json:"-"`
 	EventPayload   json.RawMessage `json:"event_payload,omitempty"`
 	OverridePrompt *string         `json:"override_prompt,omitempty"`
-}
-
-// RunBrowserActionRequest is an IDL-generated DTO for the Ello CLI.
-type RunBrowserActionRequest struct {
-	BrowserTabId           string                   `json:"browser_tab_id,omitempty"`
-	Action                 string                   `json:"action,omitempty"`
-	Url                    *string                  `json:"url,omitempty"`
-	Selector               *string                  `json:"selector,omitempty"`
-	Ref                    *string                  `json:"ref,omitempty"`
-	Value                  *string                  `json:"value,omitempty"`
-	SecretRef              *BrowserSecretRefPayload `json:"secret_ref,omitempty"`
-	Key                    *string                  `json:"key,omitempty"`
-	ExpectUrl              *string                  `json:"expect_url,omitempty"`
-	Delta                  *bool                    `json:"delta,omitempty"`
-	InteractiveOnly        *bool                    `json:"interactive_only,omitempty"`
-	Compact                *bool                    `json:"compact,omitempty"`
-	TimeoutMs              int32                    `json:"timeout_ms,omitempty"`
-	Cursor                 *BrowserCursorPosition   `json:"cursor,omitempty"`
-	ExtraArgs              *BrowserActionExtraArgs  `json:"extra_args,omitempty"`
-	ComputerTarget         *string                  `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool                     `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string                  `json:"preferred_host_id,omitempty"`
-}
-
-// RunBrowserBatchRequest is an IDL-generated DTO for the Ello CLI.
-type RunBrowserBatchRequest struct {
-	BrowserTabId           string              `json:"browser_tab_id,omitempty"`
-	Steps                  []BrowserActionStep `json:"steps,omitempty"`
-	Bail                   *bool               `json:"bail,omitempty"`
-	ExpectUrl              *string             `json:"expect_url,omitempty"`
-	ComputerTarget         *string             `json:"computer_target,omitempty"`
-	IsBackgroundAutomation bool                `json:"is_background_automation,omitempty"`
-	PreferredHostId        *string             `json:"preferred_host_id,omitempty"`
 }
 
 // RunScoreResponse is an IDL-generated DTO for the Ello CLI.
@@ -4692,7 +4242,6 @@ type SessionOverridesView struct {
 	Effort         *string `json:"effort,omitempty"`
 	Fast           *bool   `json:"fast,omitempty"`
 	PermissionMode *string `json:"permission_mode,omitempty"`
-	ComputerTarget *string `json:"computer_target,omitempty"`
 }
 
 // SessionQueueListResponse is an IDL-generated DTO for the Ello CLI.
@@ -5038,14 +4587,6 @@ type SwarmTaskView struct {
 	ProgressSummary      *string                  `json:"progress_summary,omitempty"`
 }
 
-// TakeoverBrowserTabHandoffRequest is an IDL-generated DTO for the Ello CLI.
-type TakeoverBrowserTabHandoffRequest struct {
-	BrowserTabId         string  `json:"-"`
-	Reason               *string `json:"reason,omitempty"`
-	Note                 *string `json:"note,omitempty"`
-	ExpectedControlEpoch *int64  `json:"expected_control_epoch,omitempty"`
-}
-
 // TerminalListResponse is an IDL-generated DTO for the Ello CLI.
 type TerminalListResponse struct {
 	Items      []TerminalSnapshotView `json:"items"`
@@ -5269,7 +4810,6 @@ type UpdateBotRequest struct {
 	DefaultEffort         *string              `json:"default_effort,omitempty"`
 	DefaultFast           *bool                `json:"default_fast,omitempty"`
 	DefaultPermissionMode *string              `json:"default_permission_mode,omitempty"`
-	ComputerTarget        *string              `json:"computer_target,omitempty"`
 	WhoCanAsk             *string              `json:"who_can_ask,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -5815,10 +5355,9 @@ type WorkbenchBrowserOpenRequest struct {
 
 // WorkbenchBrowserOpenResponse is an IDL-generated DTO for the Ello CLI.
 type WorkbenchBrowserOpenResponse struct {
-	Ok           bool    `json:"ok"`
-	Url          string  `json:"url"`
-	BrowserTabId *string `json:"browser_tab_id,omitempty"`
-	AckStatus    string  `json:"ack_status"`
+	Ok        bool   `json:"ok"`
+	Url       string `json:"url"`
+	AckStatus string `json:"ack_status"`
 }
 
 // WorkbenchCleanupRequest is an IDL-generated DTO for the Ello CLI.
@@ -5899,14 +5438,13 @@ type WorkbenchFocusResponse struct {
 
 // WorkbenchLeaseView is an IDL-generated DTO for the Ello CLI.
 type WorkbenchLeaseView struct {
-	LeaseId       string   `json:"lease_id"`
-	Level         string   `json:"level"`
-	OwnerScope    string   `json:"owner_scope"`
-	WorktreeId    string   `json:"worktree_id"`
-	ItemId        *string  `json:"item_id,omitempty"`
-	CreatedAt     string   `json:"created_at"`
-	TerminalIds   []string `json:"terminal_ids"`
-	BrowserTabIds []string `json:"browser_tab_ids"`
+	LeaseId     string   `json:"lease_id"`
+	Level       string   `json:"level"`
+	OwnerScope  string   `json:"owner_scope"`
+	WorktreeId  string   `json:"worktree_id"`
+	ItemId      *string  `json:"item_id,omitempty"`
+	CreatedAt   string   `json:"created_at"`
+	TerminalIds []string `json:"terminal_ids"`
 }
 
 // WorkbenchListRequest is an IDL-generated DTO for the Ello CLI.
@@ -5961,13 +5499,12 @@ type WorkbenchStageRequest struct {
 
 // WorkbenchStageResponse is an IDL-generated DTO for the Ello CLI.
 type WorkbenchStageResponse struct {
-	Ok           bool    `json:"ok"`
-	TerminalId   string  `json:"terminal_id"`
-	LeaseId      string  `json:"lease_id"`
-	Url          string  `json:"url"`
-	BrowserTabId *string `json:"browser_tab_id,omitempty"`
-	Ready        bool    `json:"ready"`
-	AckStatus    string  `json:"ack_status"`
+	Ok         bool   `json:"ok"`
+	TerminalId string `json:"terminal_id"`
+	LeaseId    string `json:"lease_id"`
+	Url        string `json:"url"`
+	Ready      bool   `json:"ready"`
+	AckStatus  string `json:"ack_status"`
 }
 
 // WorkbenchTerminalKillRequest is an IDL-generated DTO for the Ello CLI.
@@ -6644,22 +6181,6 @@ func (c *Client) CancelSession(ctx context.Context, req *StopSessionRequest) (*S
 	return &resp, nil
 }
 
-// CaptureBrowserSnapshot calls POST /v1/browser/snapshot.
-func (c *Client) CaptureBrowserSnapshot(ctx context.Context, req *CaptureBrowserSnapshotRequest) (*BrowserSnapshotResult, error) {
-	routePath := "/v1/browser/snapshot"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserSnapshotResult
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("CaptureBrowserSnapshot: %w", err)
-	}
-	resp.ensureNonNilSlices()
-	return &resp, nil
-}
-
 // CloneProject calls POST /v1/projects/clone.
 func (c *Client) CloneProject(ctx context.Context, req *ProjectCloneRequest) (*CloneJob, error) {
 	routePath := "/v1/projects/clone"
@@ -6671,21 +6192,6 @@ func (c *Client) CloneProject(ctx context.Context, req *ProjectCloneRequest) (*C
 	var resp CloneJob
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("CloneProject: %w", err)
-	}
-	return &resp, nil
-}
-
-// CloseBrowserTab calls POST /v1/browser/close.
-func (c *Client) CloseBrowserTab(ctx context.Context, req *CloseBrowserTabRequest) (*CloseBrowserTabResponse, error) {
-	routePath := "/v1/browser/close"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp CloseBrowserTabResponse
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("CloseBrowserTab: %w", err)
 	}
 	return &resp, nil
 }
@@ -6801,36 +6307,6 @@ func (c *Client) CreateBotOffer(ctx context.Context, req *CreateBotOfferRequest)
 	var resp BotOfferResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("CreateBotOffer: %w", err)
-	}
-	return &resp, nil
-}
-
-// CreateBrowserProfile calls POST /v1/browser/profiles.
-func (c *Client) CreateBrowserProfile(ctx context.Context, req *CreateBrowserProfileRequest) (*BrowserProfileView, error) {
-	routePath := "/v1/browser/profiles"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserProfileView
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("CreateBrowserProfile: %w", err)
-	}
-	return &resp, nil
-}
-
-// CreateBrowserTab calls POST /v1/browser/tabs.
-func (c *Client) CreateBrowserTab(ctx context.Context, req *CreateBrowserTabRequest) (*BrowserTabView, error) {
-	routePath := "/v1/browser/tabs"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserTabView
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("CreateBrowserTab: %w", err)
 	}
 	return &resp, nil
 }
@@ -7172,57 +6648,6 @@ func (c *Client) DeleteBotMemoryTopic(ctx context.Context, req *DeleteBotMemoryT
 	var resp BotEmptyResponse
 	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("DeleteBotMemoryTopic: %w", err)
-	}
-	return &resp, nil
-}
-
-// DeleteBrowserProfile calls DELETE /v1/browser/profiles/:profile_id.
-func (c *Client) DeleteBrowserProfile(ctx context.Context, req *DeleteBrowserProfileRequest) (*AutomationEmptyResponse, error) {
-	routePath := "/v1/browser/profiles/:profile_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("DeleteBrowserProfile: request with required path parameters is nil")
-	}
-	encodedProfileId, err := encodePathParam("profile_id", req.ProfileId)
-	if err != nil {
-		return nil, fmt.Errorf("DeleteBrowserProfile: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":profile_id", encodedProfileId)
-	routePath = strings.ReplaceAll(routePath, "{profile_id}", encodedProfileId)
-	var body any
-	var resp AutomationEmptyResponse
-	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("DeleteBrowserProfile: %w", err)
-	}
-	return &resp, nil
-}
-
-// DeleteBrowserTab calls DELETE /v1/browser/tabs/:browser_tab_id.
-func (c *Client) DeleteBrowserTab(ctx context.Context, req *DeleteBrowserTabRequest) (*AutomationEmptyResponse, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("DeleteBrowserTab: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("DeleteBrowserTab: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	if req != nil {
-		query = make(url.Values)
-		if req.Actor != "" {
-			query.Set("actor", req.Actor)
-		}
-		if req.Force {
-			query.Set("force", "true")
-		}
-	}
-	var body any
-	var resp AutomationEmptyResponse
-	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("DeleteBrowserTab: %w", err)
 	}
 	return &resp, nil
 }
@@ -7573,55 +6998,6 @@ func (c *Client) ExchangePairingCode(ctx context.Context, req *PairingExchangeRe
 	return &resp, nil
 }
 
-// ExecuteBrowserTabAction calls POST /v1/browser/tabs/:browser_tab_id/action.
-func (c *Client) ExecuteBrowserTabAction(ctx context.Context, req *ExecuteBrowserTabActionRequest) (*BrowserActionResult, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id/action"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabAction: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabAction: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserActionResult
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabAction: %w", err)
-	}
-	return &resp, nil
-}
-
-// ExecuteBrowserTabBatch calls POST /v1/browser/tabs/:browser_tab_id/batch.
-func (c *Client) ExecuteBrowserTabBatch(ctx context.Context, req *ExecuteBrowserTabBatchRequest) (*BrowserBatchResult, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id/batch"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabBatch: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabBatch: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserBatchResult
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ExecuteBrowserTabBatch: %w", err)
-	}
-	resp.ensureNonNilSlices()
-	return &resp, nil
-}
-
 // FocusWorkbench calls POST /v1/workbench/focus.
 func (c *Client) FocusWorkbench(ctx context.Context, req *WorkbenchFocusRequest) (*WorkbenchFocusResponse, error) {
 	routePath := "/v1/workbench/focus"
@@ -7942,97 +7318,6 @@ func (c *Client) GetBotTidyRun(ctx context.Context, req *GetBotTidyRunRequest) (
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetBotTidyRun: %w", err)
 	}
-	return &resp, nil
-}
-
-// GetBrowserProfile calls GET /v1/browser/profiles/:profile_id.
-func (c *Client) GetBrowserProfile(ctx context.Context, req *GetBrowserProfileRequest) (*BrowserProfileView, error) {
-	routePath := "/v1/browser/profiles/:profile_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("GetBrowserProfile: request with required path parameters is nil")
-	}
-	encodedProfileId, err := encodePathParam("profile_id", req.ProfileId)
-	if err != nil {
-		return nil, fmt.Errorf("GetBrowserProfile: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":profile_id", encodedProfileId)
-	routePath = strings.ReplaceAll(routePath, "{profile_id}", encodedProfileId)
-	var body any
-	var resp BrowserProfileView
-	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("GetBrowserProfile: %w", err)
-	}
-	return &resp, nil
-}
-
-// GetBrowserTab calls GET /v1/browser/tabs/:browser_tab_id.
-func (c *Client) GetBrowserTab(ctx context.Context, req *GetBrowserTabRequest) (*BrowserTabView, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("GetBrowserTab: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("GetBrowserTab: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	var resp BrowserTabView
-	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("GetBrowserTab: %w", err)
-	}
-	return &resp, nil
-}
-
-// GetBrowserTabSnapshot calls GET /v1/browser/tabs/:browser_tab_id/snapshot.
-func (c *Client) GetBrowserTabSnapshot(ctx context.Context, req *GetBrowserTabSnapshotRequest) (*BrowserSnapshotResult, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id/snapshot"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("GetBrowserTabSnapshot: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("GetBrowserTabSnapshot: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	if req != nil {
-		query = make(url.Values)
-		if req.Delta != nil {
-			query.Set("delta", strconv.FormatBool(*req.Delta))
-		}
-		if req.InteractiveOnly != nil {
-			query.Set("interactive_only", strconv.FormatBool(*req.InteractiveOnly))
-		}
-		if req.Compact != nil {
-			query.Set("compact", strconv.FormatBool(*req.Compact))
-		}
-		if req.Selector != nil && *req.Selector != "" {
-			query.Set("selector", *req.Selector)
-		}
-		if req.BotId != "" {
-			query.Set("bot_id", req.BotId)
-		}
-		if req.SessionId != nil && *req.SessionId != "" {
-			query.Set("session_id", *req.SessionId)
-		}
-		if req.SessionPermissionMode != "" {
-			query.Set("session_permission_mode", req.SessionPermissionMode)
-		}
-		if req.ComputerTarget != nil && *req.ComputerTarget != "" {
-			query.Set("computer_target", *req.ComputerTarget)
-		}
-	}
-	var body any
-	var resp BrowserSnapshotResult
-	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("GetBrowserTabSnapshot: %w", err)
-	}
-	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -9385,47 +8670,6 @@ func (c *Client) ListBots(ctx context.Context, req *ListBotsRequest) (*BotPage, 
 	return &resp, nil
 }
 
-// ListBrowserProfiles calls GET /v1/browser/profiles.
-func (c *Client) ListBrowserProfiles(ctx context.Context, req *ListBrowserProfilesRequest) (*BrowserProfileListResponse, error) {
-	routePath := "/v1/browser/profiles"
-	var query url.Values
-	if req != nil {
-		query = make(url.Values)
-		if req.ScopeKind != nil && *req.ScopeKind != "" {
-			query.Set("scope_kind", *req.ScopeKind)
-		}
-	}
-	var body any
-	var resp BrowserProfileListResponse
-	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ListBrowserProfiles: %w", err)
-	}
-	resp.ensureNonNilSlices()
-	return &resp, nil
-}
-
-// ListBrowserTabs calls GET /v1/browser/tabs.
-func (c *Client) ListBrowserTabs(ctx context.Context, req *ListBrowserTabsRequest) (*BrowserTabListResponse, error) {
-	routePath := "/v1/browser/tabs"
-	var query url.Values
-	if req != nil {
-		query = make(url.Values)
-		if req.SessionId != nil && *req.SessionId != "" {
-			query.Set("session_id", *req.SessionId)
-		}
-		if req.ProjectId != nil && *req.ProjectId != "" {
-			query.Set("project_id", *req.ProjectId)
-		}
-	}
-	var body any
-	var resp BrowserTabListResponse
-	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ListBrowserTabs: %w", err)
-	}
-	resp.ensureNonNilSlices()
-	return &resp, nil
-}
-
 // ListChanges calls GET /v1/events/changes.
 func (c *Client) ListChanges(ctx context.Context, req *ListChangesRequest) (*ChangeEventsResponse, error) {
 	routePath := "/v1/events/changes"
@@ -10443,45 +9687,6 @@ func (c *Client) MuteBot(ctx context.Context, req *BotActionRequest) (*BotView, 
 	return &resp, nil
 }
 
-// OpenBrowserTab calls POST /v1/browser/open.
-func (c *Client) OpenBrowserTab(ctx context.Context, req *OpenBrowserTabRequest) (*BrowserTabView, error) {
-	routePath := "/v1/browser/open"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserTabView
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("OpenBrowserTab: %w", err)
-	}
-	return &resp, nil
-}
-
-// PatchBrowserTab calls PATCH /v1/browser/tabs/:browser_tab_id.
-func (c *Client) PatchBrowserTab(ctx context.Context, req *PatchBrowserTabRequest) (*BrowserTabView, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("PatchBrowserTab: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("PatchBrowserTab: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserTabView
-	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("PatchBrowserTab: %w", err)
-	}
-	return &resp, nil
-}
-
 // PatchProject calls PATCH /v1/projects/:pid.
 func (c *Client) PatchProject(ctx context.Context, req *ProjectPatchRequest) (*ProjectInfo, error) {
 	routePath := "/v1/projects/:pid"
@@ -11348,45 +10553,6 @@ func (c *Client) ResumeBot(ctx context.Context, req *BotActionRequest) (*BotView
 	return &resp, nil
 }
 
-// ResumeBrowserHandoff calls POST /v1/browser/handoff-resume.
-func (c *Client) ResumeBrowserHandoff(ctx context.Context, req *ResumeBrowserHandoffRequest) (*BrowserHandoffResumeResponse, error) {
-	routePath := "/v1/browser/handoff-resume"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserHandoffResumeResponse
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ResumeBrowserHandoff: %w", err)
-	}
-	return &resp, nil
-}
-
-// ResumeBrowserTabHandoff calls POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
-func (c *Client) ResumeBrowserTabHandoff(ctx context.Context, req *ResumeBrowserTabHandoffRequest) (*BrowserHandoffResumeResponse, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id/handoff/resume"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("ResumeBrowserTabHandoff: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("ResumeBrowserTabHandoff: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserHandoffResumeResponse
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("ResumeBrowserTabHandoff: %w", err)
-	}
-	return &resp, nil
-}
-
 // ResumeSession calls POST /v1/sessions/:sid/resume.
 func (c *Client) ResumeSession(ctx context.Context, req *ResumeSessionRequest) (*ResumeSessionView, error) {
 	routePath := "/v1/sessions/:sid/resume"
@@ -11553,37 +10719,6 @@ func (c *Client) RunAutomation(ctx context.Context, req *RunAutomationRequest) (
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("RunAutomation: %w", err)
 	}
-	return &resp, nil
-}
-
-// RunBrowserAction calls POST /v1/browser/action.
-func (c *Client) RunBrowserAction(ctx context.Context, req *RunBrowserActionRequest) (*BrowserActionResult, error) {
-	routePath := "/v1/browser/action"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserActionResult
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("RunBrowserAction: %w", err)
-	}
-	return &resp, nil
-}
-
-// RunBrowserBatch calls POST /v1/browser/batch.
-func (c *Client) RunBrowserBatch(ctx context.Context, req *RunBrowserBatchRequest) (*BrowserBatchResult, error) {
-	routePath := "/v1/browser/batch"
-	var query url.Values
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserBatchResult
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("RunBrowserBatch: %w", err)
-	}
-	resp.ensureNonNilSlices()
 	return &resp, nil
 }
 
@@ -11902,30 +11037,6 @@ func (c *Client) StreamSession(ctx context.Context, req *StreamSessionRequest) (
 	var resp SessionEmptyResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("StreamSession: %w", err)
-	}
-	return &resp, nil
-}
-
-// TakeoverBrowserTabHandoff calls POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.
-func (c *Client) TakeoverBrowserTabHandoff(ctx context.Context, req *TakeoverBrowserTabHandoffRequest) (*BrowserHandoffTakeoverResponse, error) {
-	routePath := "/v1/browser/tabs/:browser_tab_id/handoff/takeover"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("TakeoverBrowserTabHandoff: request with required path parameters is nil")
-	}
-	encodedBrowserTabId, err := encodePathParam("browser_tab_id", req.BrowserTabId)
-	if err != nil {
-		return nil, fmt.Errorf("TakeoverBrowserTabHandoff: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":browser_tab_id", encodedBrowserTabId)
-	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp BrowserHandoffTakeoverResponse
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("TakeoverBrowserTabHandoff: %w", err)
 	}
 	return &resp, nil
 }

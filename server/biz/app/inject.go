@@ -39,7 +39,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
@@ -84,7 +83,6 @@ type App struct {
 	Swarm          *swarm.Service
 	Mailbox        *mailbox.Service
 	Automations    *automation.Engine
-	Browser        *browser.Service
 	Connectors     *core.Manager
 	GitHub         *github.Service
 	RecoveryReport scheduler.StartupRecoveryReport
@@ -377,7 +375,6 @@ func buildAppInstance(
 		Swarm:          domains.swarmSvc,
 		Mailbox:        domains.mailboxSvc,
 		Automations:    domains.automationEngine,
-		Browser:        domains.browserSvc,
 		Connectors:     domains.connectorMgr,
 		GitHub:         domains.githubSvc,
 		RecoveryReport: domains.recoveryReport,

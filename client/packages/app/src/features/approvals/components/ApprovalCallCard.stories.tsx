@@ -265,15 +265,14 @@ export const HighRiskWithArgsHash: Story = {
   ],
 };
 
-/** 三栏窄宽（260px）+ 30 字符 ULID + browser_write 长 URL 审批卡回归。 */
+/** 三栏窄宽（260px）+ 30 字符 ULID + 长命令审批卡回归。 */
 export const NarrowThreeColumnUlid: Story = {
   args: {
     approvalId: 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF',
-    tool: 'browser_write',
+    tool: 'bash',
     args: JSON.stringify({
-      action: 'click',
-      selector: '#submit-order-button',
-      url: 'https://staging-checkout.example.com/orders/2026/confirm?token=preview',
+      command:
+        'curl -X POST https://staging-checkout.example.com/orders/2026/confirm?token=preview',
     }),
   },
   decorators: [
@@ -281,23 +280,23 @@ export const NarrowThreeColumnUlid: Story = {
       <div className="w-[260px] rounded-lg bg-background p-2">
         <StoryShell
           setup={(backend) => {
-            const session = backend.addSession({ title: '窄屏浏览器写入审批' });
+            const session = backend.addSession({ title: '窄屏命令审批' });
             backend.inbox.unshift({
               id: 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF',
-              kind: 'browser_write',
+              kind: 'cmd',
               bot_id: SEED_BOT_IDS.devLead,
               session_id: session.id,
               run_id: null,
               state: 'pending',
               outcome: null,
               title:
-                '在受管浏览器页面提交表单 https://staging-checkout.example.com/orders/2026/confirm',
-              summary: 'Click #submit-order-button',
+                '向 https://staging-checkout.example.com/orders/2026/confirm 提交部署请求',
+              summary:
+                'curl -X POST https://staging-checkout.example.com/orders/2026/confirm',
               payload: {
-                browser_tab_id: 'btab_narrow_1',
-                origin: 'https://staging-checkout.example.com',
-                action_summary: 'Click #submit-order-button',
-                action_args: { selector: '#submit-order-button' },
+                tool: 'bash',
+                command:
+                  'curl -X POST https://staging-checkout.example.com/orders/2026/confirm?token=preview',
               },
               resolution: null,
               args_hash: 'd'.repeat(64),

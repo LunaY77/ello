@@ -180,7 +180,6 @@ const RETRYABLE_CODES = new Set([
   'common.service_unavailable',
   'common.timeout',
   'session.stop_unknown',
-  'browser.driver_error',
   'harness.model_unavailable',
   'harness.execution_error',
   'host.unavailable',
@@ -193,7 +192,6 @@ function inferProblemOrigin(
   if (
     code === 'common.upstream_rate_limited' ||
     code === 'common.upstream_error' ||
-    code === 'browser.driver_error' ||
     code === 'connector.auth_error' ||
     code === 'harness.auth_required' ||
     code === 'harness.model_unavailable' ||
@@ -420,18 +418,6 @@ export class FakeBackend {
   readonly #queues = new Map<string, QueueItem[]>();
   readonly #rewinds = new Map<string, RewindSnapshot>();
   readonly #streamTickets = new Set<string>();
-  readonly #browserTabs = new Map<
-    string,
-    {
-      browser_tab_id: string;
-      control_owner: 'agent' | 'human';
-      control_epoch: number;
-      handoff_active: boolean;
-      handoff_inbox_item_id: string | null;
-      url: string;
-      title: string;
-    }
-  >();
   readonly #idempotencyCache = new Map<
     string,
     { status: number; body: unknown }
@@ -678,7 +664,6 @@ export class FakeBackend {
             bot.default_permission_mode !== 'inherit'
               ? bot.default_permission_mode
               : 'accept_edits',
-          computer_target: bot?.computer_target ?? 'local',
         },
       },
       stamp,
@@ -1281,9 +1266,6 @@ export class FakeBackend {
         return new Response(null, { status: 204 });
       }
     }
-    if (r1 === 'browser' && r2 === 'tabs' && r3) {
-      return this.#handleBrowserTabs(req, r3, r4, r5);
-    }
 
     // Events: Global Delta SSE & polling fallback
     if (r1 === 'events' && r2 === 'stream' && req.method === 'GET') {
@@ -1797,80 +1779,6 @@ export class FakeBackend {
     });
   }
 
-  // ---- Browser Tabs & Atomic Handoff ----
-
-  #ensureBrowserTab(browserTabId: string) {
-    let tab = this.#browserTabs.get(browserTabId);
-    if (!tab) {
-      tab = {
-        browser_tab_id: browserTabId,
-        control_owner: 'agent',
-        control_epoch: 0,
-        handoff_active: false,
-        handoff_inbox_item_id: null,
-        url: 'http://localhost:5173',
-        title: '',
-      };
-      this.#browserTabs.set(browserTabId, tab);
-    }
-    return tab;
-  }
-
-  #handleBrowserTabs(
-    req: FakeRequest,
-    browserTabId: string,
-    sub?: string,
-    action?: string,
-  ): Response {
-    const tab = this.#ensureBrowserTab(browserTabId);
-
-    if (!sub && req.method === 'GET') {
-      return jsonOk({ ...tab });
-    }
-
-    if (sub === 'handoff' && action === 'takeover' && req.method === 'POST') {
-      const body = (req.body ?? {}) as { expected_control_epoch?: number };
-      if (
-        typeof body.expected_control_epoch === 'number' &&
-        body.expected_control_epoch !== tab.control_epoch
-      ) {
-        return jsonErr(
-          409,
-          'common.revision_conflict',
-          'control_epoch mismatch',
-        );
-      }
-      tab.control_owner = 'human';
-      tab.handoff_active = true;
-      tab.control_epoch += 1;
-      return jsonOk({ tab: { ...tab } });
-    }
-
-    if (sub === 'handoff' && action === 'resume' && req.method === 'POST') {
-      const body = (req.body ?? {}) as {
-        action?: 'completed' | 'cancel';
-        expected_control_epoch?: number;
-      };
-      if (
-        typeof body.expected_control_epoch === 'number' &&
-        body.expected_control_epoch !== tab.control_epoch
-      ) {
-        return jsonErr(
-          409,
-          'common.revision_conflict',
-          'control_epoch mismatch',
-        );
-      }
-      tab.control_owner = 'agent';
-      tab.handoff_active = false;
-      tab.handoff_inbox_item_id = null;
-      tab.control_epoch += 1;
-      return jsonOk({ tab: { ...tab }, resolved_inbox_item_id: null });
-    }
-
-    return jsonErr(404, 'common.not_found', `Route not found: ${req.path}`);
-  }
-
   // ---- Bots, Soul, Memory ----
 
   #handleBots(
@@ -1924,7 +1832,6 @@ export class FakeBackend {
           default_effort: body.default_effort ?? 'medium',
           default_fast: body.default_fast ?? false,
           default_permission_mode: body.default_permission_mode ?? 'inherit',
-          computer_target: body.computer_target ?? 'local',
           who_can_ask: body.who_can_ask ?? 'owner_only',
           allowed_skills: body.allowed_skills ?? [],
           enabled: body.enabled ?? true,
@@ -3272,13 +3179,6 @@ export class FakeBackend {
               body.permission_mode_override;
           }
         }
-        if (body.computer_target_override !== undefined) {
-          session.overrides.computer_target = body.computer_target_override;
-          if (body.computer_target_override) {
-            session.effective_config.computer_target =
-              body.computer_target_override;
-          }
-        }
         if (body.project_id !== undefined) {
           session.project_id = body.project_id;
         }
@@ -4264,7 +4164,6 @@ export class FakeBackend {
             default_effort: mergedEffort,
             default_fast: mergedFast,
             default_permission_mode: mergedPerm,
-            computer_target: 'local',
             who_can_ask: 'owner_only',
             allowed_skills: [],
             enabled: true,
@@ -4603,10 +4502,7 @@ export class FakeBackend {
       ) {
         return jsonErr(409, 'common.conflict', 'expected_args_hash mismatch');
       }
-      const isHighRisk =
-        body.kind === 'cmd' ||
-        body.kind === 'browser_write' ||
-        body.kind === 'computer_foreground';
+      const isHighRisk = body.kind === 'cmd';
       if (
         isHighRisk &&
         item.args_hash &&
@@ -4651,11 +4547,7 @@ export class FakeBackend {
             this.souls[targetBotId] = payload.proposed_content;
           }
         }
-      } else if (
-        body.kind === 'cmd' ||
-        body.kind === 'browser_write' ||
-        body.kind === 'computer_foreground'
-      ) {
+      } else if (body.kind === 'cmd') {
         item.state = body.decision === 'allow' ? 'resolved' : 'rejected';
         item.outcome = body.decision === 'allow' ? 'approved' : 'denied';
       } else if (body.kind === 'choice') {
@@ -4664,9 +4556,6 @@ export class FakeBackend {
       } else if (body.kind === 'memory_candidate') {
         item.state = body.action === 'reject' ? 'rejected' : 'resolved';
         item.outcome = body.action === 'reject' ? 'denied' : 'approved';
-      } else if (body.kind === 'browser_handoff') {
-        item.state = body.action === 'completed' ? 'resolved' : 'ignored';
-        item.outcome = body.action === 'completed' ? 'approved' : 'dismissed';
       } else {
         item.state = body.action === 'ignore' ? 'ignored' : 'resolved';
         item.outcome = body.action === 'ignore' ? 'dismissed' : 'approved';
