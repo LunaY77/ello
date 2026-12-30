@@ -39,6 +39,7 @@ func newAutomation(db *gorm.DB, opts ...gen.DOOption) automation {
 	_automation.OverlapPolicy = field.NewString(tableName, "overlap_policy")
 	_automation.PrecheckCmd = field.NewString(tableName, "precheck_cmd")
 	_automation.PrecheckTimeoutS = field.NewInt64(tableName, "precheck_timeout_s")
+	_automation.SkipOnEmptyStdout = field.NewInt64(tableName, "skip_on_empty_stdout")
 	_automation.Prompt = field.NewString(tableName, "prompt")
 	_automation.DeliveryPolicy = field.NewString(tableName, "delivery_policy")
 	_automation.TargetConnectorID = field.NewString(tableName, "target_connector_id")
@@ -76,6 +77,7 @@ type automation struct {
 	OverlapPolicy     field.String
 	PrecheckCmd       field.String
 	PrecheckTimeoutS  field.Int64
+	SkipOnEmptyStdout field.Int64
 	Prompt            field.String
 	DeliveryPolicy    field.String
 	TargetConnectorID field.String
@@ -119,6 +121,7 @@ func (a *automation) updateTableName(table string) *automation {
 	a.OverlapPolicy = field.NewString(table, "overlap_policy")
 	a.PrecheckCmd = field.NewString(table, "precheck_cmd")
 	a.PrecheckTimeoutS = field.NewInt64(table, "precheck_timeout_s")
+	a.SkipOnEmptyStdout = field.NewInt64(table, "skip_on_empty_stdout")
 	a.Prompt = field.NewString(table, "prompt")
 	a.DeliveryPolicy = field.NewString(table, "delivery_policy")
 	a.TargetConnectorID = field.NewString(table, "target_connector_id")
@@ -161,7 +164,7 @@ func (a *automation) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (a *automation) fillFieldMap() {
-	a.fieldMap = make(map[string]field.Expr, 27)
+	a.fieldMap = make(map[string]field.Expr, 28)
 	a.fieldMap["id"] = a.ID
 	a.fieldMap["name"] = a.Name
 	a.fieldMap["bot_id"] = a.BotID
@@ -173,6 +176,7 @@ func (a *automation) fillFieldMap() {
 	a.fieldMap["overlap_policy"] = a.OverlapPolicy
 	a.fieldMap["precheck_cmd"] = a.PrecheckCmd
 	a.fieldMap["precheck_timeout_s"] = a.PrecheckTimeoutS
+	a.fieldMap["skip_on_empty_stdout"] = a.SkipOnEmptyStdout
 	a.fieldMap["prompt"] = a.Prompt
 	a.fieldMap["delivery_policy"] = a.DeliveryPolicy
 	a.fieldMap["target_connector_id"] = a.TargetConnectorID

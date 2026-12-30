@@ -4316,6 +4316,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** @description ActiveRewindView describes the latest un-restored rewind checkpoint on a session. */
+    ActiveRewindView: {
+      created_at: string;
+      /** Format: int64 */
+      discarded_count: number;
+      rewind_id: string;
+    };
     /** @description ActiveRunSummaryView summarizes a session's currently active run. */
     ActiveRunSummaryView: {
       current_activity?: string | null;
@@ -4555,6 +4562,7 @@ export interface components {
       options?: string[];
       question?: string;
       recommended?: string | null;
+      replace_inbox_item_id?: string | null;
       /** Format: double */
       timeout_seconds?: number | null;
       wait?: boolean;
@@ -4569,6 +4577,7 @@ export interface components {
       inbox_item_id: string;
       note?: string | null;
       ok: boolean;
+      replaced_inbox_item_id?: string | null;
       reply_text?: string | null;
       selected_label?: string | null;
       selected_option_id?: string | null;
@@ -4590,7 +4599,10 @@ export interface components {
       bot_id?: string | null;
       /** Format: int64 */
       cli_min_cadence_seconds: number;
+      concurrency_policy?: string | null;
       harnesses: components['schemas']['AutomationHarnessConstraintView'][];
+      /** Format: int64 */
+      min_interval_seconds?: number | null;
       resolved_harness_id?: string | null;
     };
     /** @enum {string} */
@@ -4696,6 +4708,7 @@ export interface components {
       /** Format: int64 */
       revision: number;
       schedule_expr?: string | null;
+      skip_on_empty_stdout?: boolean | null;
       target_connector_id?: string | null;
       target_peer_id?: string | null;
       timezone: string;
@@ -5484,6 +5497,7 @@ export interface components {
       project_id?: string | null;
       prompt?: string;
       schedule_expr?: string | null;
+      skip_on_empty_stdout?: boolean | null;
       target_connector_id?: string | null;
       target_peer_id?: string | null;
       timezone?: string;
@@ -6479,6 +6493,8 @@ export interface components {
       revision: number;
       run_id?: string | null;
       session_id?: string | null;
+      /** Format: int64 */
+      source_node_seq?: number | null;
       state: components['schemas']['InboxState'];
       summary: string;
       title: string;
@@ -6765,6 +6781,16 @@ export interface components {
       rel_path: string;
       remote_url?: string | null;
     };
+    NextAction: {
+      /** @description Suggested CLI command for self-healing discovery or recovery. */
+      command?: string | null;
+      /** @description Short human-readable description of the suggested follow-up action. */
+      label: string;
+      /** @description Suggested HTTP method for control-plane recovery. */
+      method?: string | null;
+      /** @description Suggested HTTP route path for control-plane recovery. */
+      path?: string | null;
+    };
     /** @enum {string} */
     NoiseReductionMode: 'off' | 'balanced' | 'strict';
     /** @description ObservabilityStatusResponse returns sanitized exporter configuration and health. */
@@ -6929,6 +6955,7 @@ export interface components {
       fields?: components['schemas']['FieldError'][] | null;
       hint?: string | null;
       instance?: string | null;
+      next_actions?: components['schemas']['NextAction'][] | null;
       origin: components['schemas']['ErrorOrigin'];
       request_id?: string | null;
       /** Format: int32 */
@@ -6938,7 +6965,7 @@ export interface components {
       status?: number | null;
       /** @description Short human-readable summary of the error type. */
       title: string;
-      /** @description 32-character OpenTelemetry trace ID when tracing is active. */
+      /** @description 32-character trace correlation ID attached to every response. */
       trace_id?: string | null;
       /** @description URN identifying the error code (urn:ello:error:<domain.reason>). */
       type: string;
@@ -7050,10 +7077,28 @@ export interface components {
     PromptPreviewView: {
       bot_id: string;
       channel_label: string;
+      /** Format: int32 */
+      delta_memory_entries: number;
+      /** Format: int64 */
+      delta_memory_tokens: number;
       engine_channel: string;
+      frozen_prompt_meta?: {
+        [key: string]: unknown;
+      } | null;
+      frozen_prompt_text?: string | null;
+      /** Format: int64 */
+      frozen_prompt_tokens: number;
       harness_id: string;
+      last_synced_context_meta?: {
+        [key: string]: unknown;
+      } | null;
       layers: components['schemas']['PromptPreviewLayer'][];
+      pending_context_delta_preview?: string | null;
+      prompt_frozen: boolean;
+      /** Format: int64 */
+      reserved_output_tokens: number;
       session_id: string;
+      tools_included_in_harness_base: boolean;
       /** Format: int64 */
       total_prompt_tokens: number;
     };
@@ -7420,7 +7465,6 @@ export interface components {
     };
     /** @description ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card. */
     ResolveInboxItemRequest: {
-      action?: string | null;
       attachments?: string[];
       decided_via?: components['schemas']['InboxDecidedVia'] | null;
       decision?: string | null;
@@ -7656,6 +7700,8 @@ export interface components {
       elapsed_seconds: number;
       id: string;
       origin_bot_name?: string | null;
+      /** Format: int32 */
+      pending_child_asks_count?: number | null;
       pending_decision?:
         components['schemas']['DelegationPendingDecisionView'] | null;
       session_id: string;
@@ -7706,6 +7752,7 @@ export interface components {
     };
     /** @description SessionView is the hydrated control-plane view of a session. */
     SessionView: {
+      active_rewind?: components['schemas']['ActiveRewindView'] | null;
       active_run?: components['schemas']['ActiveRunSummaryView'] | null;
       archived_at?: string | null;
       bot_id: string;
@@ -7953,6 +8000,8 @@ export interface components {
       /** Format: int32 */
       pending_approval_count: number;
       pending_approvals?: components['schemas']['PendingApprovalSummary'][];
+      /** Format: int32 */
+      pending_child_asks_count?: number | null;
       progress_summary?: string | null;
       result?: {
         [key: string]: unknown;
@@ -8135,6 +8184,7 @@ export interface components {
       project_id?: string | null;
       prompt?: string | null;
       schedule_expr?: string | null;
+      skip_on_empty_stdout?: boolean | null;
       target_connector_id?: string | null;
       target_peer_id?: string | null;
       timezone?: string | null;
@@ -8568,6 +8618,8 @@ export interface components {
       owner_bot_id: string;
       owner_bot_name: string;
       /** Format: int32 */
+      pending_child_asks_count?: number | null;
+      /** Format: int32 */
       pending_inbox_count: number;
       pending_inbox_ids: string[];
       priority: components['schemas']['WorkItemPriority'];
@@ -8679,6 +8731,8 @@ export interface components {
       owner_bot_id: string;
       owner_bot_name: string;
       /** Format: int32 */
+      pending_child_asks_count?: number | null;
+      /** Format: int32 */
       pending_inbox_count: number;
       pending_inbox_ids: string[];
       priority: components['schemas']['WorkItemPriority'];
@@ -8783,6 +8837,7 @@ export interface components {
     /** @description WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status. */
     WorkbenchFocusResponse: {
       ack_status: string;
+      allowed_local_root?: string | null;
       delivered_to_gui: boolean;
       focus: boolean;
       ok: boolean;

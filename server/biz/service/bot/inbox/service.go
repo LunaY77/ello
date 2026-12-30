@@ -177,8 +177,9 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	}); err != nil {
 		return nil, err
 	}
-	v := RowToView(row)
-	return &v, nil
+	views := []ItemView{RowToView(row)}
+	s.hydrateSourceNodeSeqs(ctx, views)
+	return &views[0], nil
 }
 
 type autoBoundAskPayload struct {
@@ -415,8 +416,9 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*ItemView, error)
 		}
 		return nil, fmt.Errorf("get inbox item: %w", err)
 	}
-	v := RowToView(row)
-	return &v, nil
+	items := []ItemView{RowToView(row)}
+	s.hydrateSourceNodeSeqs(ctx, items)
+	return &items[0], nil
 }
 
 // CountPending returns the count of pending inbox items (optionally scoped to botID).
@@ -463,6 +465,7 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*Page, error
 	for i, r := range rows {
 		items[i] = RowToView(r)
 	}
+	s.hydrateSourceNodeSeqs(ctx, items)
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -470,6 +473,177 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*Page, error
 		nextCursor = &enc
 	}
 	return &Page{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
+}
+
+// hydrateSourceNodeSeqs batch-populates ItemView.SourceNodeSeq across items
+// without N+1 queries so right-pane timeline anchors jump directly to the
+// originating session turn.
+func (s *Service) hydrateSourceNodeSeqs(ctx context.Context, items []ItemView) {
+	if s == nil || len(items) == 0 {
+		return
+	}
+	// 1. Choice cards linked to a work_item_comments row with source_node_id.
+	commentIdxByID := make(map[string][]int)
+	commentIDs := make([]string, 0)
+	for i := range items {
+		if items[i].Kind != KindChoice || len(items[i].Payload) == 0 {
+			continue
+		}
+		var cp struct {
+			CommentID string `json:"comment_id"`
+		}
+		if json.Unmarshal(items[i].Payload, &cp) == nil {
+			cid := strings.TrimSpace(cp.CommentID)
+			if cid != "" {
+				if _, seen := commentIdxByID[cid]; !seen {
+					commentIDs = append(commentIDs, cid)
+				}
+				commentIdxByID[cid] = append(commentIdxByID[cid], i)
+			}
+		}
+	}
+	if len(commentIDs) > 0 {
+		type commentSrcRow struct {
+			ID           string  `gorm:"column:id"`
+			SourceNodeID *string `gorm:"column:source_node_id"`
+		}
+		var cRows []commentSrcRow
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Model(&model.WorkItemComment{}).
+			Select("id, source_node_id").
+			Where("id IN ? AND source_node_id IS NOT NULL AND source_node_id != ''", commentIDs).
+			Find(&cRows).Error; err == nil && len(cRows) > 0 {
+			nodeIDs := make([]string, 0, len(cRows))
+			nodeByComment := make(map[string]string, len(cRows))
+			for _, cr := range cRows {
+				if cr.SourceNodeID != nil && strings.TrimSpace(*cr.SourceNodeID) != "" {
+					nid := strings.TrimSpace(*cr.SourceNodeID)
+					nodeByComment[cr.ID] = nid
+					nodeIDs = append(nodeIDs, nid)
+				}
+			}
+			if len(nodeIDs) > 0 {
+				type nodeSeqRow struct {
+					NodeID    string `gorm:"column:node_id"`
+					SessionID string `gorm:"column:session_id"`
+					Seq       int64  `gorm:"column:seq"`
+				}
+				var nRows []nodeSeqRow
+				if err := s.db.ReaderDB.WithContext(ctx).
+					Model(&model.SessionNode{}).
+					Select("node_id, session_id, seq").
+					Where("node_id IN ? AND is_on_active_branch = 1", nodeIDs).
+					Find(&nRows).Error; err == nil {
+					nodeByID := make(map[string]nodeSeqRow, len(nRows))
+					for _, nr := range nRows {
+						nodeByID[nr.NodeID] = nr
+					}
+					for cid, nid := range nodeByComment {
+						if nr, ok := nodeByID[nid]; ok {
+							for _, idx := range commentIdxByID[cid] {
+								if items[idx].SessionID != nil {
+									wantSID := strings.TrimSpace(*items[idx].SessionID)
+									if wantSID != "" && nr.SessionID != wantSID {
+										continue
+									}
+								}
+								v := nr.Seq
+								items[idx].SourceNodeSeq = &v
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Remaining items with (session_id, run_id) -> MAX(seq) for that run.
+	runIDSet := make(map[string]struct{})
+	for i := range items {
+		if items[i].SourceNodeSeq != nil || items[i].SessionID == nil || items[i].RunID == nil {
+			continue
+		}
+		if strings.TrimSpace(*items[i].SessionID) != "" && strings.TrimSpace(*items[i].RunID) != "" {
+			runIDSet[strings.TrimSpace(*items[i].RunID)] = struct{}{}
+		}
+	}
+	if len(runIDSet) > 0 {
+		runIDs := make([]string, 0, len(runIDSet))
+		for rid := range runIDSet {
+			runIDs = append(runIDs, rid)
+		}
+		type runSeqRow struct {
+			SessionID string `gorm:"column:session_id"`
+			RunID     string `gorm:"column:run_id"`
+			MaxSeq    int64  `gorm:"column:max_seq"`
+		}
+		var rRows []runSeqRow
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Model(&model.SessionNode{}).
+			Select("session_id, run_id, MAX(seq) AS max_seq").
+			Where("run_id IN ? AND is_on_active_branch = 1", runIDs).
+			Group("session_id, run_id").
+			Find(&rRows).Error; err == nil && len(rRows) > 0 {
+			type srKey struct{ sid, rid string }
+			seqByRun := make(map[srKey]int64, len(rRows))
+			for _, rr := range rRows {
+				seqByRun[srKey{sid: rr.SessionID, rid: rr.RunID}] = rr.MaxSeq
+			}
+			for i := range items {
+				if items[i].SourceNodeSeq != nil || items[i].SessionID == nil || items[i].RunID == nil {
+					continue
+				}
+				key := srKey{sid: strings.TrimSpace(*items[i].SessionID), rid: strings.TrimSpace(*items[i].RunID)}
+				if seq, ok := seqByRun[key]; ok {
+					v := seq
+					items[i].SourceNodeSeq = &v
+				}
+			}
+		}
+	}
+
+	// 3. Fallback for remaining session-bound items without run_id anchor:
+	//    use the latest active-branch seq in that session.
+	sessIDSet := make(map[string]struct{})
+	for i := range items {
+		if items[i].SourceNodeSeq != nil || items[i].SessionID == nil {
+			continue
+		}
+		if sid := strings.TrimSpace(*items[i].SessionID); sid != "" {
+			sessIDSet[sid] = struct{}{}
+		}
+	}
+	if len(sessIDSet) > 0 {
+		sessIDs := make([]string, 0, len(sessIDSet))
+		for sid := range sessIDSet {
+			sessIDs = append(sessIDs, sid)
+		}
+		type sessSeqRow struct {
+			SessionID string `gorm:"column:session_id"`
+			MaxSeq    int64  `gorm:"column:max_seq"`
+		}
+		var sRows []sessSeqRow
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Model(&model.SessionNode{}).
+			Select("session_id, MAX(seq) AS max_seq").
+			Where("session_id IN ? AND is_on_active_branch = 1", sessIDs).
+			Group("session_id").
+			Find(&sRows).Error; err == nil && len(sRows) > 0 {
+			seqBySess := make(map[string]int64, len(sRows))
+			for _, sr := range sRows {
+				seqBySess[sr.SessionID] = sr.MaxSeq
+			}
+			for i := range items {
+				if items[i].SourceNodeSeq != nil || items[i].SessionID == nil {
+					continue
+				}
+				if seq, ok := seqBySess[strings.TrimSpace(*items[i].SessionID)]; ok {
+					v := seq
+					items[i].SourceNodeSeq = &v
+				}
+			}
+		}
+	}
 }
 
 // Resolve atomically verifies pending state, expiry, optimistic lock revision,

@@ -386,14 +386,18 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		t.Fatalf("unexpected ask1 result: %+v", ask1)
 	}
 
-	// 2. Second AskOnWorkItem on the same grandchild supersedes ask1 and wakes waitCh1 with nil.
+	// 2. Second AskOnWorkItem with explicit ReplaceInboxItemID supersedes ask1 and wakes waitCh1 with nil.
 	ask2, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
-		ItemID:   &grandchild.ID,
-		Question: "Describe target constraint freely",
-		Options:  []workitem.AskOption{}, // open-ended: zero preset options!
+		ItemID:             &grandchild.ID,
+		Question:           "Describe target constraint freely",
+		Options:            []workitem.AskOption{}, // open-ended: zero preset options!
+		ReplaceInboxItemID: &ask1.InboxItem.ID,
 	}, waiters)
 	if err != nil {
 		t.Fatalf("second AskOnWorkItem (open-ended) failed: %v", err)
+	}
+	if ask2.ReplacedInboxItemID == nil || *ask2.ReplacedInboxItemID != ask1.InboxItem.ID {
+		t.Fatalf("expected replaced_inbox_item_id=%q, got %v", ask1.InboxItem.ID, ask2.ReplacedInboxItemID)
 	}
 	if len(ask2.Item.ActiveAsk.Options) != 0 {
 		t.Fatalf("expected open-ended options=[] without Approve/Deny injection, got %+v", ask2.Item.ActiveAsk.Options)

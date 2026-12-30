@@ -138,7 +138,7 @@ func (e *Engine) runPrecheckStage(
 		e.markRunFailed(ctx, auto, runID, botRow.DefaultHarnessID, code, errMsg, started, nil, nil, &exit64, &outCopy, nil)
 		return false, &exit64, &outCopy
 	}
-	if res.Skipped() {
+	if res.ShouldSkip(auto.SkipOnEmptyStdout != 0) {
 		endedAt := e.db.NowISO()
 		dur := max(res.DurationMS, e.db.Now().Sub(started).Milliseconds())
 		deliv := DeliveryStatusSkipped
@@ -220,9 +220,10 @@ func (e *Engine) dispatchDelivery(
 	outcome ports.AutomationExecutionOutcome,
 	sid, rid *string,
 ) (DeliveryStatus, *DeliveryReason, *string, *string) {
+	cleanedSummary := strings.TrimSpace(stripInvisibleFormatAndControlRunes(outcome.Summary))
 	shouldDeliver, skipReason := EvaluateDeliveryDecision(
 		DeliveryPolicy(auto.DeliveryPolicy),
-		outcome.Summary,
+		cleanedSummary,
 		outcome.IsAlert,
 		auto.TargetConnectorID,
 		auto.TargetPeerID,
@@ -237,7 +238,7 @@ func (e *Engine) dispatchDelivery(
 		errMsg := "Outbound connector delivery service is not configured."
 		return DeliveryStatusFailed, &reason, &code, &errMsg
 	}
-	summary := e.redactText(outcome.Summary)
+	summary := strings.TrimSpace(e.redactText(cleanedSummary))
 	res, err := e.delivery.Deliver(ctx, ports.AutomationDeliveryRequest{
 		AutomationID:    auto.ID,
 		AutomationRunID: runID,
@@ -402,7 +403,7 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, 
 				_ = e.inboxRecorder.RecordFailure(context.WithoutCancel(runCtx), ports.InboxFailureInput{
 					BotID:        wait.TargetBotID,
 					RefID:        wait.ID,
-					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.MatchRefID),
+					Title:        formatOnceWaitFailTitle(wait.MatchRefID),
 					ErrorCode:    errCode,
 					ErrorMessage: safeMsg,
 					HarnessID:    &h,
@@ -422,7 +423,8 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, 
 // while keeping [REDACTED] placeholders intact (never splitting multi-byte
 // characters or cutting a redaction marker into "[REDA").
 func (e *Engine) formatPersistedOutputSummary(raw string) *string {
-	trimmed := strings.TrimSpace(raw)
+	cleaned := stripInvisibleFormatAndControlRunes(raw)
+	trimmed := strings.TrimSpace(cleaned)
 	if trimmed == "" {
 		return nil
 	}

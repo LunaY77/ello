@@ -45,6 +45,7 @@ type spawnPersistParams struct {
 	specJSON         string
 	assignedBotID    string
 	assignedSID      string
+	preparedSession  *routing.PreparedDedicatedSession
 	worktreeID       *string
 	worktreeMode     WorktreeMode
 	workItemID       *string
@@ -118,6 +119,20 @@ func (s *Service) persistSpawnedTask(
 		eventWaitID *string
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		// Atomically acquire/verify worktree lease, create the dedicated
+		// delegation session, and insert delegation_tasks + dispatches inside
+		// a single SQLite BEGIN IMMEDIATE WriteTx. Any 409 worktree lease
+		// conflict rolls back the entire transaction with zero orphan sessions.
+		events := make([]dal.OutboxEvent, 0, 6)
+		if p.preparedSession != nil {
+			sessEv, created, sErr := routing.CreatePreparedSessionInTx(ctx, tx, p.preparedSession, now)
+			if sErr != nil {
+				return nil, sErr
+			}
+			if created {
+				events = append(events, sessEv)
+			}
+		}
 		originBot := p.coordinatorBotID
 		taskRow = &model.DelegationTask{
 			ID:                   taskID,
@@ -185,7 +200,6 @@ func (s *Service) persistSpawnedTask(
 			return nil, err
 		}
 
-		events := make([]dal.OutboxEvent, 0, 5)
 		if p.workItemID != nil {
 			wiEv, ok, wiErr := syncLinkedWorkItemInTx(ctx, tx, *p.workItemID, taskID, p.title, p.assignedBotID, p.coordinatorBotID, now)
 			if wiErr != nil {

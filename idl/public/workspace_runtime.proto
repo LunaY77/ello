@@ -672,6 +672,7 @@ message WorkbenchFocusResponse {
   bool focus = 5 [(api.go_tag) = 'json:"focus"'];
   bool delivered_to_gui = 6 [(api.go_tag) = 'json:"delivered_to_gui"'];
   string ack_status = 7 [(api.go_tag) = 'json:"ack_status"'];
+  optional string allowed_local_root = 8;
 }
 
 // WorkspaceRuntimeService exposes public Workspace Runtime control-plane routes:

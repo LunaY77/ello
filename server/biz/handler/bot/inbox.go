@@ -229,21 +229,21 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			Attachments:       attachments,
 		}, nil
 	case inbox.KindFail:
-		if err := rejectDisallowedFields(fields, "action"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision"); err != nil {
 			return nil, err
 		}
-		return inbox.FailResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
+		return inbox.FailResolutionDecision{Kind: string(kind), Action: req.GetDecision()}, nil
 	case inbox.KindMemoryCandidate:
-		if err := rejectDisallowedFields(fields, "action", "edited_body"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision", "edited_body"); err != nil {
 			return nil, err
 		}
 		return inbox.MemoryCandidateResolutionDecision{
 			Kind:       string(kind),
-			Action:     req.GetAction(),
+			Action:     req.GetDecision(),
 			EditedBody: req.EditedBody,
 		}, nil
 	case inbox.KindSoulEdit:
-		if err := rejectDisallowedFields(fields, "decision", "action", "force"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision", "force"); err != nil {
 			return nil, err
 		}
 		if fields.Has("force") && fields.IsNull("force") {
@@ -252,18 +252,16 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 		return inbox.SoulEditResolutionDecision{
 			Kind:     string(kind),
 			Decision: req.GetDecision(),
-			Action:   req.GetAction(),
 			Force:    req.GetForce(),
 			Note:     req.Note,
 		}, nil
 	case inbox.KindBotOffer:
-		if err := rejectDisallowedFields(fields, "decision", "action"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision"); err != nil {
 			return nil, err
 		}
 		return inbox.BotOfferResolutionDecision{
 			Kind:     string(kind),
 			Decision: req.GetDecision(),
-			Action:   req.GetAction(),
 			Note:     req.Note,
 		}, nil
 	default:

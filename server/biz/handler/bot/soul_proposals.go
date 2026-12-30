@@ -123,7 +123,7 @@ func (h *Handler) ProposeBotSoulEdit(ctx context.Context, c *app.RequestContext)
 		BotID:     scope.BotID,
 		SessionID: nonEmptyPtr(scope.SessionID),
 		RunID:     nonEmptyPtr(scope.RunID),
-		Title:     fmt.Sprintf("SOUL.md update proposal for %s", botName),
+		Title:     botinbox.FormatSoulEditTitle(botName),
 		Summary:   summary,
 		Payload:   json.RawMessage(payloadRaw),
 	})

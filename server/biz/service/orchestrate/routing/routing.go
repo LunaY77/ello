@@ -801,16 +801,89 @@ func extractSwarmFromParentCall(parentCallID *string) string {
 	return ""
 }
 
-func (r *ScopedBotRouter) createDelegationSession(
+// PreparedDedicatedSession holds a validated, not-yet-persisted delegation
+// session row ready to be inserted atomically inside a caller's SQLite WriteTx
+// alongside worktree_leases and delegation_tasks (preventing orphan sessions on
+// 409 lease conflicts).
+type PreparedDedicatedSession struct {
+	Row     *model.Session
+	Outbox  dal.OutboxEvent
+	Created bool
+}
+
+// PrepareDedicatedSession resolves opts.Target and prepares a dedicated
+// delegation session without committing any database writes. When opts.Target
+// references an existing explicit session ID, prep is nil; otherwise the caller
+// MUST invoke CreatePreparedSessionInTx inside its single WriteTx.
+func (r *ScopedBotRouter) PrepareDedicatedSession(
+	ctx context.Context,
+	opts ResolvePeerOptions,
+) (ResolvedPeerTarget, *PreparedDedicatedSession, error) {
+	cleaned := strings.TrimSpace(opts.Target)
+	if cleaned == "" {
+		return ResolvedPeerTarget{}, nil, errno.NotFound.WithMessage("Target bot or session is empty.")
+	}
+	if strings.HasPrefix(cleaned, constants.PrefixSession) {
+		target, err := r.resolveExplicitSession(ctx, opts.SwarmID, cleaned)
+		return target, nil, err
+	}
+	botRow, err := r.resolveBot(ctx, cleaned)
+	if err != nil {
+		return ResolvedPeerTarget{}, nil, err
+	}
+	effWorktree, effProject, err := r.resolveEffectiveContext(ctx, opts)
+	if err != nil {
+		return ResolvedPeerTarget{}, nil, err
+	}
+	title := "Delegate " + botRow.Name
+	if trimmed := strings.TrimSpace(opts.TaskTitle); trimmed != "" {
+		title = botRow.Name + ": " + ports.TruncateRunes(trimmed, 48)
+	}
+	parentCall := fmt.Sprintf("swarm:%s:%s", opts.SwarmID, botRow.ID)
+	prep, err := r.buildPreparedDelegationSession(ctx, botRow, effProject, effWorktree, opts.CallerSessionID, parentCall, title, opts.Overrides)
+	if err != nil {
+		return ResolvedPeerTarget{}, nil, err
+	}
+	return ResolvedPeerTarget{
+		BotID:           botRow.ID,
+		BotName:         botRow.Name,
+		SessionID:       prep.Row.ID,
+		SwarmID:         opts.SwarmID,
+		CreatedSession:  true,
+		ResolutionScope: PeerScopeSwarmCreated,
+	}, prep, nil
+}
+
+// CreatePreparedSessionInTx inserts prep.Row inside tx using now as its
+// timestamp and returns the matching session creation Outbox event.
+func CreatePreparedSessionInTx(
+	ctx context.Context,
+	tx *query.Query,
+	prep *PreparedDedicatedSession,
+	now string,
+) (dal.OutboxEvent, bool, error) {
+	if prep == nil || prep.Row == nil {
+		return dal.OutboxEvent{}, false, nil
+	}
+	rowCopy := *prep.Row
+	rowCopy.CreatedAt = now
+	rowCopy.UpdatedAt = now
+	if err := tx.Session.WithContext(ctx).Create(&rowCopy); err != nil {
+		return dal.OutboxEvent{}, false, err
+	}
+	return prep.Outbox, true, nil
+}
+
+func (r *ScopedBotRouter) buildPreparedDelegationSession(
 	ctx context.Context,
 	botRow *model.Bot,
 	projectID, worktreeID *string,
 	parentSessionID, parentCall, title string,
 	overrides *SessionOverrides,
-) (string, error) {
+) (*PreparedDedicatedSession, error) {
 	sid, err := constants.NewPrefixedID(constants.PrefixSession)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	now := r.db.NowISO()
 	var parentPtr, originBotPtr *string
@@ -827,7 +900,7 @@ func (r *ScopedBotRouter) createDelegationSession(
 	harnessID := botRow.DefaultHarnessID
 	var modelOverride, effortOverride *string
 	if err := ValidateSessionOverrides(overrides); err != nil {
-		return "", err
+		return nil, err
 	}
 	if overrides != nil {
 		if h := ports.CleanOptionalText(overrides.HarnessID); h != nil {
@@ -860,30 +933,53 @@ func (r *ScopedBotRouter) createDelegationSession(
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := r.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if err := tx.Session.WithContext(ctx).Create(row); err != nil {
-			return nil, err
-		}
-		rev := int64(1)
-		scope := map[string]string{"bot_id": botRow.ID, "session_id": sid}
-		if projectID != nil {
-			scope["project_id"] = *projectID
-		}
-		if worktreeID != nil {
-			scope["worktree_id"] = *worktreeID
-		}
-		return []dal.OutboxEvent{{
+	rev := int64(1)
+	scope := map[string]string{"bot_id": botRow.ID, "session_id": sid}
+	if projectID != nil {
+		scope["project_id"] = *projectID
+	}
+	if worktreeID != nil {
+		scope["worktree_id"] = *worktreeID
+	}
+	return &PreparedDedicatedSession{
+		Row:     row,
+		Created: true,
+		Outbox: dal.OutboxEvent{
 			Entity:   "session",
 			Action:   dal.ChangeActionCreated,
 			EntityID: sid,
 			Scope:    scope,
 			Revision: &rev,
 			Patch:    sessionDelegationPatch{SessionKind: "delegation", Title: title},
-		}}, nil
+		},
+	}, nil
+}
+
+func (r *ScopedBotRouter) createDelegationSession(
+	ctx context.Context,
+	botRow *model.Bot,
+	projectID, worktreeID *string,
+	parentSessionID, parentCall, title string,
+	overrides *SessionOverrides,
+) (string, error) {
+	prep, err := r.buildPreparedDelegationSession(ctx, botRow, projectID, worktreeID, parentSessionID, parentCall, title, overrides)
+	if err != nil {
+		return "", err
+	}
+	now := r.db.NowISO()
+	if err := r.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		ev, ok, cErr := CreatePreparedSessionInTx(ctx, tx, prep, now)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if !ok {
+			return nil, nil
+		}
+		return []dal.OutboxEvent{ev}, nil
 	}); err != nil {
 		return "", err
 	}
-	return sid, nil
+	return prep.Row.ID, nil
 }
 
 func (r *ScopedBotRouter) ensureHomeSession(ctx context.Context, botRow *model.Bot) (string, bool, error) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gorm.io/gen/field"
 
@@ -393,7 +394,7 @@ func (e *Engine) recordInboxFailure(
 	if err := e.inboxRecorder.RecordFailure(ctx, ports.InboxFailureInput{
 		BotID:        auto.BotID,
 		RefID:        refID,
-		Title:        fmt.Sprintf("Automation %q failed", auto.Name),
+		Title:        formatAutomationFailTitle(auto.Name),
 		ErrorCode:    code,
 		ErrorMessage: message,
 		SessionID:    sid,
@@ -404,4 +405,20 @@ func (e *Engine) recordInboxFailure(
 	}); err != nil {
 		e.logger.Warn("automation: failed to record inbox failure", "automation_id", auto.ID, "ref_id", refID, "err", err)
 	}
+}
+
+func formatAutomationFailTitle(name string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
+	if clean == "" {
+		clean = "未命名自动化"
+	}
+	return "自动化执行异常：" + clean
+}
+
+func formatOnceWaitFailTitle(name string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
+	if clean == "" {
+		clean = "未命名等待任务"
+	}
+	return "等待任务执行异常：" + clean
 }

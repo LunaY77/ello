@@ -70,7 +70,7 @@ func NewInboxInteractiveApprover(
 			SessionID: &sessID,
 			RunID:     &runID,
 			CallID:    &callID,
-			Title:     fmt.Sprintf("Approve %s", req.ToolName),
+			Title:     botinbox.FormatCmdTitle(req.ToolName, cmdText),
 			Summary:   cmdText,
 			Payload:   payload,
 		})
@@ -877,8 +877,8 @@ func newAskUserTool(inbox *botinbox.Service, waiters *botinbox.AskWaiterRegistry
 				BotID:     req.BotID,
 				SessionID: &sessID,
 				RunID:     &runID,
-				Title:     args.Question,
-				Summary:   "User decision required",
+				Title:     botinbox.FormatChoiceTitle(args.Question),
+				Summary:   "等待你确认事项",
 				Payload:   json.RawMessage(payloadRaw),
 			}); err != nil {
 				return tool.Result{}, err

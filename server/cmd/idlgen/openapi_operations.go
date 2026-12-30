@@ -231,6 +231,16 @@ func ensureErrorSchemas(doc, schemas map[string]any) {
 			"message": map[string]any{"type": "string", "description": "Human-readable validation failure detail."},
 		},
 	}
+	schemas["NextAction"] = map[string]any{
+		"type":     "object",
+		"required": []any{"label"},
+		"properties": map[string]any{
+			"label":   map[string]any{"type": "string", "description": "Short human-readable description of the suggested follow-up action."},
+			"command": map[string]any{"type": "string", "nullable": true, "description": "Suggested CLI command for self-healing discovery or recovery."},
+			"method":  map[string]any{"type": "string", "nullable": true, "description": "Suggested HTTP method for control-plane recovery."},
+			"path":    map[string]any{"type": "string", "nullable": true, "description": "Suggested HTTP route path for control-plane recovery."},
+		},
+	}
 	schemas["ProblemDetail"] = map[string]any{
 		"type":        "object",
 		"description": "Flat RFC 9457 Problem Details error payload returned by all control-plane HTTP error responses.",
@@ -247,7 +257,7 @@ func ensureErrorSchemas(doc, schemas map[string]any) {
 			"retry_after_seconds": map[string]any{"type": "integer", "format": "int32", "nullable": true},
 			"hint":                map[string]any{"type": "string", "nullable": true},
 			"request_id":          map[string]any{"type": "string", "nullable": true},
-			"trace_id":            map[string]any{"type": "string", "nullable": true, "description": "32-character OpenTelemetry trace ID when tracing is active."},
+			"trace_id":            map[string]any{"type": "string", "nullable": true, "description": "32-character trace correlation ID attached to every response."},
 			"fields": map[string]any{
 				"type":     "array",
 				"nullable": true,
@@ -257,6 +267,11 @@ func ensureErrorSchemas(doc, schemas map[string]any) {
 				"type":                 "object",
 				"nullable":             true,
 				"additionalProperties": map[string]any{"type": "string"},
+			},
+			"next_actions": map[string]any{
+				"type":     "array",
+				"nullable": true,
+				"items":    map[string]any{"$ref": "#/components/schemas/NextAction"},
 			},
 		},
 	}

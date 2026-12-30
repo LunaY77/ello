@@ -2,9 +2,11 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
+	"google.golang.org/protobuf/types/known/structpb"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -12,6 +14,7 @@ import (
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/agent/compaction"
 )
 
 // SetPromptAssembler attaches the shared Bot Host System Prompt assembler to
@@ -87,7 +90,7 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		boundProjects = s.scheduler.LoadBotBoundProjects(ctx, botRow.ID)
 	}
 	asm := s.effectivePromptAssembler()
-	preview, err := asm.AssemblePreview(ctx, sessionprompt.Input{
+	promptIn := sessionprompt.Input{
 		BotID:                  botRow.ID,
 		BotName:                botName,
 		BotRole:                botRow.Role,
@@ -107,11 +110,14 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		WorktreePath:           ws.worktreePath,
 		PermissionMode:         eff.PermissionMode,
 		FirstRun:               s.scheduler.IsFirstRun(ctx, sessRow, ""),
-	})
+	}
+	preview, err := asm.AssemblePreview(ctx, promptIn)
 	if err != nil {
 		return nil, err
 	}
-	return toPromptPreviewModel(preview), nil
+	view := toPromptPreviewModel(preview, harnessID)
+	s.hydrateSessionPromptAccounting(ctx, asm, sessRow, promptIn, view)
+	return view, nil
 }
 
 // GetBotPromptPreview assembles the structured Host System Prompt preview for
@@ -160,7 +166,7 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 	if err != nil {
 		return nil, err
 	}
-	return toPromptPreviewModel(preview), nil
+	return toPromptPreviewModel(preview, harnessID), nil
 }
 
 type previewWorkspaceContext struct {
@@ -286,7 +292,7 @@ func (s *Service) resolveAGYFallbackHostContext(ctx context.Context) bool {
 	return false
 }
 
-func toPromptPreviewModel(res sessionprompt.PreviewResult) *sessionmodel.PromptPreviewView {
+func toPromptPreviewModel(res sessionprompt.PreviewResult, harnessID sse.HarnessID) *sessionmodel.PromptPreviewView {
 	layers := make([]*sessionmodel.PromptPreviewLayer, 0, len(res.Layers))
 	for _, l := range res.Layers {
 		item := &sessionmodel.PromptPreviewLayer{
@@ -310,12 +316,141 @@ func toPromptPreviewModel(res sessionprompt.PreviewResult) *sessionmodel.PromptP
 		layers = append(layers, item)
 	}
 	return &sessionmodel.PromptPreviewView{
-		BotId:             res.BotID,
-		SessionId:         res.SessionID,
-		HarnessId:         res.HarnessID,
-		EngineChannel:     res.EngineChannel,
-		ChannelLabel:      res.ChannelLabel,
-		TotalPromptTokens: res.TotalPromptTokens,
-		Layers:            layers,
+		BotId:                      res.BotID,
+		SessionId:                  res.SessionID,
+		HarnessId:                  res.HarnessID,
+		EngineChannel:              res.EngineChannel,
+		ChannelLabel:               res.ChannelLabel,
+		TotalPromptTokens:          res.TotalPromptTokens,
+		Layers:                     layers,
+		ReservedOutputTokens:       defaultCompactionBufferTokens,
+		ToolsIncludedInHarnessBase: harnessID != sse.HarnessNative,
 	}
+}
+
+func (s *Service) hydrateSessionPromptAccounting(
+	ctx context.Context,
+	asm *sessionprompt.Assembler,
+	sessRow *model.Session,
+	promptIn sessionprompt.Input,
+	view *sessionmodel.PromptPreviewView,
+) {
+	if sessRow == nil || view == nil {
+		return
+	}
+	if bd := parseContextBreakdown(sessRow.ContextBreakdownJSON); bd != nil && bd.AutocompactBuffer > 0 {
+		view.ReservedOutputTokens = bd.AutocompactBuffer
+	}
+	frozenText := strings.TrimSpace(sessRow.FrozenPromptText)
+	if frozenText != "" {
+		view.PromptFrozen = true
+		view.FrozenPromptTokens = int64(compaction.EstimateText(frozenText))
+		rawCopy := sessRow.FrozenPromptText
+		view.FrozenPromptText = &rawCopy
+	}
+	view.FrozenPromptMeta = parseOptionalJSONObjectStruct(sessRow.FrozenPromptMetaJSON)
+	view.LastSyncedContextMeta = parseOptionalJSONObjectStruct(sessRow.LastSyncedContextMetaJSON)
+
+	frozenSnap, hasFrozen := parsePreviewContextSnapshot(sessRow.FrozenPromptMetaJSON)
+	syncedSnap, hasSynced := parsePreviewContextSnapshot(sessRow.LastSyncedContextMetaJSON)
+	if !view.PromptFrozen && !hasFrozen && !hasSynced {
+		return
+	}
+
+	var activeChats []sessionprompt.ActiveChatDigest
+	if s.scheduler != nil {
+		activeChats = s.scheduler.QueryRecentActiveBotChats(ctx, sessRow.BotID, sessRow.ID)
+	}
+	currSnap := asm.CaptureContextSnapshot(promptIn)
+
+	pendingBaseline := syncedSnap
+	if !hasSynced && hasFrozen {
+		pendingBaseline = frozenSnap
+	}
+	if !pendingBaseline.IsZero() {
+		if pendingDelta, changed := sessionprompt.BuildContextDelta(pendingBaseline, currSnap, activeChats); changed && strings.TrimSpace(pendingDelta) != "" {
+			d := pendingDelta
+			view.PendingContextDeltaPreview = &d
+		}
+	}
+
+	cumulativeBaseline := frozenSnap
+	if !hasFrozen {
+		cumulativeBaseline = syncedSnap
+	}
+	if !cumulativeBaseline.IsZero() {
+		cumulativeBaseline.ActiveChatsDigestSig = ""
+		if cumDelta, changed := sessionprompt.BuildContextDelta(cumulativeBaseline, currSnap, activeChats); changed && strings.TrimSpace(cumDelta) != "" {
+			view.DeltaMemoryTokens = int64(compaction.EstimateText(cumDelta))
+			view.DeltaMemoryEntries = countContextDeltaEntries(cumulativeBaseline, currSnap, activeChats)
+		}
+	}
+}
+
+func parseOptionalJSONObjectStruct(raw string) *structpb.Struct {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	st, err := structpb.NewStruct(m)
+	if err != nil {
+		return nil
+	}
+	return st
+}
+
+func parsePreviewContextSnapshot(raw string) (sessionprompt.ContextSnapshot, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return sessionprompt.ContextSnapshot{}, false
+	}
+	var snap sessionprompt.ContextSnapshot
+	if err := json.Unmarshal([]byte(trimmed), &snap); err != nil || snap.IsZero() {
+		return sessionprompt.ContextSnapshot{}, false
+	}
+	return snap, true
+}
+
+func countContextDeltaEntries(prev, curr sessionprompt.ContextSnapshot, activeChats []sessionprompt.ActiveChatDigest) int32 {
+	var count int32
+	if prev.RulesETag != curr.RulesETag {
+		count++
+	}
+	if prev.SoulETag != curr.SoulETag {
+		count++
+	}
+	if prev.BotMemoryETag != curr.BotMemoryETag {
+		count++
+	}
+	for pid, etag := range curr.ProjectMemoryETags {
+		if prev.ProjectMemoryETags[pid] != etag {
+			count++
+		}
+	}
+	for pid := range prev.ProjectMemoryETags {
+		if _, ok := curr.ProjectMemoryETags[pid]; !ok {
+			count++
+		}
+	}
+	for topic, fp := range curr.TopicFingerprints {
+		if prev.TopicFingerprints[topic] != fp {
+			count++
+		}
+	}
+	for topic := range prev.TopicFingerprints {
+		if _, ok := curr.TopicFingerprints[topic]; !ok {
+			count++
+		}
+	}
+	if len(activeChats) > 0 && sessionprompt.FormatActiveChatsDigest(activeChats) != "" {
+		count += int32(len(activeChats))
+	}
+	if count == 0 {
+		count = 1
+	}
+	return count
 }

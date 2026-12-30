@@ -8,7 +8,7 @@ Ello 采用**「严格扁平工作项（Flat WorkItem）+ 对话流原位决策 
 
 - **严格扁平的 `work_items` 六态模型**：无父子嵌套层级、无工作项间阻塞依赖表，每张卡片代表一个独立可验收的交付或决策单元（`planned / in_progress / needs_you / waiting / done / cancelled`）；
 - **专属共享产物仓与跨 Bot 授权**：`$ELLO_HOME/items/<item_id>/artifacts/` 文件沙箱、`work_item_links` 外部资源绑定与 `work_item_shares` 跨 Bot 读写共享；
-- **5 类时间线记录与 `POST /v1/ask` 结构化提问**：单选一键提交 / `--multi` 多选确认、`--wait` 等待期间释放引擎并发槽、`cancel_on_timeout`、单工作项单活提问自动 `superseded`、补充说明与正式回答合并单次唤醒，以及互斥终态呈现（`✓ 已答复` vs `已取代` / `已作废` / `已取消`）；
+- **5 类时间线记录与 `POST /v1/ask` 结构化提问**：单选一键提交 / `--multi` 多选确认、`--wait` 等待期间释放引擎并发槽、`cancel_on_timeout`、同工作项默认多提问并存排队（支持显式 `replace_inbox_item_id` 取代指定旧提问）、补充说明与正式回答合并单次唤醒（优先精准唤醒 `inbox_item.session_id`）、终态父工作项不可逆保护与 `pending_child_asks_count` 副字段，以及互斥终态呈现（`✓ 已答复` vs `已取代` / `已作废` / `已取消`）；
 - **会话内 Scheme A 原位决策卡**：`InSessionDecisionCard`、`SessionTasksBar` 与 `ScrolledAwayDecisionPill` 协同工作，保持底部 TipTap Composer 100% 纯净，零 `> 20px` 大面积琥珀铺底；
 - **全局唯一一叠浮层 `LiveDeckOverlay` 与 `/mission-control` 纯列表分诊台**：左栏详情加贴底 `DecisionInputBlock`，右栏按 `around_seq` 切片只读展示原话并支持 `1.6s` `.ello-source-hit` 高亮定位。
 
@@ -18,7 +18,7 @@ Ello 采用**「严格扁平工作项（Flat WorkItem）+ 对话流原位决策 
 
 ## 2. 端到端业务与技术主链路
 
-### 2.1 `POST /v1/ask` 业务提问、单活取代与合并唤醒主链路
+### 2.1 `POST /v1/ask` 业务提问、并行排队、显式取代与精准唤醒主链路
 
 当运行中的 Bot 遇到架构分叉或产品口径需要人类拍板时，调用 `ello ask`（底层 `POST /v1/ask`）或 Native 引擎内置 `ask_user` 工具：
 
@@ -31,10 +31,10 @@ sequenceDiagram
     participant SessionUI as "会话流 InSessionDecisionCard"
     participant DeckUI as "全局唯一 LiveDeckOverlay"
 
-    Agent->>Server: POST /v1/ask (question, options[], recommended, multi_select, wait=true)
+    Agent->>Server: POST /v1/ask (question, options[], recommended, multi_select, replace_inbox_item_id?, wait=true)
     Note over Agent,Server: 若 wait=true，Run 转入 waiting_for_user 并立即释放引擎并发槽
-    Server->>DB: 单次 WriteTx: ① 旧 open ask 自动置 superseded；② 绑定或自动新建 work_items(status="needs_you")
-    Note over Server,DB: ③ 写 work_item_comments(kind="ask") + inbox_items(kind="choice") + work_item_links
+    Server->>DB: 单次 WriteTx: ① 默认多提问并存排队（仅显式指定 replace_inbox_item_id 时取代对应旧 ask）；② 绑定或自动新建 work_items
+    Note over Server,DB: ③ 写 work_item_comments(kind="ask") + inbox_items(kind="choice", session_id) + work_item_links；已终态父项保持终态锁定
     Server-->>SessionUI: Global SSE 推送 work_item & inbox -> 原位挂载中性纸面 InSessionDecisionCard
     Server-->>DeckUI: 同步进入待决队列 (按 waiting_since 等最久排最前锁序)
 
@@ -45,9 +45,9 @@ sequenceDiagram
 
     Note over SessionUI,DeckUI: 用户单选一键点击 (或按数字键 1-9 / 多选点确认) 提交决策
     SessionUI->>Server: POST /v1/inbox/{inbox_id}/resolve (selected_option_ids, note, attachments)
-    Server->>DB: WriteTx CAS: inbox->resolved, ask->answered, 写 kind="answer" 与 status_change(in_progress)
+    Server->>DB: WriteTx CAS: inbox->resolved, ask->answered, 写 kind="answer"（无剩余 pending 卡时流转 in_progress）
     Server->>DB: collectPlainUserNotesSinceInTx 收集期间全部用户补充说明
-    Server->>Agent: 唤醒内联 AskWaiter 或向原会话注入单条合并唤醒消息 [work_item_ask_answered]
+    Server->>Agent: 唤醒内联 AskWaiter 或优先向 inbox_item.session_id（空时回退 work_item.session_id）注入合并唤醒消息
     Server-->>SessionUI: 原位变形 (.ello-enter-morph) 收敛为单行安静回执「✓ 已答复 · 问题 → 答案」
     Server-->>DeckUI: 展示「✓ 已答复」并自动聚焦主按钮「下一件：{标题}」
 ```
@@ -88,7 +88,7 @@ stateDiagram-v2
     waiting --> needs_you: "发起 POST /v1/ask"
 
     needs_you --> in_progress: "最后一张待决卡被回答/驳回 (自动写 status_change)"
-    needs_you --> needs_you: "同一工作项发起新 ask (旧 open ask 自动转 superseded)"
+    needs_you --> needs_you: "同一工作项发起并行 ask (默认并存排队; 显式 replace_inbox_item_id 可取代指定旧卡)"
 
     in_progress --> done: "通过 2 道完工门禁校验 (或 force=true + force_reason)"
     waiting --> done: "通过 2 道完工门禁校验"
@@ -105,8 +105,9 @@ stateDiagram-v2
 1. **禁绝空壳 `needs_you` 与禁绝 `waiting` 掩埋待决项（`gates.go`）**：
    - `ensurePendingInboxForNeedsYouInTx`：任何试图通过 `PATCH /v1/items/{item_id}` 直接把工作项改成 `needs_you`、但名下既无 `open` 状态的 `ask` 评论也无关联 `pending` 状态 `inbox_items` 的请求，一律拒绝并返回 `422 common.validation_error`，强制调用方通过 `POST /v1/ask` 原子生成可交互决策卡，杜绝界面出现“显示等你处理、点进去却没有任何问题可答”的死胡同。
    - `assertLegalTransition`：处于 `needs_you` 的工作项在待决提问解决前，严禁被后台脚本静默改写为 `waiting`（返回 `409 common.conflict`），防止人类待拍板事项被后台状态刷新掩埋。
-2. **单工作项单活提问自动取代（`supersedeOrVoidOpenAsksInTx`）**：
-   - 当 Bot 在同一张已有工作项上发起新的 `POST /v1/ask` 时，事务内自动将该工作项上此前仍处于 `open` 的旧提问评论与关联 `pending` `inbox_items` 原子流转为 `superseded`（原因码 `superseded_by_new_ask`），并立即唤醒可能阻塞在旧提问上的等待协程，确保每个工作项在任意时刻最多只有 **1 个当前有效提问**。
+2. **同工作项并行提问默认并存排队与显式取代（`supersedeSpecificAskInTx`）**：
+   - 当多个并行执行体或连续步骤在同一张已有工作项上发起 `POST /v1/ask` 时，服务端**默认允许多个 `pending` 状态的 `choice` `inbox_items` 并存排队进入全局一叠**，严禁静默吞掉先前提问；仅当调用方显式传入 `replace_inbox_item_id` 时，事务内才将指定待决提问置为 `superseded`（原因码 `superseded_by_new_ask`）并在响应中返回 `replaced_inbox_item_id`。
+   - 当工作项已经进入不可逆终态（`done` / `cancelled`）后，二级或更深层（`depth >= 2`）子会话发起关联提问时，子提问正常生成绑定 `inbox_item.session_id` 的 `pending` 决策卡进入全局一叠，**严禁将已终态父工作项的主状态反向覆写回 `needs_you`**，而是通过整型副字段 `pending_child_asks_count` 诚实呈现名下挂起的子提问数量。回答落盘冷唤醒严格按 **`inbox_item.session_id` 优先 → 仅当为空时回退 `work_item.session_id`**，确保多级子委派精准恢复。
 3. **两道完工关闭门禁（`enforceDoneClosingGatesInTx`）**：
    - 将工作项标记为 `done` 时，事务内强制检查：① 名下不存在任何未决 `ask` 或关联 `pending` `inbox_items`；② 若关联了委派任务（`swarm_task_id` 或 `work_item_links` 中的 `swarm_task`），不得存在未结束的委派，且不能所有关联委派均为 `cancelled`。未通过检查时返回 `409 common.conflict` 并列出具体阻塞项；若人类管理员确需强制结单，必须同时传入 `force: true` 与非空 `force_reason`（CLI `--force --reason '...'`），系统自动在时间线写入带强行结单原因的 `author_kind="system"` 审计记录。
 4. **`--wait` 并发槽释放与 `cancel_on_timeout` 自清理**：

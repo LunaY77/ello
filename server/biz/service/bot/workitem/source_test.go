@@ -229,7 +229,14 @@ func TestWorkItemSourceAnchorsSixActivityPathsAndRevisionSafety(t *testing.T) {
 		t.Fatalf("expected AskNeedsYou to anchor fresh activity node: pubAsk=%+v", pubAskCmt.Source)
 	}
 
-	// Path 5 (CancelAsk transitions needs_you -> in_progress): status_change comment gets source anchor.
+	// Path 5 (CancelAsk transitions needs_you -> in_progress once the final open ask is cancelled):
+	// cancel earlier coexisting asks first, then cancel pubAsk so status_change comment gets source anchor.
+	if _, err := fx.svc.CancelAsk(ctx, scopeA, ask1.InboxItem.ID, nil, nil); err != nil {
+		t.Fatalf("CancelAsk ask1: %v", err)
+	}
+	if _, err := fx.svc.CancelAsk(ctx, scopeA, ask2.InboxItem.ID, nil, nil); err != nil {
+		t.Fatalf("CancelAsk ask2: %v", err)
+	}
 	if _, err := fx.svc.CancelAsk(ctx, scopeA, pubAsk.InboxItem.ID, nil, nil); err != nil {
 		t.Fatalf("CancelAsk: %v", err)
 	}

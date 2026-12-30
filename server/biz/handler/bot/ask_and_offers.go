@@ -91,19 +91,21 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	}
 
 	var (
-		item       *inbox.ItemView
-		workItemID string
-		commentID  string
+		item                *inbox.ItemView
+		workItemID          string
+		commentID           string
+		replacedInboxItemID *string
 	)
 	if h.items != nil {
 		askRes, aErr := h.items.AskOnWorkItem(ctx, *scope, workitem.AskOnWorkItemInput{
-			PreInboxItemID: preItemID,
-			ItemID:         req.ItemId,
-			Question:       req.GetQuestion(),
-			Note:           req.Note,
-			Options:        askOpts,
-			Recommended:    recLabel,
-			MultiSelect:    req.GetMultiSelect(),
+			PreInboxItemID:     preItemID,
+			ItemID:             req.ItemId,
+			Question:           req.GetQuestion(),
+			Note:               req.Note,
+			Options:            askOpts,
+			Recommended:        recLabel,
+			MultiSelect:        req.GetMultiSelect(),
+			ReplaceInboxItemID: req.ReplaceInboxItemId,
 		}, h.waiters)
 		if aErr != nil {
 			pack.Error(c, aErr)
@@ -112,6 +114,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		item = &askRes.InboxItem
 		workItemID = askRes.Item.ID
 		commentID = askRes.Comment.ID
+		replacedInboxItemID = askRes.ReplacedInboxItemID
 	} else {
 		created, cErr := h.createAskInboxItem(ctx, scope, preItemID, &req, askOpts, recLabel)
 		if cErr != nil {
@@ -124,11 +127,12 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 
 	if !req.GetWait() {
 		pack.OK(c, inbox.AskUserResult{
-			OK:          true,
-			InboxItemID: item.ID,
-			WorkItemID:  workItemID,
-			CommentID:   commentID,
-			Status:      "pending",
+			OK:                  true,
+			InboxItemID:         item.ID,
+			WorkItemID:          workItemID,
+			CommentID:           commentID,
+			Status:              "pending",
+			ReplacedInboxItemID: replacedInboxItemID,
 		})
 		return
 	}
@@ -140,6 +144,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, waitErr)
 		return
 	}
+	resp.ReplacedInboxItemID = replacedInboxItemID
 	pack.OK(c, resp)
 }
 
@@ -228,7 +233,7 @@ func (h *Handler) createAskInboxItem(
 	recLabel *string,
 ) (*inbox.ItemView, error) {
 	question := req.GetQuestion()
-	title := truncateRunes(question, 120)
+	title := inbox.FormatChoiceTitle(question)
 	summary := truncateRunes(question, 200)
 	var ctxPtr *string
 	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {

@@ -1757,6 +1757,14 @@ func (s *Service) InternalWrite(
 	return s.InternalWriteWithCaller(ctx, botID, projectID, topic, content, expectedRev, rawScope, caller)
 }
 
+// InternalWriteOptions carries optional explicit metadata overrides for
+// InternalWriteWithOptions when writing a topic via raw Markdown content.
+type InternalWriteOptions struct {
+	Maintenance *Maintenance
+	Type        *Type
+	CodeRefs    []string
+}
+
 // InternalWriteWithCaller executes InternalWrite using an explicit verified
 // WriteCaller identity (host operator vs RoleAgentRun with session/run context).
 func (s *Service) InternalWriteWithCaller(
@@ -1767,6 +1775,23 @@ func (s *Service) InternalWriteWithCaller(
 	expectedRev *string,
 	rawScope string,
 	caller WriteCaller,
+) (*InternalWriteResult, error) {
+	return s.InternalWriteWithOptions(ctx, botID, projectID, topic, content, expectedRev, rawScope, caller, InternalWriteOptions{})
+}
+
+// InternalWriteWithOptions executes a scoped memory topic write from raw
+// Markdown content while applying explicit metadata overrides (maintenance,
+// type, code_refs) and YAML frontmatter metadata with precedence:
+// explicit request parameter > embedded YAML frontmatter > existing topic > default.
+func (s *Service) InternalWriteWithOptions(
+	ctx context.Context,
+	botID string,
+	projectID *string,
+	topic, content string,
+	expectedRev *string,
+	rawScope string,
+	caller WriteCaller,
+	opts InternalWriteOptions,
 ) (*InternalWriteResult, error) {
 	scope, pid, err := ResolveInternalScope(rawScope, projectID)
 	if err != nil {
@@ -1781,12 +1806,36 @@ func (s *Service) InternalWriteWithCaller(
 		}
 	}
 
-	cleanBody, fmDesc, fmType := stripEmbeddedFrontmatter(content)
+	cleanBody, fmDesc, fmType, fmMaint := stripEmbeddedFrontmatter(content)
 	if err := s.ValidateMemoryContentSafety(fmDesc, cleanBody); err != nil {
 		return nil, err
 	}
 
-	detail, err := s.internalWritePreservingMetadata(ctx, scope, botID, pid, topic, cleanBody, fmDesc, fmType, expectedRev, caller)
+	var explicitMaint Maintenance
+	if opts.Maintenance != nil {
+		explicitMaint = Maintenance(strings.TrimSpace(string(*opts.Maintenance)))
+	}
+	if explicitMaint != "" && explicitMaint != MaintenanceAuto && explicitMaint != MaintenanceManual {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory maintenance %q.", explicitMaint))
+	}
+	if fmMaint != "" && fmMaint != MaintenanceAuto && fmMaint != MaintenanceManual {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory maintenance %q.", fmMaint))
+	}
+
+	var explicitType Type
+	if opts.Type != nil {
+		explicitType = Type(strings.TrimSpace(string(*opts.Type)))
+		if explicitType != "" {
+			if _, ok := validTypes[explicitType]; !ok {
+				return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory type %q.", explicitType))
+			}
+		}
+	}
+
+	detail, err := s.internalWritePreservingMetadata(
+		ctx, scope, botID, pid, topic, cleanBody, fmDesc,
+		fmType, fmMaint, explicitType, explicitMaint, opts.CodeRefs, expectedRev, caller,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1809,6 +1858,10 @@ func (s *Service) internalWritePreservingMetadata(
 	ctx context.Context,
 	scope, botID, projectID, topic, cleanBody, fmDesc string,
 	fmType Type,
+	fmMaint Maintenance,
+	explicitType Type,
+	explicitMaint Maintenance,
+	explicitCodeRefs []string,
 	expectedRev *string,
 	caller WriteCaller,
 ) (*TopicDetail, error) {
@@ -1866,19 +1919,37 @@ func (s *Service) internalWritePreservingMetadata(
 	if scope == "project" {
 		targetType = TypeProject
 	}
+	if existingParsed != nil {
+		targetType = existingParsed.Type
+	}
 	if _, ok := validTypes[fmType]; ok {
 		targetType = fmType
 	}
+	if explicitType != "" {
+		targetType = explicitType
+	}
+
 	targetMaint := MaintenanceAuto
+	if existingParsed != nil && existingParsed.Maintenance != "" {
+		targetMaint = existingParsed.Maintenance
+	}
+	if fmMaint != "" {
+		targetMaint = fmMaint
+	}
+	if explicitMaint != "" {
+		targetMaint = explicitMaint
+	}
+
 	var targetCodeRefs []string
 	targetDesc := fmDesc
 	if existingParsed != nil {
-		targetType = existingParsed.Type
-		targetMaint = existingParsed.Maintenance
 		targetCodeRefs = existingParsed.CodeRefs
 		if targetDesc == "" && existingParsed.Description != "" {
 			targetDesc = existingParsed.Description
 		}
+	}
+	if explicitCodeRefs != nil {
+		targetCodeRefs = explicitCodeRefs
 	}
 	if targetDesc == "" {
 		targetDesc = extractMemoryDescription(cleanBody, topic)

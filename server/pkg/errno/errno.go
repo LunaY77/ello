@@ -94,6 +94,15 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
+// NextAction describes a concrete, self-healing follow-up command or HTTP route
+// attached to an RFC 9457 error response.
+type NextAction struct {
+	Label   string `json:"label"`
+	Command string `json:"command,omitempty"`
+	Method  string `json:"method,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
 // ProblemDetail is the flat RFC 9457 error payload shared across HTTP error
 // responses, CLI stderr, Session SSE error events, and projected run records.
 type ProblemDetail struct {
@@ -111,6 +120,7 @@ type ProblemDetail struct {
 	TraceID           string            `json:"trace_id,omitempty"`
 	Fields            []FieldError      `json:"fields,omitempty"`
 	Details           map[string]string `json:"details,omitempty"`
+	NextActions       []NextAction      `json:"next_actions,omitempty"`
 }
 
 // Diagnosis carries internal low-cardinality observability metadata for slog
@@ -152,6 +162,7 @@ type Error struct {
 	retryAfterSeconds *int
 	fields            []FieldError
 	details           map[string]string
+	nextActions       []NextAction
 	diag              Diagnosis
 	cause             error
 	stack             stackCapture
@@ -255,6 +266,15 @@ func (s Spec) WithDetails(details map[string]string) *Error {
 	e := s.newError(3)
 	if len(details) > 0 {
 		e.details = maps.Clone(details)
+	}
+	return e
+}
+
+// WithNextActions returns a derived *Error carrying self-healing next_actions.
+func (s Spec) WithNextActions(actions ...NextAction) *Error {
+	e := s.newError(3)
+	if len(actions) > 0 {
+		e.nextActions = append([]NextAction(nil), actions...)
 	}
 	return e
 }
@@ -369,6 +389,14 @@ func (e *Error) Details() map[string]string {
 	return maps.Clone(e.details)
 }
 
+// NextActions returns a defensive copy of any attached self-healing actions.
+func (e *Error) NextActions() []NextAction {
+	if e == nil || len(e.nextActions) == 0 {
+		return nil
+	}
+	return append([]NextAction(nil), e.nextActions...)
+}
+
 // Diagnosis returns the internal three-axis observability metadata.
 func (e *Error) Diagnosis() Diagnosis {
 	if e == nil {
@@ -429,6 +457,9 @@ func (e *Error) clone() *Error {
 	}
 	if len(e.details) > 0 {
 		cp.details = maps.Clone(e.details)
+	}
+	if len(e.nextActions) > 0 {
+		cp.nextActions = append([]NextAction(nil), e.nextActions...)
 	}
 	return &cp
 }
@@ -500,6 +531,17 @@ func (e *Error) WithDetailEntry(key, value string) *Error {
 		cp.details = make(map[string]string, 1)
 	}
 	cp.details[key] = value
+	return cp
+}
+
+// WithNextActions returns a copy of e carrying self-healing next_actions.
+func (e *Error) WithNextActions(actions ...NextAction) *Error {
+	cp := e.clone()
+	if len(actions) > 0 {
+		cp.nextActions = append([]NextAction(nil), actions...)
+	} else {
+		cp.nextActions = nil
+	}
 	return cp
 }
 
@@ -607,6 +649,12 @@ func isInternalErrnoFrame(fn string) bool {
 // Internal cause, Diagnosis, and captured stack traces are strictly excluded.
 func (e *Error) ToProblemDetail(instance, requestID, traceID string) ProblemDetail {
 	spec := e.Spec()
+	hint := strings.TrimSpace(e.Hint())
+	if (hint == "" || hint == spec.DefaultHint) && len(e.details) > 0 {
+		if usageHint := strings.TrimSpace(e.details["usage_hint"]); usageHint != "" {
+			hint = usageHint
+		}
+	}
 	pd := ProblemDetail{
 		Type:              spec.TypeURI(),
 		Title:             spec.Title,
@@ -617,11 +665,12 @@ func (e *Error) ToProblemDetail(instance, requestID, traceID string) ProblemDeta
 		Origin:            spec.Origin,
 		Retryable:         spec.Retryable,
 		RetryAfterSeconds: e.RetryAfterSeconds(),
-		Hint:              e.Hint(),
+		Hint:              hint,
 		RequestID:         strings.TrimSpace(requestID),
 		TraceID:           strings.TrimSpace(traceID),
 		Fields:            e.Fields(),
 		Details:           e.Details(),
+		NextActions:       e.NextActions(),
 	}
 	return pd
 }

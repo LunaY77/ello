@@ -237,6 +237,16 @@ func (s *RunScheduler) LoadBotBoundProjects(ctx context.Context, botID string) [
 	return out
 }
 
+// QueryRecentActiveBotChats returns up to MaxActiveChatDigests non-ephemeral,
+// non-archived peer sessions of botID updated in the last 48 hours.
+func (s *RunScheduler) QueryRecentActiveBotChats(
+	ctx context.Context,
+	botID string,
+	currentSessionID string,
+) []sessionprompt.ActiveChatDigest {
+	return s.queryRecentActiveBotChats(ctx, botID, currentSessionID)
+}
+
 // queryRecentActiveBotChats queries up to 8 non-ephemeral, non-archived peer
 // sessions of the same Bot updated within the last 48 hours (using
 // idx_sessions_bot_updated) that carry a non-empty last_message_preview.

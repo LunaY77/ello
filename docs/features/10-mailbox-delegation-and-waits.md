@@ -36,8 +36,7 @@ sequenceDiagram
     participant UI as "LiveDelegationPill / PeekPane"
 
     Coord->>Server: POST /v1/delegate/start (to="reviewer", worktree_mode="new_child", wait_timeout_seconds=1800)
-    Server->>DB: 原子创建子 Worktree + worktree_leases(exclusive) + 子 sessions(仅写会话级模型覆盖)
-    Server->>DB: 同事务写 delegation_tasks(running) + dispatches(attempt=1) + event_waits(delegate_settled)
+    Server->>DB: 单次 WriteTx 原子校验/写入 worktree_leases + 创建子 sessions + delegation_tasks + dispatches + event_waits (409 冲突整事务回滚、零孤儿会话)
     Server-->>UI: Global SSE swarm.task_updated / swarm.dispatch_updated
     Server->>Worker: 入队并调度子会话 Run (注入 ELLO_RUN_TOKEN 与 dispatch_id)
     Server-->>Coord: 返回 task_id, dispatch_id, event_wait_id (主控立即结束本回合释放并发槽)
@@ -102,8 +101,10 @@ stateDiagram-v2
 
 ### 3.2 四大并发防护与强一致性不变量
 
-1. **`active_dispatch_id` 原子单写围栏（防幽灵 Worker 写污染）**：
-   `delegation_tasks.active_dispatch_id` 指向当前唯一合法的派发尝试（`delegation_dispatches.id`）。当主控发起重派或改派时，`WriteTx` 原子将旧尝试标记为 `stale` 并把 `active_dispatch_id` 切向新尝试 `attempt + 1`。此后旧尝试若延迟调用 `POST /v1/delegate/done` 上报进度或结果，服务端比对 `dispatch_id != task.active_dispatch_id`，立即拒绝写入并返回扁平 RFC 9457 HTTP `409`（`code: "common.conflict"`，`details` 携带 `task_id`、`dispatch_id`、`active_dispatch_id`）。嵌套委派同时受 `NestedWorkerMaxDepth = 4` 与单任务 `max_attempts <= 10`（默认 `3`）硬上限保护，阻断无限递归派单。
+1. **`active_dispatch_id` 原子单写围栏、单事务原子抢锁与终态锁定**：
+   - `POST /v1/delegate/start` 将 `worktree_leases` 冲突检查与租约写入、专属子会话 `sessions` 创建以及 `delegation_tasks` / `delegation_dispatches` 落库严格纳入**同一次 SQLite `WriteTx`**；任何 `409` 工作树排他锁冲突均整事务原子回滚，确保 `sessions` 表与委派列表零孤儿会话残留。
+   - `delegation_tasks.active_dispatch_id` 指向当前唯一合法的派发尝试（`delegation_dispatches.id`）。当主控发起重派或改派时，`WriteTx` 原子将旧尝试标记为 `stale` 并把 `active_dispatch_id` 切向新尝试 `attempt + 1`。此后旧尝试若延迟调用 `POST /v1/delegate/done` 上报进度或结果，服务端比对 `dispatch_id != task.active_dispatch_id`，立即拒绝写入并返回扁平 RFC 9457 HTTP `409`（`code: "common.conflict"`，`details` 携带 `task_id`、`dispatch_id`、`active_dispatch_id`）。嵌套委派同时受 `NestedWorkerMaxDepth = 4` 与单任务 `max_attempts <= 10`（默认 `3`）硬上限保护，阻断无限递归派单。
+   - 当一级委派任务进入终态（`completed` / `failed` / `cancelled`）后，其 `SwarmTaskView` 与 `SessionDelegationView` 主状态被严格锁定，绝不因二级或更深层（`depth >= 2`）子会话挂起提问而反向覆写回 `needs_you`；子会话待拍板数量通过整型副字段 `pending_child_asks_count` 独立呈现。
 2. **4 种 `followup` 会话续跑模式与会话级局部模型覆盖**：
    调用 `POST /v1/delegate/followup` 时，服务端按目标会话真实状态返回明确的 `session_reuse_mode`：
    - `live_reuse`：未传 `--fresh`、目标仍是同一只 Bot 且原会话正处于活跃可注入态，直接向原会话追加新指令；

@@ -14,6 +14,14 @@ message FieldError {
   string message = 3 [(api.go_tag) = 'json:"message"'];
 }
 
+// NextAction describes a self-healing follow-up action returned by an error response.
+message NextAction {
+  string label = 1 [(api.go_tag) = 'json:"label"'];
+  optional string command = 2;
+  optional string method = 3;
+  optional string path = 4;
+}
+
 // ProblemDetail represents the canonical flat RFC 9457 error payload returned
 // across HTTP responses, SSE error events, and projected run records.
 message ProblemDetail {
@@ -31,6 +39,7 @@ message ProblemDetail {
   optional string trace_id = 12;
   repeated FieldError fields = 13;
   map<string, string> details = 14;
+  repeated NextAction next_actions = 15;
 }
 
 // PageMeta carries cursor pagination metadata for list endpoints.

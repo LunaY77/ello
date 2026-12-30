@@ -73,6 +73,13 @@ message ContextStatsView {
   optional ContextBreakdownView breakdown = 4;
 }
 
+// ActiveRewindView describes the latest un-restored rewind checkpoint on a session.
+message ActiveRewindView {
+  string rewind_id = 1 [(api.go_tag) = 'json:"rewind_id"'];
+  int64 discarded_count = 2 [(api.go_tag) = 'json:"discarded_count"'];
+  string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
+}
+
 // SessionView is the hydrated control-plane view of a session.
 message SessionView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -116,6 +123,7 @@ message SessionView {
   int32 pending_inbox_count = 39 [(api.go_tag) = 'json:"pending_inbox_count"'];
   int32 pending_ask_count = 40 [(api.go_tag) = 'json:"pending_ask_count"'];
   int32 work_item_count = 41 [(api.go_tag) = 'json:"work_item_count"'];
+  optional ActiveRewindView active_rewind = 42;
 }
 
 // ListSessionsRequest filters and paginates sessions.
@@ -823,6 +831,16 @@ message PromptPreviewView {
   string channel_label = 5 [(api.go_tag) = 'json:"channel_label"'];
   int64 total_prompt_tokens = 6 [(api.go_tag) = 'json:"total_prompt_tokens"'];
   repeated PromptPreviewLayer layers = 7 [(api.go_tag) = 'json:"layers"'];
+  bool prompt_frozen = 8 [(api.go_tag) = 'json:"prompt_frozen"'];
+  int64 frozen_prompt_tokens = 9 [(api.go_tag) = 'json:"frozen_prompt_tokens"'];
+  optional string frozen_prompt_text = 10;
+  google.protobuf.Struct frozen_prompt_meta = 11 [(api.go_tag) = 'json:"frozen_prompt_meta,omitempty"'];
+  google.protobuf.Struct last_synced_context_meta = 12 [(api.go_tag) = 'json:"last_synced_context_meta,omitempty"'];
+  int64 delta_memory_tokens = 13 [(api.go_tag) = 'json:"delta_memory_tokens"'];
+  int32 delta_memory_entries = 14 [(api.go_tag) = 'json:"delta_memory_entries"'];
+  optional string pending_context_delta_preview = 15;
+  int64 reserved_output_tokens = 16 [(api.go_tag) = 'json:"reserved_output_tokens"'];
+  bool tools_included_in_harness_base = 17 [(api.go_tag) = 'json:"tools_included_in_harness_base"'];
 }
 
 // ListSessionDelegationsRequest lists delegated worker sessions and Swarm tasks
@@ -861,6 +879,7 @@ message SessionDelegationView {
   int32 sub_worker_count = 14 [(api.go_tag) = 'json:"sub_worker_count"'];
   optional string brief = 15;
   optional DelegationPendingDecisionView pending_decision = 16;
+  optional int32 pending_child_asks_count = 17;
 }
 
 // SessionDelegationsResponse lists deduplicated live and recent delegations for a session.

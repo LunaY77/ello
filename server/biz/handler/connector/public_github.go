@@ -42,7 +42,7 @@ func (h *Handler) GetGitHubStatus(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.PublicGitHubStatusRequest) (conngh.ConnectorStatusView, error) {
-		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.status", "")
+		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.status", "github.com")
 		if err != nil {
 			return conngh.ConnectorStatusView{}, err
 		}
@@ -50,8 +50,15 @@ func (h *Handler) GetGitHubStatus(ctx context.Context, c *app.RequestContext) {
 			RequireWorkflowScope: req.GetRequireWorkflowScope(),
 			FailOnAuthError:      true,
 		})
-		if err := h.finishPublicGitHubCall(ctx, scope, check, "github.status", view.Host, "ok", err); err != nil {
+		targetRef := strings.TrimSpace(view.Host)
+		if targetRef == "" {
+			targetRef = "github.com"
+		}
+		if err := h.finishPublicGitHubCall(ctx, scope, check, "github.status", targetRef, "ok", err); err != nil {
 			return conngh.ConnectorStatusView{}, err
+		}
+		if view.OK && view.AuthMode == conngh.GitHubAuthCLI {
+			h.syncGitHubCLIConnected(ctx, check.ConnectorID)
 		}
 		if view.Error != nil && *view.Error != "" {
 			safe := h.redactText(*view.Error)
@@ -272,7 +279,20 @@ func (h *Handler) finishPublicGitHubCall(
 	if scope != nil {
 		h.recordGitHubAudit(ctx, check, scope, operation, targetRef, conncore.AuditOutcomeAllowed, okDetail)
 	}
+	if operation != "github.status" {
+		h.syncGitHubCLIConnected(ctx, check.ConnectorID)
+	}
 	return nil
+}
+
+func (h *Handler) syncGitHubCLIConnected(ctx context.Context, connectorID *string) {
+	if h.manager != nil {
+		_ = h.manager.SyncGitHubCLIConnected(ctx, connectorID)
+		return
+	}
+	if h.github != nil {
+		_ = h.github.SyncCLIConnected(ctx, connectorID)
+	}
 }
 
 func int32OrDefault(raw *int32, defaultVal int) int {
@@ -321,8 +341,12 @@ func (h *Handler) recordGitHubAudit(
 	if r := strings.TrimSpace(scope.RunID); r != "" {
 		runPtr = &r
 	}
-	if t := strings.TrimSpace(targetRef); t != "" {
-		refPtr = &t
+	cleanRef := strings.TrimSpace(targetRef)
+	if cleanRef == "" {
+		cleanRef = defaultGitHubAuditTargetRef(operation)
+	}
+	if cleanRef != "" {
+		refPtr = &cleanRef
 	}
 	in := conncore.AuditLogInput{
 		ConnectorID:   check.ConnectorID,
@@ -342,5 +366,17 @@ func (h *Handler) recordGitHubAudit(
 	}
 	if h.github != nil {
 		_ = h.github.RecordAuditLog(ctx, h.activeRedactor(), in)
+	}
+}
+
+func defaultGitHubAuditTargetRef(operation string) string {
+	switch strings.TrimSpace(operation) {
+	case "github.status":
+		return "github.com"
+	default:
+		if op := strings.TrimSpace(operation); op != "" {
+			return op
+		}
+		return "github.com"
 	}
 }

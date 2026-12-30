@@ -453,14 +453,14 @@ func buildCancelResolveRequest(approvalID string, item *api.InboxItemView, reaso
 	case "soul_edit":
 		req.Decision = api.Ptr("reject")
 	case "bot_offer":
-		req.Action = api.Ptr("dismiss")
+		req.Decision = api.Ptr("dismiss")
 	case "cmd":
 		req.Decision = api.Ptr("deny")
 		req.ExpectedArgsHash = api.NonEmptyPtr(api.DerefStr(item.ArgsHash))
 	case "fail":
-		req.Action = api.Ptr("ignore")
+		req.Decision = api.Ptr("ignore")
 	case "memory_candidate":
-		req.Action = api.Ptr("reject")
+		req.Decision = api.Ptr("reject")
 	default:
 		req.Decision = api.Ptr("deny")
 	}

@@ -78,7 +78,7 @@ func (m *Manager) Start(ctx context.Context, connectorID string) (*View, error) 
 			WithMessage(fmt.Sprintf("Connector %q is disabled; enable it before starting.", connectorID)).
 			WithDetails(map[string]string{"connector_id": connectorID})
 	}
-	if m.isRunning(connectorID) || row.ConnectionState == string(StateConnected) || row.ConnectionState == string(StateConnecting) {
+	if m.isRunning(connectorID) || (!isGitHubCLIConnector(row) && row.ConnectionState == string(StateConnected)) || row.ConnectionState == string(StateConnecting) {
 		return nil, errno.ResourceBusy.
 			WithMessage(fmt.Sprintf("Connector %q is already %s.", connectorID, row.ConnectionState)).
 			WithDetails(map[string]string{"connector_id": connectorID, "state": row.ConnectionState})
@@ -152,21 +152,130 @@ func (m *Manager) Reconnect(ctx context.Context, connectorID string) (*View, err
 // Probe executes a non-destructive connectivity and credential check against
 // the connector's adapter, scrubbing all error and detail text through
 // SecretRedactor plus the connector's resolved secrets as a fail-safe fallback.
+// For GitHub connectors running in gh_cli mode, a passing probe synchronizes
+// persisted connection_state to "connected" and updates last_connected_at when
+// the database row is not yet connected.
 func (m *Manager) Probe(ctx context.Context, connectorID string) (AdapterProbeResult, error) {
 	row, err := m.requireConnector(ctx, connectorID)
 	if err != nil {
 		return AdapterProbeResult{}, err
 	}
 	extraSecrets := m.collectConnectorSecrets(ctx, row)
+	var res AdapterProbeResult
 	if running := m.GetAdapter(connectorID); running != nil {
-		return m.scrubProbeResult(running.Probe(ctx), extraSecrets...), nil
+		res = m.scrubProbeResult(running.Probe(ctx), extraSecrets...)
+	} else {
+		adapter, aErr := m.adapters.Create(toRuntimeConfig(row), m.secrets)
+		if aErr != nil {
+			return AdapterProbeResult{}, aErr
+		}
+		defer func() { _ = adapter.Disconnect(context.WithoutCancel(ctx)) }()
+		res = m.scrubProbeResult(adapter.Probe(ctx), extraSecrets...)
 	}
-	adapter, err := m.adapters.Create(toRuntimeConfig(row), m.secrets)
-	if err != nil {
-		return AdapterProbeResult{}, err
+	if res.OK && isGitHubCLIConnector(row) && row.ConnectionState != string(StateConnected) {
+		if syncErr := m.SyncGitHubCLIConnected(ctx, &row.ID); syncErr != nil {
+			slog.WarnContext(ctx, "connector probe failed to sync gh_cli connected state",
+				"connector_id", row.ID, "err", syncErr)
+		}
 	}
-	defer func() { _ = adapter.Disconnect(context.WithoutCancel(ctx)) }()
-	return m.scrubProbeResult(adapter.Probe(ctx), extraSecrets...), nil
+	return res, nil
+}
+
+// SyncGitHubCLIConnected synchronizes a GitHub gh_cli connector's persisted
+// connection_state to "connected" (and refreshes last_connected_at) whenever a
+// live probe, status check, or GitHub API call succeeds while SQLite still
+// reports a non-connected state.
+func (m *Manager) SyncGitHubCLIConnected(ctx context.Context, connectorID *string) error {
+	if m == nil || m.db == nil || m.IsDraining() {
+		return nil
+	}
+	return SyncGitHubCLIConnected(ctx, m.db, connectorID)
+}
+
+// SyncGitHubCLIConnected updates the targeted (or primary) kind="github"
+// gh_cli connector row to connection_state="connected" and last_connected_at=now
+// when it exists and is not already marked connected.
+func SyncGitHubCLIConnected(ctx context.Context, db *dal.DBPair, connectorID *string) error {
+	if db == nil {
+		return nil
+	}
+	var (
+		row   *model.Connector
+		found bool
+		err   error
+	)
+	if connectorID != nil && strings.TrimSpace(*connectorID) != "" {
+		cid := strings.TrimSpace(*connectorID)
+		c := db.ReaderQuery.Connector
+		loaded, qErr := c.WithContext(ctx).Where(c.ID.Eq(cid)).First()
+		if qErr != nil {
+			if errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return fmt.Errorf("load github connector %q for state sync: %w", cid, qErr)
+		}
+		row, found = loaded, true
+	} else {
+		row, found, err = findPrimaryGitHubConnector(ctx, db)
+		if err != nil {
+			return err
+		}
+	}
+	if !found || !isGitHubCLIConnector(row) || row.ConnectionState == string(StateConnected) {
+		return nil
+	}
+
+	now := db.NowISO()
+	return db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		c := tx.Connector
+		existing, loadErr := c.WithContext(ctx).Where(c.ID.Eq(row.ID)).First()
+		if loadErr != nil {
+			if errors.Is(loadErr, gorm.ErrRecordNotFound) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("reload github connector %q for state sync: %w", row.ID, loadErr)
+		}
+		if !isGitHubCLIConnector(existing) || existing.ConnectionState == string(StateConnected) {
+			return nil, nil
+		}
+		nextRev := existing.Revision + 1
+		if _, updErr := c.WithContext(ctx).Where(c.ID.Eq(existing.ID)).UpdateSimple(
+			c.ConnectionState.Value(string(StateConnected)),
+			NullableStringAssign(c.LastError, nil),
+			c.LastConnectedAt.Value(now),
+			c.Revision.Value(nextRev),
+			c.UpdatedAt.Value(now),
+		); updErr != nil {
+			return nil, fmt.Errorf("sync github gh_cli connector %q state: %w", existing.ID, updErr)
+		}
+		st := StateConnected
+		rev := nextRev
+		return []dal.OutboxEvent{{
+			Entity:   "connector",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: existing.ID,
+			Revision: &rev,
+			Patch:    connectorOutboxPatch{ConnectionState: &st, LastError: nil},
+		}}, nil
+	})
+}
+
+func isGitHubCLIConnector(row *model.Connector) bool {
+	if row == nil || !strings.EqualFold(strings.TrimSpace(row.Kind), githubBuiltinConnectorKey) {
+		return false
+	}
+	raw := strings.TrimSpace(row.ConfigJSON)
+	if raw == "" || raw == "{}" || raw == "null" {
+		return true
+	}
+	var cfg struct {
+		AuthMode string `json:"auth_mode"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.AuthMode))
+	return mode == "" || mode == "gh_cli"
 }
 
 // Health returns the live adapter health snapshot or persisted disconnected state.

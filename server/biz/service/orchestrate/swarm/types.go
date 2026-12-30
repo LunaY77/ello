@@ -120,32 +120,33 @@ type CoordinatorWakeView struct {
 
 // TaskView is the redacted read-only projection of a delegation_tasks record.
 type TaskView struct {
-	ID                   string                   `json:"id"`
-	SwarmID              string                   `json:"swarm_id"`
-	CoordinatorSessionID string                   `json:"coordinator_session_id"`
-	OriginBotID          *string                  `json:"origin_bot_id,omitempty"`
-	OriginBotName        *string                  `json:"origin_bot_name,omitempty"`
-	WorkItemID           *string                  `json:"work_item_id,omitempty"`
-	Title                string                   `json:"title"`
-	Spec                 json.RawMessage          `json:"spec"`
-	Status               TaskStatus               `json:"status"`
-	ActiveDispatchID     *string                  `json:"active_dispatch_id,omitempty"`
-	AssignedBotID        *string                  `json:"assigned_bot_id,omitempty"`
-	AssignedBotName      *string                  `json:"assigned_bot_name,omitempty"`
-	AssignedSessionID    *string                  `json:"assigned_session_id,omitempty"`
-	WorktreeID           *string                  `json:"worktree_id,omitempty"`
-	WorktreeBranch       *string                  `json:"worktree_branch,omitempty"`
-	Result               json.RawMessage          `json:"result,omitempty"`
-	ProgressSummary      *string                  `json:"progress_summary,omitempty"`
-	Revision             int64                    `json:"revision"`
-	CreatedAt            string                   `json:"created_at"`
-	UpdatedAt            string                   `json:"updated_at"`
-	WaitingForUser       bool                     `json:"waiting_for_user"`
-	PendingApprovalCount int                      `json:"pending_approval_count"`
-	PendingApprovals     []PendingApprovalSummary `json:"pending_approvals,omitempty"`
-	ActiveRunStatus      *string                  `json:"active_run_status,omitempty"`
-	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
-	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
+	ID                    string                   `json:"id"`
+	SwarmID               string                   `json:"swarm_id"`
+	CoordinatorSessionID  string                   `json:"coordinator_session_id"`
+	OriginBotID           *string                  `json:"origin_bot_id,omitempty"`
+	OriginBotName         *string                  `json:"origin_bot_name,omitempty"`
+	WorkItemID            *string                  `json:"work_item_id,omitempty"`
+	Title                 string                   `json:"title"`
+	Spec                  json.RawMessage          `json:"spec"`
+	Status                TaskStatus               `json:"status"`
+	ActiveDispatchID      *string                  `json:"active_dispatch_id,omitempty"`
+	AssignedBotID         *string                  `json:"assigned_bot_id,omitempty"`
+	AssignedBotName       *string                  `json:"assigned_bot_name,omitempty"`
+	AssignedSessionID     *string                  `json:"assigned_session_id,omitempty"`
+	WorktreeID            *string                  `json:"worktree_id,omitempty"`
+	WorktreeBranch        *string                  `json:"worktree_branch,omitempty"`
+	Result                json.RawMessage          `json:"result,omitempty"`
+	ProgressSummary       *string                  `json:"progress_summary,omitempty"`
+	Revision              int64                    `json:"revision"`
+	CreatedAt             string                   `json:"created_at"`
+	UpdatedAt             string                   `json:"updated_at"`
+	WaitingForUser        bool                     `json:"waiting_for_user"`
+	PendingApprovalCount  int                      `json:"pending_approval_count"`
+	PendingApprovals      []PendingApprovalSummary `json:"pending_approvals,omitempty"`
+	ActiveRunStatus       *string                  `json:"active_run_status,omitempty"`
+	LastProgressAt        *string                  `json:"last_progress_at,omitempty"`
+	CoordinatorWake       *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
+	PendingChildAsksCount int                      `json:"pending_child_asks_count"`
 }
 
 // DispatchView is the read-only projection of a delegation_dispatches record.
@@ -404,11 +405,12 @@ type linkedWorkItemSyncPatch struct {
 }
 
 type taskRuntimeDiagnostics struct {
-	waitingForUser       bool
-	pendingApprovalCount int
-	pendingApprovals     []PendingApprovalSummary
-	activeRunStatus      *string
-	lastProgressAt       *string
+	waitingForUser        bool
+	pendingApprovalCount  int
+	pendingApprovals      []PendingApprovalSummary
+	activeRunStatus       *string
+	lastProgressAt        *string
+	pendingChildAsksCount int
 }
 
 type taskHydrationMaps struct {
@@ -422,6 +424,7 @@ type taskHydrationMaps struct {
 	queuedSessionIDs      map[string]bool
 	pendingApprovalCounts map[string]int
 	pendingApprovals      map[string][]PendingApprovalSummary
+	pendingChildAsksCount map[string]int
 	sessionLastActivity   map[string]string
 	coordinatorWakes      map[string]*CoordinatorWakeView
 }
@@ -493,6 +496,7 @@ func (m taskHydrationMaps) resolveRuntime(row *model.DelegationTask) taskRuntime
 		if sessTS := m.sessionLastActivity[sid]; sessTS > lastTS {
 			lastTS = sessTS
 		}
+		diag.pendingChildAsksCount = m.pendingChildAsksCount[sid]
 	}
 	diag.waitingForUser = !isTerminal && (diag.pendingApprovalCount > 0 || (diag.activeRunStatus != nil && *diag.activeRunStatus == "waiting_for_user"))
 	if lastTS != "" {
@@ -520,32 +524,33 @@ func rowToSwarmTaskView(
 		resolvedOrigin = row.OriginBotID
 	}
 	return TaskView{
-		ID:                   row.ID,
-		SwarmID:              row.SwarmID,
-		CoordinatorSessionID: row.CoordinatorSessionID,
-		OriginBotID:          resolvedOrigin,
-		OriginBotName:        originName,
-		WorkItemID:           row.WorkItemID,
-		Title:                row.Title,
-		Spec:                 spec,
-		Status:               TaskStatus(row.Status),
-		ActiveDispatchID:     row.ActiveDispatchID,
-		AssignedBotID:        row.AssignedBotID,
-		AssignedBotName:      assignedName,
-		AssignedSessionID:    row.AssignedSessionID,
-		WorktreeID:           row.WorktreeID,
-		WorktreeBranch:       wtBranch,
-		Result:               result,
-		ProgressSummary:      progressSummary,
-		Revision:             row.Revision,
-		CreatedAt:            row.CreatedAt,
-		UpdatedAt:            row.UpdatedAt,
-		WaitingForUser:       runtimeDiag.waitingForUser,
-		PendingApprovalCount: runtimeDiag.pendingApprovalCount,
-		PendingApprovals:     runtimeDiag.pendingApprovals,
-		ActiveRunStatus:      runtimeDiag.activeRunStatus,
-		LastProgressAt:       runtimeDiag.lastProgressAt,
-		CoordinatorWake:      coordinatorWake,
+		ID:                    row.ID,
+		SwarmID:               row.SwarmID,
+		CoordinatorSessionID:  row.CoordinatorSessionID,
+		OriginBotID:           resolvedOrigin,
+		OriginBotName:         originName,
+		WorkItemID:            row.WorkItemID,
+		Title:                 row.Title,
+		Spec:                  spec,
+		Status:                TaskStatus(row.Status),
+		ActiveDispatchID:      row.ActiveDispatchID,
+		AssignedBotID:         row.AssignedBotID,
+		AssignedBotName:       assignedName,
+		AssignedSessionID:     row.AssignedSessionID,
+		WorktreeID:            row.WorktreeID,
+		WorktreeBranch:        wtBranch,
+		Result:                result,
+		ProgressSummary:       progressSummary,
+		Revision:              row.Revision,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
+		WaitingForUser:        runtimeDiag.waitingForUser,
+		PendingApprovalCount:  runtimeDiag.pendingApprovalCount,
+		PendingApprovals:      runtimeDiag.pendingApprovals,
+		ActiveRunStatus:       runtimeDiag.activeRunStatus,
+		LastProgressAt:        runtimeDiag.lastProgressAt,
+		CoordinatorWake:       coordinatorWake,
+		PendingChildAsksCount: runtimeDiag.pendingChildAsksCount,
 	}
 }
 

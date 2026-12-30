@@ -754,14 +754,14 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 	}, nil
 }
 
-// stripEmbeddedFrontmatter extracts optional description and type from a raw
-// Markdown string that may begin with a YAML frontmatter block, while always
-// discarding any caller-supplied source field so source cannot be forged.
-func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type) {
+// stripEmbeddedFrontmatter extracts optional description, type, and maintenance
+// from a raw Markdown string that may begin with a YAML frontmatter block, while
+// always discarding any caller-supplied source field so source cannot be forged.
+func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type, maint Maintenance) {
 	cleanRaw := strings.TrimPrefix(raw, "\xef\xbb\xbf")
 	text := strings.ReplaceAll(cleanRaw, "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
-		return strings.TrimSpace(cleanRaw), "", ""
+		return strings.TrimSpace(cleanRaw), "", "", ""
 	}
 	rest := text[4:]
 	endIdx := strings.Index(rest, "\n---\n")
@@ -771,21 +771,22 @@ func stripEmbeddedFrontmatter(raw string) (cleanBody, desc string, memType Type)
 			endIdx = len(rest) - 4
 			bodyStart = len(rest)
 		} else {
-			return strings.TrimSpace(cleanRaw), "", ""
+			return strings.TrimSpace(cleanRaw), "", "", ""
 		}
 	}
 	var loose struct {
-		Description string `yaml:"description"`
-		Type        Type   `yaml:"type"`
+		Description string      `yaml:"description"`
+		Type        Type        `yaml:"type"`
+		Maintenance Maintenance `yaml:"maintenance"`
 	}
 	if yaml.Unmarshal([]byte(rest[:endIdx]), &loose) != nil {
-		return strings.TrimSpace(cleanRaw), "", ""
+		return strings.TrimSpace(cleanRaw), "", "", ""
 	}
 	body := ""
 	if bodyStart < len(rest) {
 		body = strings.TrimSpace(rest[bodyStart:])
 	}
-	return body, strings.TrimSpace(loose.Description), loose.Type
+	return body, strings.TrimSpace(loose.Description), Type(strings.TrimSpace(string(loose.Type))), Maintenance(strings.TrimSpace(string(loose.Maintenance)))
 }
 
 // backupCorruptTopicFile preserves an externally corrupted topic file as

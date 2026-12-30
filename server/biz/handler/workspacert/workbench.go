@@ -531,13 +531,14 @@ func (h *Handler) FocusWorkbench(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.OK(c, &wsrtmodel.WorkbenchFocusResponse{
-		Ok:             resp.OK,
-		RequestId:      resp.RequestID,
-		TargetType:     resp.TargetType,
-		TargetId:       resp.TargetID,
-		Focus:          resp.Focus,
-		DeliveredToGui: resp.DeliveredToGUI,
-		AckStatus:      resp.AckStatus,
+		Ok:               resp.OK,
+		RequestId:        resp.RequestID,
+		TargetType:       resp.TargetType,
+		TargetId:         resp.TargetID,
+		Focus:            resp.Focus,
+		DeliveredToGui:   resp.DeliveredToGUI,
+		AckStatus:        resp.AckStatus,
+		AllowedLocalRoot: resp.AllowedLocalRoot,
 	})
 }
 

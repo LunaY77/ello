@@ -32,6 +32,11 @@ func registerJSONRouteErrorHandlers(h *server.Hertz) {
 		reqPath := sanitizeRouteErrorToken(string(c.Request.URI().Path()), maxRouteErrorDetailLen)
 		pack.ErrorContext(ctx, c, errno.NotFound.
 			WithMessage(fmt.Sprintf("Route %q was not found.", method+" "+reqPath)).
+			WithHint("Check the route path against the /v1/ OpenAPI schema with 'ello schema --json' before retrying.").
+			WithNextActions(
+				errno.NextAction{Label: "Inspect control-plane OpenAPI schema", Command: "ello schema --json"},
+				errno.NextAction{Label: "Verify server health", Method: "GET", Path: "/v1/health"},
+			).
 			WithDetails(map[string]string{
 				"entity": "route",
 				"method": method,

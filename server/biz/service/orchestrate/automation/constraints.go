@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -78,35 +79,40 @@ type ConstraintsView struct {
 	AllowedDeliveryPolicies []string                `json:"allowed_delivery_policies"`
 	AllowedOverlapPolicies  []string                `json:"allowed_overlap_policies"`
 	Harnesses               []HarnessConstraintView `json:"harnesses"`
+	MinIntervalSeconds      *int64                  `json:"min_interval_seconds,omitempty"`
+	ConcurrencyPolicy       *string                 `json:"concurrency_policy,omitempty"`
 }
 
 func invalidTriggerKindError(val TriggerKind) error {
+	hint := "Use one of: " + AllowedTriggerKindsPipe
 	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid trigger_kind %q. Allowed values: %s.", val, AllowedTriggerKindsPipe),
-	).WithDetails(map[string]string{
+	).WithHint(hint).WithDetails(map[string]string{
 		"field":      "trigger_kind",
 		"allowed":    AllowedTriggerKindsPipe,
-		"usage_hint": "Use one of: " + AllowedTriggerKindsPipe,
+		"usage_hint": hint,
 	})
 }
 
 func invalidOverlapPolicyError(val OverlapPolicy) error {
+	hint := "Use one of: " + AllowedOverlapPoliciesPipe
 	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid overlap_policy %q. Allowed values: %s.", val, AllowedOverlapPoliciesPipe),
-	).WithDetails(map[string]string{
+	).WithHint(hint).WithDetails(map[string]string{
 		"field":      "overlap_policy",
 		"allowed":    AllowedOverlapPoliciesPipe,
-		"usage_hint": "Use one of: " + AllowedOverlapPoliciesPipe,
+		"usage_hint": hint,
 	})
 }
 
 func invalidDeliveryPolicyError(val DeliveryPolicy) error {
+	hint := "Use one of: " + AllowedDeliveryPolicyPipe
 	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid delivery_policy %q. Allowed values: %s.", val, AllowedDeliveryPolicyPipe),
-	).WithDetails(map[string]string{
+	).WithHint(hint).WithDetails(map[string]string{
 		"field":      "delivery_policy",
 		"allowed":    AllowedDeliveryPolicyPipe,
-		"usage_hint": "Use one of: " + AllowedDeliveryPolicyPipe,
+		"usage_hint": hint,
 	})
 }
 
@@ -173,7 +179,7 @@ func EnforceAutomationCLICompliance(
 				"Ello automation safety guardrail: harness %q (auth_mode=%s) forbids overlap_policy='parallel' to protect subscription quotas and avoid upstream automation throttling. Use overlap_policy 'skip' or 'queue', switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 				harnessID, authLabel,
 			),
-		).WithDetails(map[string]string{
+		).WithHint(remediationHint).WithDetails(map[string]string{
 			"harness_id": harnessID,
 			"auth_mode":  authLabel,
 			"violation":  "parallel_overlap_forbidden",
@@ -195,7 +201,7 @@ func EnforceAutomationCLICompliance(
 					"Ello automation safety guardrail: harness %q (auth_mode=%s) requires scheduled intervals >= %ds (15m) to protect subscription quotas and avoid upstream automation throttling (got %ds). Use a >=15m interval, switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 					harnessID, authLabel, CLIMinCadenceSeconds, sec,
 				),
-			).WithDetails(map[string]string{
+			).WithHint(remediationHint).WithDetails(map[string]string{
 				"harness_id":                harnessID,
 				"auth_mode":                 authLabel,
 				"violation":                 "cadence_too_frequent",
@@ -216,7 +222,7 @@ func EnforceAutomationCLICompliance(
 					"Ello automation safety guardrail: harness %q (auth_mode=%s) requires cron cadence >= %ds (15m) to protect subscription quotas and avoid upstream automation throttling (cron %q fires every %ds). Use a >=15m schedule (e.g. '*/15 * * * *'), switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 					harnessID, authLabel, CLIMinCadenceSeconds, expr, minGap,
 				),
-			).WithDetails(map[string]string{
+			).WithHint(remediationHint).WithDetails(map[string]string{
 				"harness_id":                harnessID,
 				"auth_mode":                 authLabel,
 				"violation":                 "cadence_too_frequent",
@@ -255,26 +261,28 @@ func (e *Engine) GetAutomationConstraints(ctx context.Context, opts GetConstrain
 	if opts.HarnessID != nil && strings.TrimSpace(*opts.HarnessID) != "" {
 		hNorm, ok := normalizeCanonicalHarnessID(*opts.HarnessID)
 		if !ok {
+			hint := "Use one of: " + AllowedHarnessesPipe
 			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf("Invalid harness_id %q. Allowed values: %s.", strings.TrimSpace(*opts.HarnessID), AllowedHarnessesPipe),
-			).WithDetails(map[string]string{
+			).WithHint(hint).WithDetails(map[string]string{
 				"field":      "harness_id",
 				"allowed":    AllowedHarnessesPipe,
-				"usage_hint": "Use one of: " + AllowedHarnessesPipe,
+				"usage_hint": hint,
 			})
 		}
 		if resolvedHarnID != nil && *resolvedHarnID != hNorm {
+			hint := "Pass either --bot-id or --harness-id (or ensure they refer to the same harness)."
 			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf(
 					"Conflicting filters: bot %q uses default harness %q, which does not match harness_id %q. Pass either bot_id or a matching harness_id.",
 					*botIDOut, *resolvedHarnID, hNorm,
 				),
-			).WithDetails(map[string]string{
+			).WithHint(hint).WithDetails(map[string]string{
 				"field":          "harness_id",
 				"bot_id":         *botIDOut,
 				"bot_harness_id": *resolvedHarnID,
 				"harness_id":     hNorm,
-				"usage_hint":     "Pass either --bot-id or --harness-id (or ensure they refer to the same harness).",
+				"usage_hint":     hint,
 			})
 		}
 		hCopy := hNorm
@@ -308,13 +316,31 @@ func (e *Engine) GetAutomationConstraints(ctx context.Context, opts GetConstrain
 		})
 	}
 
+	topCadence := int64(CLIMinCadenceSeconds)
+	topOverlap := AllowedOverlapPolicies()
+	var (
+		topMinInterval       *int64
+		topConcurrencyPolicy *string
+	)
+	if resolvedHarnID != nil && len(harnesses) == 1 {
+		h0 := harnesses[0]
+		topCadence = h0.MinIntervalSeconds
+		topOverlap = slices.Clone(h0.AllowedOverlapPolicies)
+		minCopy := h0.MinIntervalSeconds
+		topMinInterval = &minCopy
+		cp := strings.Join(h0.AllowedOverlapPolicies, "|")
+		topConcurrencyPolicy = &cp
+	}
+
 	return &ConstraintsView{
 		BotID:                   botIDOut,
 		ResolvedHarnessID:       resolvedHarnID,
-		CLIMinCadenceSeconds:    CLIMinCadenceSeconds,
+		CLIMinCadenceSeconds:    topCadence,
 		AllowedTriggerKinds:     AllowedTriggerKinds(),
 		AllowedDeliveryPolicies: AllowedDeliveryPolicies(),
-		AllowedOverlapPolicies:  AllowedOverlapPolicies(),
+		AllowedOverlapPolicies:  topOverlap,
 		Harnesses:               harnesses,
+		MinIntervalSeconds:      topMinInterval,
+		ConcurrencyPolicy:       topConcurrencyPolicy,
 	}, nil
 }

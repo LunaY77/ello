@@ -295,7 +295,7 @@ func TestMemoryHTTPEndpointsReadonlyTaintCandidateApprovalAndClosureJournal(t *t
 	// Resolve via HTTP POST /v1/inbox/:id/resolve with edit_accept -> promotes active topic!
 	r, b = doReq(t, http.MethodPost, baseURL+"/v1/inbox/"+inbPage.Items[0].ID+"/resolve", adminTok, nil, map[string]any{
 		"kind":        "memory_candidate",
-		"action":      "edit_accept",
+		"decision":    "edit_accept",
 		"edited_body": "Owner-verified rollout note.",
 	})
 	if r.StatusCode != http.StatusOK {

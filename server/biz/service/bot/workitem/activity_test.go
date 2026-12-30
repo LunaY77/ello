@@ -232,14 +232,17 @@ func TestWorkItemAskNeedsYouEmitsFreshActivityPerAsk(t *testing.T) {
 	}
 
 	// 2nd and 3rd asks keep status=needs_you (needs_you -> needs_you): each follow-up ask emits a fresh activity node for source anchoring.
+	openAskIDs := []string{ask1.InboxItem.ID}
 	for i := 2; i <= 3; i++ {
-		if _, err := svc.AskOnWorkItem(ctx, caller, workitem.AskOnWorkItemInput{
+		nextAsk, aErr := svc.AskOnWorkItem(ctx, caller, workitem.AskOnWorkItemInput{
 			ItemID:   &itemID,
 			Question: "Follow-up question while still needs_you?",
 			Options:  []workitem.AskOption{{ID: "ok", Label: "OK"}},
-		}, nil); err != nil {
-			t.Fatalf("AskOnWorkItem #%d: %v", i, err)
+		}, nil)
+		if aErr != nil {
+			t.Fatalf("AskOnWorkItem #%d: %v", i, aErr)
 		}
+		openAskIDs = append(openAskIDs, nextAsk.InboxItem.ID)
 	}
 
 	// Public AskNeedsYou while still in needs_you also emits a fresh activity node.
@@ -256,7 +259,12 @@ func TestWorkItemAskNeedsYouEmitsFreshActivityPerAsk(t *testing.T) {
 		t.Fatalf("AskNeedsYou on needs_you: %v", err)
 	}
 
-	// Cancelling the active ask transitions needs_you -> in_progress (emits 1 in_progress activity).
+	// Cancelling all coexisting open asks transitions needs_you -> in_progress on the final cancel (emits 1 in_progress activity).
+	for _, id := range openAskIDs {
+		if _, err := svc.CancelAsk(ctx, caller, id, nil, nil); err != nil {
+			t.Fatalf("CancelAsk %s: %v", id, err)
+		}
+	}
 	if _, err := svc.CancelAsk(ctx, caller, askPub.InboxItem.ID, nil, nil); err != nil {
 		t.Fatalf("CancelAsk: %v", err)
 	}

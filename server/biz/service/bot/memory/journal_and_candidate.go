@@ -238,7 +238,7 @@ func (s *Service) ValidateCandidateContent(topicName, description, body string) 
 	if err := ValidateTopicName(topicName); err != nil {
 		return err
 	}
-	cleanBody, fmDesc, _ := stripEmbeddedFrontmatter(body)
+	cleanBody, fmDesc, _, _ := stripEmbeddedFrontmatter(body)
 	if strings.TrimSpace(description) == "" {
 		description = fmDesc
 	}
@@ -325,7 +325,7 @@ func (s *Service) ApplyMemoryCandidateAcceptLocked(
 		outboxScope = map[string]string{"bot_id": spec.BotID}
 	}
 
-	cleanBody, fmDesc, fmType := stripEmbeddedFrontmatter(spec.Body)
+	cleanBody, fmDesc, fmType, fmMaint := stripEmbeddedFrontmatter(spec.Body)
 	desc := strings.TrimSpace(spec.Description)
 	if desc == "" {
 		desc = fmDesc
@@ -368,6 +368,9 @@ func (s *Service) ApplyMemoryCandidateAcceptLocked(
 		}
 		maint = existingParsed.Maintenance
 		codeRefs = existingParsed.CodeRefs
+	}
+	if fmMaint == MaintenanceAuto || fmMaint == MaintenanceManual {
+		maint = fmMaint
 	}
 
 	rendered, err := renderTopicMarkdown(TopicDraft{

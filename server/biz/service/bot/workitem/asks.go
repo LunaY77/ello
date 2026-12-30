@@ -124,32 +124,36 @@ func truncateAskRunes(s string, maxLen int) string {
 // askPersistParams configures the shared transactional ask + choice inbox card
 // persistence helper used by both AskOnWorkItem and AskNeedsYou.
 type askPersistParams struct {
-	itemRow     *model.WorkItem
-	isNewItem   bool
-	newItemEv   dal.OutboxEvent
-	inboxID     string
-	commentID   string
-	linkID      string
-	question    string
-	commentBody string
-	contextNote *string
-	options     []AskOption
-	recommended *string
-	multiSelect bool
-	allowNote   *bool
-	authorBotID string
-	inboxBotID  string
-	inboxSessID *string
-	inboxRunID  *string
-	inboxTitle  string
-	inboxSumm   string
+	itemRow                *model.WorkItem
+	isNewItem              bool
+	newItemEv              dal.OutboxEvent
+	inboxID                string
+	commentID              string
+	linkID                 string
+	question               string
+	commentBody            string
+	contextNote            *string
+	options                []AskOption
+	recommended            *string
+	multiSelect            bool
+	allowNote              *bool
+	authorBotID            string
+	inboxBotID             string
+	inboxSessID            *string
+	inboxRunID             *string
+	inboxTitle             string
+	inboxSumm              string
+	replaceInboxItemID     *string
+	enforceCallerBotID     string
+	preserveTerminalStatus bool
 }
 
 type askPersistResult struct {
-	comment       *model.WorkItemComment
-	inboxItem     *model.InboxItem
-	link          *model.WorkItemLink
-	supersededIDs []string
+	comment             *model.WorkItemComment
+	inboxItem           *model.InboxItem
+	link                *model.WorkItemLink
+	supersededIDs       []string
+	replacedInboxItemID *string
 }
 
 func resolveAskRecommended(explicit *string, opts []AskOption) *string {
@@ -166,10 +170,13 @@ func resolveAskRecommended(explicit *string, opts []AskOption) *string {
 	return nil
 }
 
-// persistAskAndChoiceCardInTx atomically supersedes any prior open ask on
-// p.itemRow (when updating an existing work item), creates the kind="ask"
-// comment, canonical choice inbox card, and work_item_links binding, moves
-// existing items to status="needs_you", and returns the matching Outbox events.
+// persistAskAndChoiceCardInTx atomically creates the kind="ask" comment,
+// canonical choice inbox card, and work_item_links binding, returning matching
+// Outbox events. Multiple asks on the same work item coexist in the pending
+// queue by default; an existing pending ask is superseded only when
+// p.replaceInboxItemID is explicitly specified. When p.preserveTerminalStatus
+// is true (nested child ask on an already terminal parent work item), the
+// parent work item's terminal status and closed_at are never overwritten.
 func persistAskAndChoiceCardInTx(
 	ctx context.Context,
 	tx *query.Query,
@@ -180,15 +187,21 @@ func persistAskAndChoiceCardInTx(
 		res    askPersistResult
 		events []dal.OutboxEvent
 	)
-	if !p.isNewItem {
-		supEvs, supIDs, sErr := supersedeOrVoidOpenAsksInTx(
-			ctx, tx, p.itemRow.ID, AskStateSuperseded, "superseded_by_new_ask", now,
+	if p.replaceInboxItemID != nil && strings.TrimSpace(*p.replaceInboxItemID) != "" {
+		if p.isNewItem {
+			return res, nil, errno.ValidationError.WithMessage(
+				"item_id is required when replace_inbox_item_id is provided.",
+			)
+		}
+		repEvs, repID, sErr := supersedeSpecificAskInTx(
+			ctx, tx, p.itemRow.ID, strings.TrimSpace(*p.replaceInboxItemID), p.enforceCallerBotID, now,
 		)
 		if sErr != nil {
 			return res, nil, sErr
 		}
-		events = append(events, supEvs...)
-		res.supersededIDs = supIDs
+		events = append(events, repEvs...)
+		res.supersededIDs = []string{repID}
+		res.replacedInboxItemID = &repID
 	}
 
 	opts := p.options
@@ -297,32 +310,54 @@ func persistAskAndChoiceCardInTx(
 
 	itemEvent := p.newItemEv
 	if !p.isNewItem {
-		if Status(p.itemRow.Status) == StatusWaiting {
-			p.itemRow.WaitingNote = nil
-		}
-		p.itemRow.Status = string(StatusNeedsYou)
-		p.itemRow.ClosedAt = nil
-		p.itemRow.Revision++
-		p.itemRow.UpdatedAt = now
-		if _, err := tx.WorkItem.WithContext(ctx).
-			Where(tx.WorkItem.ID.Eq(p.itemRow.ID)).
-			UpdateSimple(
-				tx.WorkItem.Status.Value(p.itemRow.Status),
-				dalfield.NullableString(tx.WorkItem.WaitingNote, p.itemRow.WaitingNote),
-				tx.WorkItem.ClosedAt.Null(),
-				tx.WorkItem.Revision.Value(p.itemRow.Revision),
-				tx.WorkItem.UpdatedAt.Value(now),
-			); err != nil {
-			return res, nil, err
-		}
-		rev := p.itemRow.Revision
-		itemEvent = dal.OutboxEvent{
-			Entity:   "work_item",
-			Action:   dal.ChangeActionStateChanged,
-			EntityID: p.itemRow.ID,
-			Scope:    workItemScope(p.itemRow),
-			Revision: &rev,
-			Patch:    workItemNeedsYouPatch{Status: StatusNeedsYou, InboxItemID: p.inboxID},
+		if p.preserveTerminalStatus {
+			p.itemRow.Revision++
+			p.itemRow.UpdatedAt = now
+			if _, err := tx.WorkItem.WithContext(ctx).
+				Where(tx.WorkItem.ID.Eq(p.itemRow.ID)).
+				UpdateSimple(
+					tx.WorkItem.Revision.Value(p.itemRow.Revision),
+					tx.WorkItem.UpdatedAt.Value(now),
+				); err != nil {
+				return res, nil, err
+			}
+			rev := p.itemRow.Revision
+			itemEvent = dal.OutboxEvent{
+				Entity:   "work_item",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: p.itemRow.ID,
+				Scope:    workItemScope(p.itemRow),
+				Revision: &rev,
+				Patch:    workItemTouchedPatch{UpdatedAt: now},
+			}
+		} else {
+			if Status(p.itemRow.Status) == StatusWaiting {
+				p.itemRow.WaitingNote = nil
+			}
+			p.itemRow.Status = string(StatusNeedsYou)
+			p.itemRow.ClosedAt = nil
+			p.itemRow.Revision++
+			p.itemRow.UpdatedAt = now
+			if _, err := tx.WorkItem.WithContext(ctx).
+				Where(tx.WorkItem.ID.Eq(p.itemRow.ID)).
+				UpdateSimple(
+					tx.WorkItem.Status.Value(p.itemRow.Status),
+					dalfield.NullableString(tx.WorkItem.WaitingNote, p.itemRow.WaitingNote),
+					tx.WorkItem.ClosedAt.Null(),
+					tx.WorkItem.Revision.Value(p.itemRow.Revision),
+					tx.WorkItem.UpdatedAt.Value(now),
+				); err != nil {
+				return res, nil, err
+			}
+			rev := p.itemRow.Revision
+			itemEvent = dal.OutboxEvent{
+				Entity:   "work_item",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: p.itemRow.ID,
+				Scope:    workItemScope(p.itemRow),
+				Revision: &rev,
+				Patch:    workItemNeedsYouPatch{Status: StatusNeedsYou, InboxItemID: p.inboxID},
+			}
 		}
 	}
 
@@ -355,8 +390,9 @@ func persistAskAndChoiceCardInTx(
 //     to that work item.
 //   - When in.ItemID is omitted, it atomically creates a new work item bound to
 //     the caller's Bot and Session in the same write transaction.
-//   - Any pre-existing open ask on the target work item is superseded (its
-//     inbox card is marked ignored and its inline waiter is woken).
+//   - Multiple pending asks on the same work item coexist in the queue by
+//     default; an existing pending ask is superseded only when
+//     in.ReplaceInboxItemID is explicitly specified and owned by caller.BotID.
 //   - A kind="ask" comment, choice inbox_items row, and work_item_links row are
 //     persisted together with work_items.status="needs_you" and Outbox events.
 func (s *Service) AskOnWorkItem(
@@ -389,6 +425,15 @@ func (s *Service) AskOnWorkItem(
 	var targetID string
 	if in.ItemID != nil && strings.TrimSpace(*in.ItemID) != "" {
 		targetID = strings.TrimSpace(*in.ItemID)
+	}
+	if targetID == "" && in.ReplaceInboxItemID != nil && strings.TrimSpace(*in.ReplaceInboxItemID) != "" {
+		resolvedID, rErr := s.resolveReplaceTargetWorkItem(ctx, strings.TrimSpace(*in.ReplaceInboxItemID), caller.BotID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		targetID = resolvedID
+	}
+	if targetID != "" {
 		existing, err := s.loadReadRow(ctx, targetID)
 		if err != nil {
 			return nil, err
@@ -422,11 +467,12 @@ func (s *Service) AskOnWorkItem(
 	now := s.db.NowISO()
 
 	var (
-		persistedItem    *model.WorkItem
-		persistedComment *model.WorkItemComment
-		persistedInbox   *model.InboxItem
-		persistedLink    *model.WorkItemLink
-		supersededIDs    []string
+		persistedItem       *model.WorkItem
+		persistedComment    *model.WorkItemComment
+		persistedInbox      *model.InboxItem
+		persistedLink       *model.WorkItemLink
+		supersededIDs       []string
+		replacedInboxItemID *string
 	)
 
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -435,15 +481,22 @@ func (s *Service) AskOnWorkItem(
 		}
 
 		var (
-			itemRow   *model.WorkItem
-			itemEvent dal.OutboxEvent
+			itemRow          *model.WorkItem
+			itemEvent        dal.OutboxEvent
+			preserveTerminal bool
 		)
 		if targetID != "" {
 			loaded, lErr := loadWorkItemOr404InTx(ctx, tx, targetID)
 			if lErr != nil {
 				return nil, lErr
 			}
-			if err := assertLegalTransition(loaded, StatusNeedsYou, false, false); err != nil {
+			if isTerminalStatus(Status(loaded.Status)) && isChildSessionAskOnWorkItemInTx(ctx, tx, caller.SessionID, loaded) {
+				// Hard invariant: a nested child session (depth >= 2 or child
+				// delegation session) asking against an already-terminal parent
+				// work item creates its own pending choice inbox card without
+				// reverting the parent work item back to needs_you.
+				preserveTerminal = true
+			} else if err := assertLegalTransition(loaded, StatusNeedsYou, false, false); err != nil {
 				return nil, err
 			}
 			itemRow = loaded
@@ -528,25 +581,28 @@ func (s *Service) AskOnWorkItem(
 			summary = noteBody
 		}
 		res, events, pErr := persistAskAndChoiceCardInTx(ctx, tx, askPersistParams{
-			itemRow:     itemRow,
-			isNewItem:   targetID == "",
-			newItemEv:   itemEvent,
-			inboxID:     inboxID,
-			commentID:   commentID,
-			linkID:      linkID,
-			question:    question,
-			commentBody: noteBody,
-			contextNote: ctxPtr,
-			options:     opts,
-			recommended: recommended,
-			multiSelect: in.MultiSelect,
-			allowNote:   &allowNote,
-			authorBotID: caller.BotID,
-			inboxBotID:  caller.BotID,
-			inboxSessID: inbSessID,
-			inboxRunID:  inbRunID,
-			inboxTitle:  truncateAskRunes(question, 120),
-			inboxSumm:   summary,
+			itemRow:                itemRow,
+			isNewItem:              targetID == "",
+			newItemEv:              itemEvent,
+			inboxID:                inboxID,
+			commentID:              commentID,
+			linkID:                 linkID,
+			question:               question,
+			commentBody:            noteBody,
+			contextNote:            ctxPtr,
+			options:                opts,
+			recommended:            recommended,
+			multiSelect:            in.MultiSelect,
+			allowNote:              &allowNote,
+			authorBotID:            caller.BotID,
+			inboxBotID:             caller.BotID,
+			inboxSessID:            inbSessID,
+			inboxRunID:             inbRunID,
+			inboxTitle:             inbox.FormatChoiceTitle(question),
+			inboxSumm:              summary,
+			replaceInboxItemID:     in.ReplaceInboxItemID,
+			enforceCallerBotID:     caller.BotID,
+			preserveTerminalStatus: preserveTerminal,
 		}, now)
 		if pErr != nil {
 			return nil, pErr
@@ -556,6 +612,7 @@ func (s *Service) AskOnWorkItem(
 		persistedInbox = res.inboxItem
 		persistedLink = res.link
 		supersededIDs = res.supersededIDs
+		replacedInboxItemID = res.replacedInboxItemID
 		return events, nil
 	})
 	if err != nil {
@@ -578,7 +635,7 @@ func (s *Service) AskOnWorkItem(
 			runIDPtr,
 			itemView.ID,
 			itemView.Title,
-			StatusNeedsYou,
+			itemView.Status,
 			strings.TrimSpace(question),
 		); node != nil {
 			if targetID == "" {
@@ -606,6 +663,7 @@ func (s *Service) AskOnWorkItem(
 			Label:       persistedLink.Label,
 			CreatedAt:   persistedLink.CreatedAt,
 		},
+		ReplacedInboxItemID: replacedInboxItemID,
 	}, nil
 }
 
@@ -825,6 +883,215 @@ func (s *Service) CancelAsk(
 		Reason:      reasonOut,
 		ResolvedAt:  &now,
 	}, nil
+}
+
+func (s *Service) resolveReplaceTargetWorkItem(ctx context.Context, replaceInboxItemID, callerBotID string) (string, error) {
+	inb, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+		Where(s.db.ReaderQuery.InboxItem.ID.Eq(replaceInboxItemID)).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", errno.NotFound.WithMessage(
+				fmt.Sprintf("Target replace_inbox_item_id %q was not found.", replaceInboxItemID),
+			).WithDetails(map[string]string{"entity": "inbox_item", "entity_id": replaceInboxItemID})
+		}
+		return "", err
+	}
+	if inb.Kind != string(inbox.KindChoice) {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q has kind %q, expected %q.", replaceInboxItemID, inb.Kind, inbox.KindChoice),
+		)
+	}
+	if callerBotID != "" && inb.BotID != callerBotID {
+		return "", errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q belongs to another bot and cannot be superseded by %q.", replaceInboxItemID, callerBotID),
+		)
+	}
+	boundItemID := strings.TrimSpace(inbox.ExtractChoiceWorkItemID(parseRawJSONObject(inb.PayloadJSON)))
+	if boundItemID == "" {
+		link, lErr := s.db.ReaderQuery.WorkItemLink.WithContext(ctx).
+			Where(s.db.ReaderQuery.WorkItemLink.InboxItemID.Eq(replaceInboxItemID)).
+			First()
+		if lErr == nil && link != nil {
+			boundItemID = strings.TrimSpace(link.ItemID)
+		}
+	}
+	if boundItemID == "" {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("item_id is required because replace_inbox_item_id %q is not linked to a work item.", replaceInboxItemID),
+		)
+	}
+	return boundItemID, nil
+}
+
+func supersedeSpecificAskInTx(
+	ctx context.Context,
+	tx *query.Query,
+	itemID, replaceInboxItemID, enforceCallerBotID, now string,
+) ([]dal.OutboxEvent, string, error) {
+	inb, err := tx.InboxItem.WithContext(ctx).
+		Where(tx.InboxItem.ID.Eq(replaceInboxItemID)).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", errno.NotFound.WithMessage(
+				fmt.Sprintf("Target replace_inbox_item_id %q was not found.", replaceInboxItemID),
+			).WithDetails(map[string]string{"entity": "inbox_item", "entity_id": replaceInboxItemID})
+		}
+		return nil, "", err
+	}
+	if inb.Kind != string(inbox.KindChoice) {
+		return nil, "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q has kind %q, expected %q.", replaceInboxItemID, inb.Kind, inbox.KindChoice),
+		)
+	}
+	if enforceCallerBotID != "" && inb.BotID != enforceCallerBotID {
+		return nil, "", errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q belongs to another bot and cannot be superseded by %q.", replaceInboxItemID, enforceCallerBotID),
+		)
+	}
+	boundItemID := inbox.ExtractChoiceWorkItemID(parseRawJSONObject(inb.PayloadJSON))
+	if boundItemID != itemID {
+		cnt, lErr := tx.WorkItemLink.WithContext(ctx).
+			Where(tx.WorkItemLink.ItemID.Eq(itemID), tx.WorkItemLink.InboxItemID.Eq(replaceInboxItemID)).
+			Count()
+		if lErr != nil {
+			return nil, "", lErr
+		}
+		if cnt == 0 {
+			return nil, "", errno.NotFound.WithMessage(
+				fmt.Sprintf("Target replace_inbox_item_id %q is not linked to work item %q.", replaceInboxItemID, itemID),
+			).WithDetails(map[string]string{"entity": "inbox_item", "entity_id": replaceInboxItemID})
+		}
+	}
+	if inb.State != string(inbox.StatePending) {
+		return nil, "", errno.CollabAlreadyResolved.WithMessage(
+			fmt.Sprintf("Target replace_inbox_item_id %q is already in terminal state %q.", replaceInboxItemID, inb.State),
+		)
+	}
+
+	askRows, err := tx.WorkItemComment.WithContext(ctx).
+		Where(tx.WorkItemComment.ItemID.Eq(itemID), tx.WorkItemComment.Kind.Eq(string(CommentKindAsk))).
+		Find()
+	if err != nil {
+		return nil, "", err
+	}
+	for _, cmt := range askRows {
+		ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt)
+		if ask == nil || ask.InboxItemID != replaceInboxItemID || ask.State != AskStateOpen {
+			continue
+		}
+		ask.State = AskStateSuperseded
+		updatedBytes, mErr := inbox.EncodeJSONNoEscape(ask)
+		if mErr != nil {
+			return nil, "", mErr
+		}
+		if _, uErr := tx.WorkItemComment.WithContext(ctx).
+			Where(tx.WorkItemComment.ID.Eq(cmt.ID)).
+			Update(tx.WorkItemComment.AskJSON, string(updatedBytes)); uErr != nil {
+			return nil, "", uErr
+		}
+	}
+
+	resBytes, err := inbox.MarshalCanonicalJSON(inbox.SystemDismissedResolution{
+		Outcome: inbox.OutcomeDismissed,
+		Reason:  "superseded_by_new_ask",
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	nextRev := inb.Revision + 1
+	upd, err := tx.InboxItem.WithContext(ctx).
+		Where(tx.InboxItem.ID.Eq(inb.ID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+		UpdateSimple(
+			tx.InboxItem.State.Value(string(inbox.StateSuperseded)),
+			tx.InboxItem.ResolutionJSON.Value(string(resBytes)),
+			tx.InboxItem.DecidedVia.Value("system"),
+			tx.InboxItem.ResolvedAt.Value(now),
+			tx.InboxItem.Revision.Value(nextRev),
+		)
+	if err != nil {
+		return nil, "", err
+	}
+	if upd.RowsAffected == 0 {
+		return nil, "", errno.CollabAlreadyResolved.WithMessage(
+			fmt.Sprintf("Target replace_inbox_item_id %q was resolved concurrently.", replaceInboxItemID),
+		)
+	}
+	scope := map[string]string{"bot_id": inb.BotID}
+	if inb.SessionID != nil {
+		scope["session_id"] = *inb.SessionID
+	}
+	return []dal.OutboxEvent{{
+		Entity:   "inbox",
+		Action:   dal.ChangeActionStateChanged,
+		EntityID: inb.ID,
+		Scope:    scope,
+		Revision: &nextRev,
+		Patch:    inbox.StatePatch{State: inbox.StateSuperseded, Reason: "superseded_by_new_ask"},
+	}}, inb.ID, nil
+}
+
+// isChildSessionAskOnWorkItemInTx reports whether callerSessionID represents a
+// nested child session (depth >= 2 delegation or descendant of the work item's
+// bound session / delegation) whose ask must not revert a terminal work item.
+func isChildSessionAskOnWorkItemInTx(
+	ctx context.Context,
+	tx *query.Query,
+	callerSessionID string,
+	item *model.WorkItem,
+) bool {
+	sid := strings.TrimSpace(callerSessionID)
+	if sid == "" || item == nil {
+		return false
+	}
+	// 1. Delegation task depth >= 2 assigned to callerSessionID.
+	tasks, err := tx.DelegationTask.WithContext(ctx).
+		Select(tx.DelegationTask.Depth, tx.DelegationTask.CoordinatorSessionID).
+		Where(tx.DelegationTask.AssignedSessionID.Eq(sid)).
+		Find()
+	if err == nil {
+		for _, t := range tasks {
+			if t.Depth >= 2 {
+				return true
+			}
+		}
+	}
+	// 2. Walk session parent chain up to depth 8: depth >= 2 ancestor chain OR
+	//    direct/indirect descendant of item.SessionID (with sid != item.SessionID).
+	itemSID := ""
+	if item.SessionID != nil {
+		itemSID = strings.TrimSpace(*item.SessionID)
+	}
+	cur := sid
+	visited := map[string]struct{}{sid: {}}
+	hops := 0
+	for range 8 {
+		sess, sErr := tx.Session.WithContext(ctx).
+			Select(tx.Session.ID, tx.Session.ParentSessionID).
+			Where(tx.Session.ID.Eq(cur)).
+			First()
+		if sErr != nil || sess == nil || sess.ParentSessionID == nil {
+			break
+		}
+		parent := strings.TrimSpace(*sess.ParentSessionID)
+		if parent == "" {
+			break
+		}
+		hops++
+		if itemSID != "" && parent == itemSID && sid != itemSID {
+			return true
+		}
+		if hops >= 2 {
+			return true
+		}
+		if _, seen := visited[parent]; seen {
+			break
+		}
+		visited[parent] = struct{}{}
+		cur = parent
+	}
+	return false
 }
 
 func supersedeOrVoidOpenAsksInTx(
@@ -1072,6 +1339,7 @@ func (s *Service) dispatchAskAnswerWakeup(
 		if src := s.wakeSessionForAskAnswer(
 			ctx,
 			execRes.itemSnapshot,
+			execRes.inbRowSnapshot,
 			execRes.commentView.ID,
 			execRes.question,
 			execRes.multiSelect,
@@ -1801,13 +2069,39 @@ func hasOtherPendingAskOrInboxInTx(
 func (s *Service) wakeSessionForAskAnswer(
 	ctx context.Context,
 	item *model.WorkItem,
+	inbRow *model.InboxItem,
 	commentID, question string,
 	multiSelect bool,
 	selectedCount int,
 	selectedLabel, replyText string,
 	attachments, plainNotes []string,
 ) *SourceView {
-	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
+	// Hard invariant: cold-wake strictly prioritizes inbox_item.session_id
+	// (the exact suspended caller/child session that issued the ask) and only
+	// falls back to work_item.session_id / owner home session when
+	// inbox_item.session_id is empty.
+	var (
+		sess *model.Session
+		ok   bool
+	)
+	if inbRow != nil && inbRow.SessionID != nil && strings.TrimSpace(*inbRow.SessionID) != "" {
+		targetID := strings.TrimSpace(*inbRow.SessionID)
+		sessQ := s.db.ReaderQuery.Session
+		loaded, err := sessQ.WithContext(ctx).Where(sessQ.ID.Eq(targetID)).First()
+		if err != nil {
+			s.logger.WarnContext(ctx, "workitem: inbox_item session_id not found for ask answer wake",
+				"item_id", item.ID, "inbox_item_id", inbRow.ID, "comment_id", commentID, "session_id", targetID, "error", err)
+			return nil
+		}
+		if loaded.ArchivedAt != nil {
+			s.logger.WarnContext(ctx, "workitem: skipping ask answer wake because inbox_item session_id is archived",
+				"item_id", item.ID, "inbox_item_id", inbRow.ID, "comment_id", commentID, "session_id", targetID)
+			return nil
+		}
+		sess, ok = loaded, true
+	} else {
+		sess, ok = s.resolveCommentWakeSession(ctx, item, commentID)
+	}
 	if !ok {
 		return nil
 	}
