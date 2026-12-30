@@ -650,7 +650,7 @@ export function PromptContextTab({
         aria-label={t('ctx.usageTitle')}
         className="shrink-0 border-b border-border px-5 pt-[18px] pb-4"
       >
-        <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="shrink-0">{t('ctx.usageTitle')}</span>
           {preview?.channel_label ? (
             <span
@@ -689,7 +689,7 @@ export function PromptContextTab({
               onClick={() => {
                 void handleCompact();
               }}
-              className="ello-press h-[26px] shrink-0 gap-[5px] rounded-[6px] border-border bg-transparent px-2.5 text-[11.5px] font-medium text-foreground hover:bg-accent"
+              className="ello-press h-[26px] shrink-0 gap-[5px] rounded-[6px] border-border bg-transparent px-2.5 text-xs font-medium text-foreground hover:bg-accent"
             >
               <Minimize2 aria-hidden className="size-3" />
               <span>{t('ctx.compactContext')}</span>
@@ -748,7 +748,7 @@ export function PromptContextTab({
         {/* 窗口容量恒等占比行：已用 + 可用 + 输出预留 = 100% */}
         <div
           data-testid="prompt-context-ratio-summary"
-          className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-2xs text-muted-foreground tabular-nums"
+          className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums"
         >
           <span>
             {pick({
@@ -788,7 +788,7 @@ export function PromptContextTab({
             <span>{t('ctx.legendPrompt')}</span>
             <span
               data-testid="prompt-context-prompt-tokens"
-              className="font-mono text-2xs text-foreground/85 tabular-nums"
+              className="font-mono text-xs text-foreground/85 tabular-nums"
             >
               {formatOverviewTokens(overview.promptTokens)}
             </span>
@@ -803,7 +803,7 @@ export function PromptContextTab({
               className="size-[6px] shrink-0 rounded-full bg-bar-tools"
             />
             <span>{t('ctx.legendTools')}</span>
-            <span className="font-mono text-2xs text-foreground/85 tabular-nums">
+            <span className="font-mono text-xs text-foreground/85 tabular-nums">
               {overview.toolsTokens !== null
                 ? formatOverviewTokens(overview.toolsTokens)
                 : pick({ zh: '含于引擎底座', en: 'Included in harness base' })}
@@ -818,7 +818,7 @@ export function PromptContextTab({
             <span>{pick({ zh: '净对话历史', en: 'Net history' })}</span>
             <span
               data-testid="prompt-context-messages-tokens"
-              className="font-mono text-2xs text-foreground/85 tabular-nums"
+              className="font-mono text-xs text-foreground/85 tabular-nums"
             >
               {formatOverviewTokens(overview.messagesTokens)}
             </span>
@@ -834,7 +834,7 @@ export function PromptContextTab({
                 className="size-[6px] shrink-0 rounded-full bg-muted-foreground/45"
               />
               <span>{pick({ zh: '输出预留', en: 'Output reserve' })}</span>
-              <span className="font-mono text-2xs text-foreground/85 tabular-nums">
+              <span className="font-mono text-xs text-foreground/85 tabular-nums">
                 {formatOverviewTokens(overview.reservedOutputTokens)}
               </span>
             </span>
@@ -848,7 +848,7 @@ export function PromptContextTab({
             <span>{t('ctx.legendFree')}</span>
             <span
               data-testid="prompt-context-free-tokens"
-              className="font-mono text-2xs text-foreground/85 tabular-nums"
+              className="font-mono text-xs text-foreground/85 tabular-nums"
             >
               {formatOverviewTokens(overview.freeTokens)}
             </span>
@@ -857,11 +857,11 @@ export function PromptContextTab({
       </section>
 
       {/* 分组标题行：提示词层级 + N 层 · X.XK */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-3.5 pb-1.5 text-[11.5px] text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-5 pt-3.5 pb-1.5 text-xs text-muted-foreground">
         <span>{t('ctx.promptLayers')}</span>
         <span
           data-testid="prompt-layers-summary"
-          className="font-mono text-[11px] text-muted-faint tabular-nums"
+          className="font-mono text-xs text-muted-faint tabular-nums"
         >
           {t('ctx.layersSummary', {
             count: totalLayerCount,
@@ -920,7 +920,7 @@ export function PromptContextTab({
               </button>
 
               <div className="flex shrink-0 items-center gap-2.5">
-                <span className="text-2xs font-normal text-success">
+                <span className="text-xs font-normal text-success">
                   {pick({ zh: '按需增量', en: 'On-demand delta' })}
                 </span>
                 <span
@@ -1024,7 +1024,7 @@ export function PromptContextTab({
                     className={cn(
                       'min-w-0 truncate font-medium text-foreground',
                       layer.monospace_label
-                        ? 'font-mono text-[12.5px]'
+                        ? 'font-mono text-sm'
                         : 'text-[13px]',
                     )}
                   >
@@ -1044,7 +1044,7 @@ export function PromptContextTab({
                         onClick={() => {
                           void startEditLayer(layer);
                         }}
-                        className="h-6 gap-1 px-1.5 text-[11.5px] text-muted-foreground opacity-0 transition-opacity duration-[120ms] ease-[var(--ease-out)] group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+                        className="h-6 gap-1 px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity duration-[120ms] ease-[var(--ease-out)] group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
                       >
                         <Pencil aria-hidden className="size-3" />
                         <span>{t('ctx.edit')}</span>
@@ -1053,12 +1053,12 @@ export function PromptContextTab({
                   ) : isMemoryIndex ? (
                     <span
                       data-testid="prompt-layer-memory-readonly-badge"
-                      className="text-[11px] font-normal text-muted-faint"
+                      className="text-xs font-normal text-muted-faint"
                     >
                       {pick({ zh: '只读索引', en: 'Read-only index' })}
                     </span>
                   ) : (
-                    <span className="text-[11px] font-normal text-muted-faint">
+                    <span className="text-xs font-normal text-muted-faint">
                       {t('ctx.readOnly')}
                     </span>
                   )}
@@ -1092,14 +1092,14 @@ export function PromptContextTab({
                           );
                         }}
                         onKeyDown={handleEditorKeyDown}
-                        className="block min-h-[176px] w-full resize-none rounded-[6px] border border-border bg-background px-3 py-2.5 font-mono text-[11.5px] leading-[1.62] text-foreground outline-none focus:border-foreground/35"
+                        className="block min-h-[176px] w-full resize-none rounded-[6px] border border-border bg-background px-3 py-2.5 font-mono text-xs leading-[1.62] text-foreground outline-none focus:border-foreground/35"
                       />
 
                       {editing.conflict ? (
                         <div
                           role="alert"
                           data-testid={`prompt-layer-conflict-${layer.id}`}
-                          className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-background px-2.5 py-1.5 text-[11.5px] text-foreground"
+                          className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
                         >
                           <span className="inline-flex min-w-0 items-center gap-1.5 text-warning">
                             <AlertTriangle
@@ -1119,7 +1119,7 @@ export function PromptContextTab({
                             onClick={() => {
                               void handleReloadConflict();
                             }}
-                            className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                            className="h-6 shrink-0 gap-1 px-2 text-xs"
                           >
                             <RefreshCw aria-hidden className="size-3" />
                             <span>{t('ctx.reload')}</span>
@@ -1130,7 +1130,7 @@ export function PromptContextTab({
                       <div className="mt-2 flex items-center justify-between gap-2">
                         <span
                           data-testid={`prompt-layer-live-tokens-${layer.id}`}
-                          className="font-mono text-[11px] text-muted-foreground tabular-nums"
+                          className="font-mono text-xs text-muted-foreground tabular-nums"
                         >
                           {formatOverviewTokens(liveTokens)} tok
                           {isDirty ? ` · ${t('ctx.unsaved')}` : ''}
@@ -1143,7 +1143,7 @@ export function PromptContextTab({
                             disabled={saving}
                             data-testid={`prompt-layer-cancel-${layer.id}`}
                             onClick={handleCancelEdit}
-                            className="h-6 px-2 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                            className="h-6 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             {t('common.cancel')}
                           </Button>
@@ -1155,7 +1155,7 @@ export function PromptContextTab({
                             onClick={() => {
                               void handleSaveEdit();
                             }}
-                            className="ello-press h-6 px-2.5 text-[11.5px]"
+                            className="ello-press h-6 px-2.5 text-xs"
                           >
                             {t('common.save')}
                           </Button>
@@ -1175,7 +1175,7 @@ export function PromptContextTab({
                               handleCopyLayer(layer);
                             }}
                             className={cn(
-                              'h-6 gap-1 px-1.5 text-[11.5px] hover:bg-accent hover:text-foreground',
+                              'h-6 gap-1 px-1.5 text-xs hover:bg-accent hover:text-foreground',
                               copiedId === layer.id
                                 ? 'text-foreground'
                                 : 'text-muted-foreground',
@@ -1200,7 +1200,7 @@ export function PromptContextTab({
                             onClick={() => {
                               void startEditLayer(layer);
                             }}
-                            className="h-6 gap-1 px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                            className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             <Pencil aria-hidden className="size-3" />
                             <span>{t('ctx.edit')}</span>
@@ -1212,7 +1212,7 @@ export function PromptContextTab({
                             size="xs"
                             data-testid="prompt-layer-open-memory-tab"
                             onClick={handleOpenMemoryTab}
-                            className="h-6 gap-1 px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                            className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
                             <span>
                               {pick({
@@ -1228,7 +1228,7 @@ export function PromptContextTab({
                       {layer.content.trim().length === 0 ? (
                         <p
                           data-testid={`prompt-layer-empty-${layer.id}`}
-                          className="text-[11.5px] leading-[1.62] text-muted-foreground"
+                          className="text-xs leading-[1.62] text-muted-foreground"
                         >
                           {canEditLayer
                             ? t('ctx.emptyLayer')
@@ -1237,7 +1237,7 @@ export function PromptContextTab({
                       ) : (
                         <pre
                           data-testid={`prompt-layer-content-${layer.id}`}
-                          className="font-mono text-[11.5px] leading-[1.62] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground"
+                          className="font-mono text-xs leading-[1.62] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground"
                         >
                           {parsePromptLines(layer.content).map((line, idx) => (
                             <span key={idx}>

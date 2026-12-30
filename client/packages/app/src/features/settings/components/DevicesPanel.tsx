@@ -287,7 +287,7 @@ export function DevicesPanel({
           </div>
 
           {executionNodes.length === 0 ? (
-            <div className="flex h-[44px] items-center px-4 text-[12.5px] text-muted-foreground">
+            <div className="flex h-[44px] items-center px-4 text-sm text-muted-foreground">
               {pick({ zh: '暂无执行节点', en: 'No execution nodes' })}
             </div>
           ) : (
@@ -332,7 +332,7 @@ export function DevicesPanel({
                           {visibleCaps.map((cap) => (
                             <span
                               key={cap}
-                              className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-muted-foreground"
+                              className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-2xs leading-none whitespace-nowrap text-muted-foreground"
                             >
                               {cap}
                             </span>
@@ -342,7 +342,7 @@ export function DevicesPanel({
                               <TooltipTrigger asChild>
                                 <span
                                   data-testid={`device-caps-overflow-${node.key}`}
-                                  className="inline-flex h-5 shrink-0 cursor-default items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-muted-foreground"
+                                  className="inline-flex h-5 shrink-0 cursor-default items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-2xs leading-none whitespace-nowrap text-muted-foreground"
                                 >
                                   +{overflowCaps.length}
                                 </span>
@@ -403,7 +403,7 @@ export function DevicesPanel({
           </div>
 
           {clientDevices.length === 0 ? (
-            <div className="flex h-[44px] items-center px-4 text-[12.5px] text-muted-foreground">
+            <div className="flex h-[44px] items-center px-4 text-sm text-muted-foreground">
               {pick({ zh: '暂无已配对客户端', en: 'No paired clients' })}
             </div>
           ) : (

@@ -621,7 +621,7 @@ export function ComposerSuggestPopover({
               {activeDescription}
             </p>
             {activeSourcePath && (
-              <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+              <p className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
                 {activeSourcePath}
               </p>
             )}

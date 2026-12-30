@@ -1,5 +1,13 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronsUpDown, Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react';
 import { useInRouterContext, useNavigate } from 'react-router';
 
 import { AppSidebar } from './AppSidebar';
@@ -34,6 +42,15 @@ import {
   type SidebarVisualState,
 } from './chrome-types';
 
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Popover,
   PopoverContent,
@@ -202,7 +219,12 @@ function LiveAppSidebarInner({
   navigateHref: (href: string) => void;
 }) {
   const { locale, pick } = useChromeI18n();
+  const queryClient = useQueryClient();
   const api = useChromeLiveApi(apiOverride);
+  const [createFolderOpen, setCreateFolderOpen] = useState(false);
+  const [folderDraft, setFolderDraft] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const nowMs = useNow(true, 30_000);
 
   const sidebarPrefs = useSidebarPrefs();
@@ -638,6 +660,43 @@ function LiveAppSidebarInner({
     overlaysActions.openDialog('new-bot');
   }, [onCreateBot, overlaysActions]);
 
+  const handleOpenCreateFolder = useCallback(() => {
+    setFolderDraft('');
+    setFolderError(null);
+    setCreateFolderOpen(true);
+  }, []);
+
+  const handleSubmitCreateFolder = useCallback(
+    async (event: SyntheticEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const trimmed = folderDraft.trim();
+      if (!trimmed) {
+        setFolderError(
+          pick({ zh: '请输入分组名称', en: 'Folder name is required' }),
+        );
+        return;
+      }
+      if (!api || creatingFolder) return;
+      setCreatingFolder(true);
+      setFolderError(null);
+      try {
+        await api.createBotFolder({ name: trimmed });
+        await queryClient.invalidateQueries({ queryKey: ['bot-folders'] });
+        setCreateFolderOpen(false);
+        setFolderDraft('');
+      } catch (err: unknown) {
+        setFolderError(
+          err instanceof Error
+            ? err.message
+            : pick({ zh: '创建分组失败', en: 'Failed to create folder' }),
+        );
+      } finally {
+        setCreatingFolder(false);
+      }
+    },
+    [api, creatingFolder, folderDraft, pick, queryClient],
+  );
+
   const handleHostMenuOpenChange = useCallback((nextOpen: boolean) => {
     if (!nextOpen && hostSwitchInFlightRef.current) return;
     hostSwitchReqSeqRef.current += 1;
@@ -897,56 +956,130 @@ function LiveAppSidebarInner({
   const activeNavId = resolveActiveNavFromRoute(route);
 
   return (
-    <AppSidebar
-      pinned={pinned}
-      onPinnedChange={handlePinnedChange}
-      hoverPeek={hoverPeek}
-      onHoverPeekChange={handleHoverPeekChange}
-      onVisualStateChange={(state) => {
-        onVisualStateChange?.(
-          deriveSidebarVisualState(state === 'pinned', state === 'hover-peek'),
-        );
-      }}
-      lockExpanded={lockExpanded || hostMenuOpen}
-      onAnimationTransition={onAnimationTransition}
-      activeNavId={activeNavId}
-      onSelectNav={handleSelectNav}
-      needsYouItems={attention.items}
-      onSelectNeedsYou={handleSelectNeedsYou}
-      onViewAllNeedsYou={handleViewAllNeedsYou}
-      onOpenDeck={handleOpenDeck}
-      ungroupedBots={workspace.ungroupedBots}
-      groups={workspace.groups}
-      activeBotId={activeBotId}
-      onSelectBot={handleSelectBot}
-      onCreateBotSession={handleCreateBotSession}
-      onOpenBotProfile={handleOpenBotProfile}
-      onSelectSession={handleSelectSession}
-      collapsedBotIds={collapsedBotIds}
-      onToggleBotCollapsed={handleToggleBotCollapsed}
-      onToggleGroup={handleToggleGroup}
-      onCreateBot={handleCreateBot}
-      quotaSlot={quotaSlot}
-      host={{
-        id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
-        label:
-          resolvedHostProfile?.name ??
-          pick({ zh: '本机服务', en: 'Local service' }),
-        status: activeHostStatus,
-      }}
-      hostMenuOpen={hostMenuOpen}
-      hostSlot={renderHostSlot}
-      dndEnabled={dndActive}
-      onToggleDnd={handleToggleDnd}
-      themeMode={themeMode}
-      onToggleTheme={handleToggleTheme}
-      onOpenSettings={handleOpenSettings}
-      simulateMacTrafficLights={simulateMacTrafficLights}
-      isMac={isMac}
-      ariaLabel={ariaLabel}
-      testIdPrefix={testIdPrefix}
-      className={className}
-    />
+    <>
+      <AppSidebar
+        pinned={pinned}
+        onPinnedChange={handlePinnedChange}
+        hoverPeek={hoverPeek}
+        onHoverPeekChange={handleHoverPeekChange}
+        onVisualStateChange={(state) => {
+          onVisualStateChange?.(
+            deriveSidebarVisualState(
+              state === 'pinned',
+              state === 'hover-peek',
+            ),
+          );
+        }}
+        lockExpanded={lockExpanded || hostMenuOpen || createFolderOpen}
+        onAnimationTransition={onAnimationTransition}
+        activeNavId={activeNavId}
+        onSelectNav={handleSelectNav}
+        needsYouItems={attention.items}
+        onSelectNeedsYou={handleSelectNeedsYou}
+        onViewAllNeedsYou={handleViewAllNeedsYou}
+        onOpenDeck={handleOpenDeck}
+        ungroupedBots={workspace.ungroupedBots}
+        groups={workspace.groups}
+        activeBotId={activeBotId}
+        onSelectBot={handleSelectBot}
+        onCreateBotSession={handleCreateBotSession}
+        onOpenBotProfile={handleOpenBotProfile}
+        onSelectSession={handleSelectSession}
+        collapsedBotIds={collapsedBotIds}
+        onToggleBotCollapsed={handleToggleBotCollapsed}
+        onToggleGroup={handleToggleGroup}
+        onCreateBot={handleCreateBot}
+        onCreateGroup={api ? handleOpenCreateFolder : undefined}
+        quotaSlot={quotaSlot}
+        host={{
+          id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
+          label:
+            resolvedHostProfile?.name ??
+            pick({ zh: '本机服务', en: 'Local service' }),
+          status: activeHostStatus,
+        }}
+        hostMenuOpen={hostMenuOpen}
+        hostSlot={renderHostSlot}
+        dndEnabled={dndActive}
+        onToggleDnd={handleToggleDnd}
+        themeMode={themeMode}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={handleOpenSettings}
+        simulateMacTrafficLights={simulateMacTrafficLights}
+        isMac={isMac}
+        ariaLabel={ariaLabel}
+        testIdPrefix={testIdPrefix}
+        className={className}
+      />
+      <Dialog open={createFolderOpen} onOpenChange={setCreateFolderOpen}>
+        <DialogContent
+          data-testid={`${testIdPrefix}-create-folder-dialog`}
+          className="sm:max-w-[380px]"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              {pick({ zh: '新建分组', en: 'New folder' })}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {pick({
+                zh: '输入新建 Bot 分组名称',
+                en: 'Enter a name for the new bot folder',
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(event) => {
+              void handleSubmitCreateFolder(event);
+            }}
+            className="grid gap-3"
+          >
+            <input
+              type="text"
+              autoFocus
+              maxLength={64}
+              data-testid={`${testIdPrefix}-folder-name-input`}
+              aria-label={pick({ zh: '分组名称', en: 'Folder name' })}
+              placeholder={pick({
+                zh: '例如：工程研发',
+                en: 'e.g. Engineering',
+              })}
+              value={folderDraft}
+              disabled={creatingFolder}
+              onChange={(event) => {
+                setFolderDraft(event.target.value);
+                if (folderError) setFolderError(null);
+              }}
+              className="h-9 w-full rounded-[var(--radius-sm)] border border-border bg-paper px-3 text-sm text-foreground focus:border-ring focus:outline-none"
+            />
+            {folderError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {folderError}
+              </p>
+            ) : null}
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCreateFolderOpen(false);
+                }}
+              >
+                {pick({ zh: '取消', en: 'Cancel' })}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid={`${testIdPrefix}-folder-name-submit`}
+                disabled={!folderDraft.trim() || creatingFolder}
+              >
+                {pick({ zh: '创建', en: 'Create' })}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

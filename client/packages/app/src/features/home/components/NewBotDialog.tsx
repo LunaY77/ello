@@ -566,7 +566,7 @@ export function NewBotDialog({
             <div className="flex items-center justify-between px-3.5 pt-2 pb-0.5">
               <label
                 htmlFor="nb-soul"
-                className="text-[11.5px] font-medium text-muted-foreground/85 select-none"
+                className="text-xs font-medium text-muted-foreground/85 select-none"
               >
                 {pick(NEW_BOT_COPY.soulLabel)}
               </label>

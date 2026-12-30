@@ -173,7 +173,11 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // 1. Frameless ProcessTimeline progressive disclosure
+  // 1. Default process noise hides successful tool steps; switch to show_all for frameless ProcessTimeline progressive disclosure
+  await expect(log.getByTestId('process-trace-hidden-note')).toBeVisible();
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('noise-level-option-show_all').click();
+
   const l1Trigger = log
     .getByTestId('process-trace')
     .first()
@@ -237,9 +241,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   const restoreBanner = page.getByRole('region', { name: '恢复' });
   await expect(restoreBanner).toBeVisible();
   await expect(restoreBanner).toHaveAttribute('data-rewind-id', /^rw_/);
-  await restoreBanner
-    .getByRole('button', { name: '恢复', exact: true })
-    .click();
+  await restoreBanner.getByTestId('rewind-restore-btn').click();
   await expect(restoreBanner).toBeHidden();
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
@@ -454,7 +456,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   const termBtn = page.getByTestId('continue-in-terminal-btn');
   await expect(termBtn).toBeVisible();
   await termBtn.click();
-  await expect(page.getByTestId('terminal-microbar')).toBeVisible();
+  await expect(page.locator('[data-pty-pane]').first()).toBeVisible();
   await expect(page.locator('.xterm').first()).toBeVisible();
 
   await page.getByTestId('chrome-session-menu-trigger').click();
@@ -580,6 +582,8 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
 
   // At 1440x900 wide layout (with right panel still open), TurnRail is visible and strictly separated from message content
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('noise-level-option-show_all').click();
   const turnRail = page.getByTestId('turn-rail');
   await expect(turnRail).toBeVisible();
   const railBox = await turnRail.boundingBox();

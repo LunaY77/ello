@@ -79,7 +79,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
             },
           );
         }}
-        className="ello-press-subtle mx-[1px] inline-flex max-w-[300px] cursor-pointer items-baseline rounded-[5px] border border-link/20 bg-link/10 px-1.5 py-[1px] align-baseline font-mono text-[12.5px] leading-[18px] font-normal text-link select-none hover:border-link/35 hover:bg-link/18 focus-visible:outline-2 focus-visible:outline-ring"
+        className="ello-press-subtle mx-[1px] inline-flex max-w-[300px] cursor-pointer items-baseline rounded-[5px] border border-link/20 bg-link/10 px-1.5 py-[1px] align-baseline font-mono text-sm leading-[18px] font-normal text-link select-none hover:border-link/35 hover:bg-link/18 focus-visible:outline-2 focus-visible:outline-ring"
       >
         <span className="truncate">{displayName}</span>
         {lineBadge && (

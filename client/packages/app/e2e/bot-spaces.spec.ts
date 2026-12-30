@@ -56,8 +56,8 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  // Level 1 (/): All Bots canvas renders by default
-  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+  // Level 1 (/): Unified Command Stage renders by default
+  await expect(page.getByTestId('command-stage')).toBeVisible();
 
   // 1. Open Dev Lead Home session -> minimal single-pane workbench with Bot breadcrumb and protected session leaf
   await openBotHomeSession(page, 'Dev Lead');
@@ -99,10 +99,16 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
 
   await openFromLauncher(page, 'code', { openInRightSplit: true });
   await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
+  // At 1440px with 260px sidebar and 1.24fr:1fr ratio, right pane is <560px (compact dropdown); collapsing sidebar widens it >=560px and reveals left code tree
+  await expect(
+    page.getByTestId('code-compact-file-dropdown-trigger'),
+  ).toBeVisible();
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
   await expect(page.getByTestId('code-tree-drawer')).toHaveAttribute(
     'data-drawer-side',
     'left',
   );
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
 
   const fileTab = page
     .getByTestId('split-pane-g-2')
@@ -114,41 +120,42 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   // Closing last side tab auto-collapses split back to single pane
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  // 4. Zoom up from session workbench to /b/:botId (Single Bot Overview) with 4 flat tabs & ?tab= sync
+  // 4. Zoom up from session workbench to /b/:botId (Single-layer Bot Profile) with 3 flat tabs & ?tab= sync
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   const overview = page.getByTestId('bot-overview-page');
   await expect(overview).toBeVisible();
-  await expect(overview.getByTestId('bot-overview-tab-chats')).toBeVisible();
-  await expect(overview.getByTestId('bot-overview-tab-items')).toBeVisible();
-  await expect(overview.getByTestId('bot-overview-tab-memory')).toBeVisible();
-  await expect(overview.getByTestId('bot-overview-tab-about')).toBeVisible();
+  await expect(overview.getByTestId('bot-header-tab-overview')).toBeVisible();
+  await expect(overview.getByTestId('bot-header-tab-memory')).toBeVisible();
+  await expect(
+    overview.getByTestId('bot-header-tab-permissions'),
+  ).toBeVisible();
 
-  await overview.getByTestId('bot-overview-tab-items').click();
-  await expect(page).toHaveURL(/tab=items/);
-
-  await overview.getByTestId('bot-overview-tab-memory').click();
+  await overview.getByTestId('bot-header-tab-memory').click();
   await expect(page).toHaveURL(/tab=memory/);
   await expect(page.getByTestId('bot-config-section-memory')).toBeVisible();
   await expect(page.getByTestId('memory-file-list')).toBeVisible();
   await page.getByTestId('memory-file-index').click();
   await expect(page.getByTestId('memory-index-panel')).toBeVisible();
 
-  await overview.getByTestId('bot-overview-tab-about').click();
-  await expect(page).toHaveURL(/tab=about/);
+  await overview.getByTestId('bot-header-tab-permissions').click();
+  await expect(page).toHaveURL(/tab=permissions/);
+  await expect(page.getByTestId('bot-profile-permissions-pane')).toBeVisible();
+
+  await overview.getByTestId('bot-header-tab-overview').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
   await expect(page.getByTestId('bot-config-single-column')).toBeVisible();
 
-  // 5. Global zoom shortcuts: Cmd/Ctrl+Shift+H -> / All Bots canvas, Cmd/Ctrl+Shift+L -> /b/:botId
+  // 5. Global zoom shortcuts: Cmd/Ctrl+Shift+H -> / Command Stage, Cmd/Ctrl+Shift+L -> /b/:botId
   const allBotsShortcut = await resolveShiftShortcut(page, 'H');
   await page.keyboard.press(allBotsShortcut);
-  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+  await expect(page.getByTestId('command-stage')).toBeVisible();
 
   const botOverviewShortcut = await resolveShiftShortcut(page, 'L');
   await page.keyboard.press(botOverviewShortcut);
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
 
   // Re-entering Dev Lead Home session preserves Home's own Terminal & Browser split
-  await overview.getByTestId('bot-overview-home-card').first().click();
+  await openBotHomeSession(page, 'Dev Lead');
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
@@ -246,7 +253,7 @@ test('left sidebar & Bot Overview: opening a historical chat from Bot Overview s
       .filter({ hasText: 'AgentCatalog 权限审查' }),
   ).toHaveCount(0);
 
-  // Open historical chat from Bot Overview -> immediately appears in left sidebar and TopBar breadcrumb
+  // Open historical chat via Command Palette -> immediately appears in left sidebar and TopBar breadcrumb
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(
     botsSection
@@ -258,14 +265,12 @@ test('left sidebar & Bot Overview: opening a historical chat from Bot Overview s
     'AgentCatalog 权限审查',
   );
 
-  // Zooming up to Bot Overview still lists the historical chat
+  // Zooming up via Bot breadcrumb opens single-layer Bot Profile (/b/:botId)
   await page.getByTestId('chrome-zoom-bot-sessions').click();
-  await expect(
-    page
-      .getByTestId('bot-overview-page')
-      .getByText('AgentCatalog 权限审查')
-      .first(),
-  ).toBeVisible();
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+  await expect(page.getByTestId('bot-config-header-name')).toContainText(
+    'Dev Lead',
+  );
 
   expect(failures).toEqual([]);
 });

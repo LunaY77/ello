@@ -280,7 +280,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                       <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] border border-border/60 bg-secondary">
                         <ChangedFileIcon ext={ext} />
                       </span>
-                      <span className="max-w-[48%] shrink-0 truncate font-mono text-[12.5px] font-medium text-foreground">
+                      <span className="max-w-[48%] shrink-0 truncate font-mono text-sm font-medium text-foreground">
                         {fileName}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-right font-mono text-xs text-muted-foreground">

@@ -329,7 +329,7 @@ export const UserMessage = memo(function UserMessage({
         <div
           data-slot="user-message-bubble"
           className={cn(
-            'w-fit max-w-[min(78%,42rem)] min-w-0 rounded-[12px] border border-border/70 bg-muted px-3.5 py-2 text-base leading-[22px] text-foreground shadow-none',
+            'w-fit max-w-[min(78%,42rem)] min-w-0 rounded-[var(--r-md)] border border-border/70 bg-muted px-3.5 py-2 text-base leading-[22px] text-foreground shadow-none',
             pending && 'opacity-70',
           )}
         >

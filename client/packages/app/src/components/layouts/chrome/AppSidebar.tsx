@@ -7,6 +7,7 @@ import {
   CornerDownRight,
   Folder,
   FolderOpen,
+  FolderPlus,
   ListChecks,
   Monitor,
   Moon,
@@ -187,6 +188,7 @@ export function AppSidebar({
   onToggleBotCollapsed,
   onToggleGroup,
   onCreateBot,
+  onCreateGroup,
   quotaSlot,
   host,
   onOpenHostSwitcher,
@@ -1519,22 +1521,48 @@ export function AppSidebar({
                     {allBotsOrdered.length}
                   </span>
                 </span>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      data-testid={`${testIdPrefix}-create-bot`}
-                      aria-label={createBotLabel}
-                      onClick={onCreateBot}
-                      className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <Plus aria-hidden="true" className="size-[13px]" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    {createBotLabel}
-                  </TooltipContent>
-                </Tooltip>
+                <div className="flex shrink-0 items-center gap-[2px]">
+                  {onCreateGroup ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          data-testid={`${testIdPrefix}-create-folder`}
+                          aria-label={pick({
+                            zh: '新建分组',
+                            en: 'New folder',
+                          })}
+                          onClick={onCreateGroup}
+                          className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          <FolderPlus
+                            aria-hidden="true"
+                            className="size-[13px]"
+                          />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">
+                        {pick({ zh: '新建分组', en: 'New folder' })}
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : null}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        data-testid={`${testIdPrefix}-create-bot`}
+                        aria-label={createBotLabel}
+                        onClick={onCreateBot}
+                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--r-sm)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <Plus aria-hidden="true" className="size-[13px]" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      {createBotLabel}
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
               </div>
 
               {!hasAnyBots ? (

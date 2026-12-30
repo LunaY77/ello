@@ -305,19 +305,33 @@ export function CodeBrowserPanel({
   );
 
   useEffect(() => {
+    const branchFiles = branchProbeQuery.data?.files;
     if (
       !userSelectedScope &&
       isWorkingTreeClean &&
       diffScope === 'uncommitted' &&
-      (branchProbeQuery.data?.files.length ?? 0) > 0
+      branchFiles &&
+      branchFiles.length > 0
     ) {
       setDiffScope('branch');
+      const currentInBranch = branchFiles.some(
+        (entry) => entry.path === displayFilePath || entry.path === file,
+      );
+      if (!currentInBranch && branchFiles[0]?.path && onNavigateFile) {
+        onNavigateFile(branchFiles[0].path, {
+          preserveDiff: viewMode === 'diff',
+        });
+      }
     }
   }, [
-    branchProbeQuery.data?.files.length,
+    branchProbeQuery.data?.files,
     diffScope,
+    displayFilePath,
+    file,
     isWorkingTreeClean,
+    onNavigateFile,
     userSelectedScope,
+    viewMode,
   ]);
 
   const fileDiffQuery = useWorktreeGitDiff(
@@ -1103,10 +1117,13 @@ export function CodeBrowserPanel({
   const effectiveDiffStyle: DiffViewMode = canSplitDiff ? diffStyle : 'unified';
   const showToolbarDiffControls =
     viewMode === 'diff' && !fileDiffEntry?.is_binary && diffHunks.length > 0;
-  const activeBaseRef =
+  const rawBaseRef =
     fileDiffQuery.data?.base_ref?.trim() ||
     scopeFilesDiffQuery.data?.base_ref?.trim() ||
     'base';
+  const activeBaseRef = /^[0-9a-f]{40}$/i.test(rawBaseRef)
+    ? rawBaseRef.slice(0, 7)
+    : rawBaseRef;
   const hasAnyBranchOrTurnDiff =
     hasFileDiff || (scopeFilesDiffQuery.data?.files.length ?? 0) > 0;
   const handleSelectFileFromPanel = useCallback(
@@ -1179,7 +1196,7 @@ export function CodeBrowserPanel({
       className="flex h-full min-h-0 flex-col bg-card"
     >
       {/* 单行 36px 仪器工具栏：窄格 <560px 自动切为紧凑文件下拉选择器 + 三档 Diff 基准切换 */}
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-card px-2 font-mono text-2xs text-muted-foreground">
+      <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-card px-2 font-mono text-xs text-muted-foreground">
         {!isCompactPane ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1319,7 +1336,7 @@ export function CodeBrowserPanel({
               role="group"
               data-testid="code-diff-scope-switcher"
               aria-label={pick({ zh: 'Diff 基准范围', en: 'Diff baseline' })}
-              className="inline-flex h-6 shrink-0 items-center rounded-sm border border-border bg-muted p-0.5 font-sans text-2xs"
+              className="inline-flex h-6 shrink-0 items-center rounded-sm border border-border bg-muted p-0.5 font-sans text-xs"
             >
               {(
                 [
@@ -1398,7 +1415,7 @@ export function CodeBrowserPanel({
                     zh: '差异视图模式',
                     en: 'Diff layout mode',
                   })}
-                  className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
+                  className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-xs"
                 >
                   <button
                     type="button"
@@ -1444,7 +1461,7 @@ export function CodeBrowserPanel({
               role="tablist"
               data-testid="code-browser-mode-tabs"
               aria-label={pick({ zh: '代码视图模式', en: 'Code view mode' })}
-              className="inline-flex h-6 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
+              className="inline-flex h-6 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-xs"
             >
               <button
                 type="button"

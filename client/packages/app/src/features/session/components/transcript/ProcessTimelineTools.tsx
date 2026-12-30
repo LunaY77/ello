@@ -158,7 +158,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
       )}
       <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
         {hasDiff && (
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] tabular-nums">
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
             {tool.diffAdded !== null && tool.diffAdded > 0 && (
               <span className="text-diff-add-fg">+{tool.diffAdded}</span>
             )}
@@ -347,7 +347,7 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
           {(group.diffAdded > 0 || group.diffDeleted > 0) && (
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] tabular-nums">
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
               {group.diffAdded > 0 && (
                 <span className="text-diff-add-fg">+{group.diffAdded}</span>
               )}
@@ -357,7 +357,7 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
             </span>
           )}
           {group.failedCount > 0 ? (
-            <span className="text-[11.5px] font-medium text-destructive tabular-nums">
+            <span className="text-xs font-medium text-destructive tabular-nums">
               {t('timeline.failedCount', { n: group.failedCount })}
             </span>
           ) : group.runningCount > 0 ? (

@@ -497,7 +497,7 @@ function LeafPane({
                       {titleText}
                     </span>
                     {badgeText ? (
-                      <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-2xs text-muted-foreground">
+                      <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-xs text-muted-foreground">
                         {badgeText}
                       </span>
                     ) : null}
@@ -625,7 +625,7 @@ function LeafPane({
                     type="button"
                     data-testid="pane-header-delegation-origin"
                     onClick={activeTab.delegationParent.onNavigate}
-                    className="ello-press inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/60 px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    className="ello-press inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/60 px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <CornerDownRight
                       aria-hidden="true"
@@ -646,7 +646,7 @@ function LeafPane({
                     type="button"
                     data-testid="pane-header-preview-ready"
                     onClick={activeTab.previewReady.onOpen}
-                    className="ello-press inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-success/10 px-2 text-2xs font-medium whitespace-nowrap text-success transition-colors hover:bg-success/15 focus-visible:outline-2 focus-visible:outline-ring"
+                    className="ello-press inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-success/10 px-2 text-xs font-medium whitespace-nowrap text-success transition-colors hover:bg-success/15 focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <span
                       aria-hidden="true"
@@ -2973,7 +2973,7 @@ export function SplitWorkbenchCanvas({
                               {titleText}
                             </span>
                             {badgeText ? (
-                              <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-2xs text-muted-foreground">
+                              <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-xs text-muted-foreground">
                                 {badgeText}
                               </span>
                             ) : null}

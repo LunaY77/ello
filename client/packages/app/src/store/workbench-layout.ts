@@ -61,6 +61,8 @@ export const MIN_PANE_HEIGHT = 200;
 
 /** 新拆出分屏时的默认分割比例（50/50）。 */
 export const DEFAULT_SPLIT_RATIO = 0.5;
+/** 主对话列与右侧工具列的默认黄金列比（`DESIGN.md` §8：`1.24fr : 1fr`）。 */
+export const DEFAULT_PRIMARY_SPLIT_RATIO = 1.24 / (1.24 + 1);
 
 /** 浮点尺寸边界容差，避免 1/3 等分数比例在精确边界处误判为小于最小尺寸。 */
 const SIZE_EPSILON = 1e-6;
@@ -631,9 +633,28 @@ export function openToolTab(
   }
 
   if (countPanes(node) < MAX_PANES) {
-    const candidate = splitGroupWithTab(node, sessionGroup.id, 'right', tabId);
-    if (!viewport || allPanesMeetMinSize(candidate, viewport, gutterSize)) {
-      return candidate;
+    const primaryCandidate = splitGroupWithTab(
+      node,
+      sessionGroup.id,
+      'right',
+      tabId,
+      DEFAULT_PRIMARY_SPLIT_RATIO,
+    );
+    if (
+      !viewport ||
+      allPanesMeetMinSize(primaryCandidate, viewport, gutterSize)
+    ) {
+      return primaryCandidate;
+    }
+    const balancedCandidate = splitGroupWithTab(
+      node,
+      sessionGroup.id,
+      'right',
+      tabId,
+      DEFAULT_SPLIT_RATIO,
+    );
+    if (allPanesMeetMinSize(balancedCandidate, viewport, gutterSize)) {
+      return balancedCandidate;
     }
   }
 
@@ -675,14 +696,28 @@ export function openCompareSession(
   if (!anchorGroup) return node;
 
   if (countPanes(node) < MAX_PANES) {
-    const candidate = splitGroupWithTab(
+    const primaryCandidate = splitGroupWithTab(
       node,
       anchorGroup.id,
       'right',
       otherSessionTabId,
+      DEFAULT_PRIMARY_SPLIT_RATIO,
     );
-    if (!viewport || allPanesMeetMinSize(candidate, viewport, gutterSize)) {
-      return candidate;
+    if (
+      !viewport ||
+      allPanesMeetMinSize(primaryCandidate, viewport, gutterSize)
+    ) {
+      return primaryCandidate;
+    }
+    const balancedCandidate = splitGroupWithTab(
+      node,
+      anchorGroup.id,
+      'right',
+      otherSessionTabId,
+      DEFAULT_SPLIT_RATIO,
+    );
+    if (allPanesMeetMinSize(balancedCandidate, viewport, gutterSize)) {
+      return balancedCandidate;
     }
   }
 
@@ -1210,12 +1245,28 @@ export function splitLauncherTabRightInLayout(
 
   const gutterSize = options?.gutterSize ?? 0;
   if (countPanes(base) < MAX_PANES) {
-    const candidate = splitGroupWithTab(base, anchor.id, 'right', nextTabId);
+    const primaryCandidate = splitGroupWithTab(
+      base,
+      anchor.id,
+      'right',
+      nextTabId,
+      DEFAULT_PRIMARY_SPLIT_RATIO,
+    );
     if (
       !options?.viewport ||
-      allPanesMeetMinSize(candidate, options.viewport, gutterSize)
+      allPanesMeetMinSize(primaryCandidate, options.viewport, gutterSize)
     ) {
-      return candidate;
+      return primaryCandidate;
+    }
+    const balancedCandidate = splitGroupWithTab(
+      base,
+      anchor.id,
+      'right',
+      nextTabId,
+      DEFAULT_SPLIT_RATIO,
+    );
+    if (allPanesMeetMinSize(balancedCandidate, options.viewport, gutterSize)) {
+      return balancedCandidate;
     }
   }
 

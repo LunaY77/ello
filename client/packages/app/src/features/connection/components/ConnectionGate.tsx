@@ -321,25 +321,25 @@ export function RevokedUnauthorizedCard({
         </div>
 
         <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted px-3 py-0.5">
-          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex h-[34px] items-center justify-between gap-3 text-sm">
             <span className="shrink-0 text-muted-foreground">
               {pick({ zh: '主机', en: 'Host' })}
             </span>
             <span className="flex min-w-0 items-center gap-1.5 text-foreground">
               <span className="truncate font-medium">{hostName}</span>
-              <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">
                 {hostAddr}
               </span>
             </span>
           </div>
-          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex h-[34px] items-center justify-between gap-3 text-sm">
             <span className="shrink-0 text-muted-foreground">
               {pick({ zh: '设备', en: 'Device' })}
             </span>
             <span className="flex min-w-0 items-center gap-1.5 text-foreground">
               <span className="truncate font-medium">{deviceName}</span>
               {deviceId && (
-                <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
                   {deviceId}
                 </span>
               )}
@@ -392,7 +392,7 @@ export function RevokedUnauthorizedCard({
                 aria-selected={false}
                 disabled={busy}
                 onClick={() => void handlePickProfile(profile)}
-                className="flex h-8 items-center justify-between gap-2 px-3 text-left text-[12.5px] text-foreground transition-colors first:rounded-t-[7px] last:rounded-b-[7px] hover:bg-accent"
+                className="flex h-8 items-center justify-between gap-2 px-3 text-left text-sm text-foreground transition-colors first:rounded-t-[7px] last:rounded-b-[7px] hover:bg-accent"
               >
                 <span className="truncate font-medium">{profile.name}</span>
                 <span className="shrink-0 font-mono text-[11px] text-muted-foreground">

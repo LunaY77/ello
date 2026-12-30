@@ -73,7 +73,7 @@ export function Attachments({
                         <span
                           aria-hidden="true"
                           data-testid="composer-attachment-image-index"
-                          className="pointer-events-none absolute bottom-1 left-1 inline-flex h-4 items-center rounded-[4px] bg-background/85 px-1 font-mono text-[10px] leading-none font-medium text-foreground tabular-nums backdrop-blur-xs"
+                          className="pointer-events-none absolute bottom-1 left-1 inline-flex h-4 items-center rounded-[4px] bg-background/85 px-1 font-mono text-2xs leading-none font-medium text-foreground tabular-nums backdrop-blur-xs"
                         >
                           #{imageIdx}
                         </span>

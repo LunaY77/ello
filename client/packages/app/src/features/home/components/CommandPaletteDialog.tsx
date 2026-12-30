@@ -1166,7 +1166,7 @@ export function CommandPaletteDialog({
           {chip ? (
             <span
               data-testid="palette-filter-chip"
-              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-secondary px-1.5 text-[11px] font-medium text-foreground"
+              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[var(--r-sm)] bg-secondary px-1.5 text-xs font-medium text-foreground"
             >
               <span>
                 {chip.kind === 'bots'
@@ -1223,7 +1223,7 @@ export function CommandPaletteDialog({
           ) : (
             grouped.map((section) => (
               <div key={section.group} className="mb-1.5 last:mb-0">
-                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
                   {section.label}
                 </div>
                 <div className="space-y-px">
@@ -1237,6 +1237,8 @@ export function CommandPaletteDialog({
                         role="option"
                         aria-selected={selected}
                         data-palette-index={flatIndex}
+                        data-palette-group={section.group}
+                        data-palette-item-id={item.id}
                         onMouseMove={(event) => {
                           handleItemMouseMove(flatIndex, event);
                         }}
@@ -1262,17 +1264,17 @@ export function CommandPaletteDialog({
                           {item.label}
                         </span>
                         {item.kindBadge ? (
-                          <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
+                          <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] bg-muted px-1.5 text-xs font-medium text-muted-foreground">
                             {item.kindBadge}
                           </span>
                         ) : null}
                         {item.subtitle ? (
-                          <span className="max-w-[160px] shrink-0 truncate text-[11px] text-muted-foreground">
+                          <span className="max-w-[160px] shrink-0 truncate text-xs text-muted-foreground">
                             {item.subtitle}
                           </span>
                         ) : null}
                         {item.archived ? (
-                          <span className="shrink-0 rounded-[4px] bg-secondary px-1 py-px text-[10px] text-muted-foreground">
+                          <span className="shrink-0 rounded-[var(--r-sm)] bg-secondary px-1 py-px text-xs text-muted-foreground">
                             {t('palette.archivedTag')}
                           </span>
                         ) : null}
@@ -1301,7 +1303,7 @@ export function CommandPaletteDialog({
         </div>
 
         {/* Raycast 风格双区 Hint Footer */}
-        <div className="flex h-8 items-center justify-between border-t border-border bg-sidebar/70 px-3 text-[11px] text-muted-foreground">
+        <div className="flex h-8 items-center justify-between border-t border-border bg-sidebar/70 px-3 text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1">
               <Kbd>↵</Kbd>

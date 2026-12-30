@@ -134,13 +134,13 @@ export function NewBotIdentityStage({
           className="w-[224px] origin-(--radix-popover-content-transform-origin) rounded-[10px] border-border bg-popover p-3 shadow-lg data-[state=closed]:duration-110 data-[state=closed]:ease-[var(--ease-out)] data-[state=closed]:zoom-out-[0.96] data-[state=open]:duration-150 data-[state=open]:ease-[var(--ease-out)] data-[state=open]:zoom-in-[0.96]"
         >
           <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-muted-foreground">
+            <span className="text-xs font-medium text-muted-foreground">
               {pick(NEW_BOT_COPY.avatarPresets)}
             </span>
             <button
               type="button"
               onClick={handleShuffle}
-              className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium text-muted-foreground transition-[background-color,color,transform] duration-[100ms] ease-[var(--ease-out)] outline-none focus-visible:ring-1 focus-visible:ring-ring active:scale-[0.96] pointer-hover:bg-accent pointer-hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-[100ms] ease-[var(--ease-out)] outline-none focus-visible:ring-1 focus-visible:ring-ring active:scale-[0.96] pointer-hover:bg-accent pointer-hover:text-foreground"
             >
               <Shuffle aria-hidden="true" className="size-3" />
               <span>{pick(NEW_BOT_COPY.shuffle)}</span>

@@ -523,7 +523,7 @@ export function AutomationsView() {
             {totalPendingWaitsCount > 0 ? (
               <span
                 data-testid="automations-active-waits-summary"
-                className="inline-flex h-6 items-center gap-1.5 rounded-full bg-running-pill-bg px-2.5 text-2xs font-medium text-running tabular-nums"
+                className="inline-flex h-6 items-center gap-1.5 rounded-full bg-running-pill-bg px-2.5 text-xs font-medium text-running tabular-nums"
               >
                 <span
                   aria-hidden="true"
@@ -538,7 +538,7 @@ export function AutomationsView() {
               </span>
             ) : null}
             {recurringAutomations.length > 0 ? (
-              <span className="inline-flex h-6 items-center rounded-full border border-border bg-card px-2.5 text-2xs font-medium text-muted-foreground tabular-nums">
+              <span className="inline-flex h-6 items-center rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground tabular-nums">
                 {pick({
                   zh: `${recurringAutomations.length} 条周期规则`,
                   en: `${recurringAutomations.length} recurring rules`,
@@ -596,12 +596,12 @@ export function AutomationsView() {
                 </h2>
                 <span
                   data-testid="automations-waits-count"
-                  className="rounded-full bg-muted px-2 py-0.5 font-mono text-2xs text-muted-foreground tabular-nums"
+                  className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
                 >
                   {totalPendingWaitsCount}
                 </span>
               </div>
-              <span className="text-2xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {pick({
                   zh: '事件与定时等待',
                   en: 'Event & timer waits',
@@ -662,7 +662,7 @@ export function AutomationsView() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={cn(
-                            'inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] px-1.5 text-2xs font-medium whitespace-nowrap',
+                            'inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] px-1.5 text-xs font-medium whitespace-nowrap',
                             isTimerKind
                               ? 'bg-muted text-foreground'
                               : 'bg-running-pill-bg text-running',
@@ -685,7 +685,7 @@ export function AutomationsView() {
                               if (!wait.work_item_id) return;
                               overlaysActions.openDeckItem(wait.work_item_id);
                             }}
-                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
+                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
                           >
                             <span className="truncate">
                               {linkedWorkItemTitle}
@@ -798,7 +798,7 @@ export function AutomationsView() {
                         <span className="truncate text-sm font-medium text-foreground">
                           {waitAuto.name}
                         </span>
-                        <span className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 text-2xs font-medium text-muted-foreground">
+                        <span className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 text-xs font-medium text-muted-foreground">
                           <span
                             aria-hidden="true"
                             className={cn(
@@ -833,7 +833,7 @@ export function AutomationsView() {
                                 waitAuto.work_item_id,
                               );
                             }}
-                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
+                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
                           >
                             <span className="truncate">
                               {linkedWorkItemTitle}
@@ -936,7 +936,7 @@ export function AutomationsView() {
                         {automation.precheck_cmd && (
                           <span
                             title={automation.precheck_cmd}
-                            className="inline-flex h-5 max-w-[260px] items-center gap-1 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 font-mono text-2xs text-muted-foreground"
+                            className="inline-flex h-5 max-w-[260px] items-center gap-1 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 font-mono text-xs text-muted-foreground"
                           >
                             <Terminal className="size-2.5 shrink-0" />
                             <span className="truncate">
@@ -976,13 +976,13 @@ export function AutomationsView() {
                         </span>
                       )}
                       {isDone && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-diff-add-bg px-2 py-0.5 text-2xs font-medium text-diff-add-fg">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-diff-add-bg px-2 py-0.5 text-xs font-medium text-diff-add-fg">
                           <Check className="size-3" />
                           <span>{t('auto.justRan')}</span>
                         </span>
                       )}
                       {isFailed && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-2 py-0.5 text-2xs font-medium text-destructive">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive">
                           <AlertCircle className="size-3" />
                           <span>{pick({ zh: '失败', en: 'Failed' })}</span>
                         </span>

@@ -130,7 +130,7 @@ export function NewBotTemplateMenu({
                       className="size-[22px] shrink-0 rounded-[6px] object-cover ring-1 ring-foreground/10 ring-inset"
                     />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                     {pick(NEW_BOT_TEMPLATE_LABELS[tpl.key])}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">

@@ -324,7 +324,7 @@ export function AddDeviceModal({
               handleRoleSwitch('ui_client');
             }}
             className={cn(
-              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-sm font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'ui_client'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -340,7 +340,7 @@ export function AddDeviceModal({
               handleRoleSwitch('execution_node');
             }}
             className={cn(
-              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-sm font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'execution_node'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -470,7 +470,7 @@ export function AddDeviceModal({
               <span
                 data-testid="add-device-uri-text"
                 title={code?.uri}
-                className="block w-0 min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground select-all"
+                className="block w-0 min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground select-all"
               >
                 {code?.uri ?? 'ello://pair?v=1&...'}
               </span>

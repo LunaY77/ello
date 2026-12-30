@@ -85,7 +85,7 @@ export function UsageTrendCard({
           {readoutDay ? (
             <span
               data-testid="usage-trend-readout"
-              className="truncate font-mono text-2xs text-muted-foreground tabular-nums"
+              className="truncate font-mono text-xs text-muted-foreground tabular-nums"
             >
               {formatReadableDayLabel(readoutDay.date, locale)}
               {' · '}
@@ -109,7 +109,7 @@ export function UsageTrendCard({
               onMetricChange('cost');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-xs font-medium transition-colors duration-[120ms]',
               metric === 'cost'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -125,7 +125,7 @@ export function UsageTrendCard({
               onMetricChange('tokens');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-xs font-medium transition-colors duration-[120ms]',
               metric === 'tokens'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -267,7 +267,7 @@ export function UsageTrendCard({
 
       {/* 底部引擎图例 */}
       {sortedProviders.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {sortedProviders.map((prov) => (
             <span
               key={prov.harness}

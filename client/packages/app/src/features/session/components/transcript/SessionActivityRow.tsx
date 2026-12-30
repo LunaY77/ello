@@ -359,7 +359,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
     >
       <div
         className={cn(
-          'group/act relative flex min-h-[28px] items-center gap-1.5 rounded-[7px] py-0.5 text-[13.5px] leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
+          'group/act relative flex min-h-[28px] items-center gap-1.5 rounded-[7px] py-0.5 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
           nestedInRail ? '-mx-1.5 px-1.5' : '-mx-1.5 px-2',
         )}
       >
@@ -411,7 +411,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
         {isSwarmRunning ? (
           <span
             data-testid="activity-swarm-running"
-            className="pointer-events-none relative z-[2] ml-auto inline-flex shrink-0 items-center gap-1.5 pl-2 text-[11.5px] text-muted-foreground"
+            className="pointer-events-none relative z-[2] ml-auto inline-flex shrink-0 items-center gap-1.5 pl-2 text-xs text-muted-foreground"
           >
             <Breathing />
             <span>{pick({ zh: '运行中', en: 'Running' })}</span>
@@ -436,7 +436,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
                 />
               )}
               {timeLabel && (
-                <span className="text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums">
+                <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                   {timeLabel}
                 </span>
               )}
@@ -453,7 +453,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
         >
           <div
             data-testid="activity-drawer"
-            className="mt-1 mb-1.5 ml-6 rounded-[10px] bg-foreground/[0.035] px-3 py-2.5 text-[12.5px] leading-[1.55] text-muted-foreground dark:bg-foreground/[0.045]"
+            className="mt-1 mb-1.5 ml-6 rounded-[10px] bg-foreground/[0.035] px-3 py-2.5 text-sm leading-[1.55] text-muted-foreground dark:bg-foreground/[0.045]"
           >
             <div className="mb-0.5 font-medium text-foreground">
               {verbPrefix ? `${verbPrefix} ${displaySubject}` : displaySubject}
@@ -509,7 +509,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
         onClick={() => {
           setExpanded((prev) => !prev);
         }}
-        className="group/upd ello-press-subtle -mx-1.5 flex min-h-[28px] w-[calc(100%+12px)] cursor-pointer items-center gap-[7px] rounded-[7px] px-2 py-0.5 text-left text-[13.5px] leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04] focus-visible:outline-2 focus-visible:outline-ring"
+        className="group/upd ello-press-subtle -mx-1.5 flex min-h-[28px] w-[calc(100%+12px)] cursor-pointer items-center gap-[7px] rounded-[7px] px-2 py-0.5 text-left text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <UpdatesStackIcon />
         <span className="shrink-0 font-[550] text-foreground tabular-nums">
@@ -525,7 +525,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
         >
           {latestSummary}
         </span>
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1 pl-2 text-[11.5px] text-muted-foreground tabular-nums">
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1 pl-2 text-xs text-muted-foreground tabular-nums">
           <ChevronRight
             aria-hidden
             className={cn(

@@ -411,7 +411,7 @@ export function ConnectScreen({
                 <span className="shrink-0 text-[13px] font-medium text-foreground">
                   {pick({ zh: '本机服务', en: 'Local service' })}
                 </span>
-                <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                <span className="truncate font-mono text-xs text-muted-foreground">
                   {formatHostPort(local)}
                 </span>
               </span>
@@ -511,7 +511,7 @@ export function ConnectScreen({
               id={errorId}
               role="alert"
               data-testid="connect-error-banner"
-              className="security-surface flex items-center gap-2 rounded-[10px] border border-border px-3 py-2.5 text-[12.5px]"
+              className="security-surface flex items-center gap-2 rounded-[10px] border border-border px-3 py-2.5 text-sm"
             >
               <span
                 aria-hidden="true"
@@ -537,7 +537,7 @@ export function ConnectScreen({
               onClick={() => {
                 setManualOpen((prev) => !prev);
               }}
-              className="inline-flex items-center gap-1.5 self-start text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="inline-flex items-center gap-1.5 self-start text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               <ChevronRight
                 aria-hidden="true"
@@ -560,7 +560,7 @@ export function ConnectScreen({
                 className="flex flex-col gap-3 pt-3"
               >
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={urlId} className="text-[12.5px]">
+                  <Label htmlFor={urlId} className="text-sm">
                     {pick({ zh: '服务端地址', en: 'Server URL' })}
                   </Label>
                   <Input
@@ -580,7 +580,7 @@ export function ConnectScreen({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={tokenId} className="text-[12.5px]">
+                  <Label htmlFor={tokenId} className="text-sm">
                     {pick({ zh: '访问 Token', en: 'Access token' })}
                   </Label>
                   <Input

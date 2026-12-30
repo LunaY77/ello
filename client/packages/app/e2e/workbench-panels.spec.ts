@@ -91,9 +91,9 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await handDialog.getByTestId('handover-confirm-btn').click();
   await expect(handDialog).toBeHidden();
 
-  // Bot Overview -> About tab -> single-step hard delete confirmation
+  // Bot Profile -> Overview tab -> single-step hard delete confirmation
   await openBotOverview(page, 'QA Watch');
-  await page.getByTestId('bot-overview-tab-about').click();
+  await page.getByTestId('bot-header-tab-overview').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
   await expect(page.getByTestId('general-paused-switch')).toBeVisible();
   await page.getByTestId('open-delete-bot-btn').click();
@@ -104,7 +104,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
     confirmBox.getByRole('button', { name: '确认停用归档' }),
   ).toHaveCount(0);
   await confirmBox.getByTestId('confirm-delete-bot-btn').click();
-  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+  await expect(page.getByTestId('command-stage')).toBeVisible();
   await expect(botsSec.getByText('QA Watch')).toBeHidden();
 
   expect(failures).toEqual([]);
@@ -155,10 +155,13 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await page.getByTestId('chrome-new-session').click();
   await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
   await page.getByTestId('launcher-action-split-code').click();
+  // Collapse sidebar so right code pane widens >=560px (or use compact actions) and open Contents search
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
 
   // Verify sidebar footer does not render a Terminal button; open split Terminal tab via ⌘J / Ctrl+J
   await expect(
@@ -170,7 +173,10 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   const terminalSection = workspace.getByRole('region', { name: '终端' });
   await expect(terminalSection).toBeVisible();
 
-  await terminalSection.getByRole('button', { name: '水平分屏' }).click();
+  await terminalSection
+    .getByTestId('terminal-surface')
+    .click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /左右分屏/ }).click();
   await expect(
     terminalSection.locator('[data-split-mode="horizontal"]'),
   ).toBeVisible();
@@ -219,10 +225,10 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
     timeout: 15_000,
   });
 
-  // Zoom up to Bot overview and verify embedded Bot Config view
+  // Zoom up to Bot profile and verify embedded Bot Config view
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
-  await page.getByTestId('bot-overview-tab-about').click();
+  await page.getByTestId('bot-header-tab-overview').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
 
   // Open embedded Usage section via ⌘U / Ctrl+U -> Settings /settings/usage + real Go UsageReportResponse

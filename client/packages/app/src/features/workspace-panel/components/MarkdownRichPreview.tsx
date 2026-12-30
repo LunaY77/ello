@@ -197,7 +197,7 @@ function MermaidInteractiveCanvas({
                       x={midX}
                       y={isForwardAdjacent ? y - 8 : arcControlY}
                       textAnchor="middle"
-                      className="fill-muted-foreground text-[10px]"
+                      className="fill-muted-foreground text-2xs"
                     >
                       {edge.label}
                     </text>

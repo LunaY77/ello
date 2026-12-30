@@ -88,14 +88,12 @@ test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder
   await expect(botsSection.getByText('Dev Lead').first()).toBeVisible();
   await expect(botsSection.getByText('Researcher').first()).toBeVisible();
 
-  // 1. Create group #1 via home canvas "New folder" dialog
-  await page.getByTestId('live-all-bots-new-folder-btn').click();
-  const createDialog = page.getByTestId('live-all-bots-create-folder-dialog');
+  // 1. Create group #1 via sidebar "New folder" dialog
+  await page.getByTestId('chrome-create-folder').click();
+  const createDialog = page.getByTestId('chrome-create-folder-dialog');
   await expect(createDialog).toBeVisible();
-  await createDialog
-    .getByTestId('live-all-bots-folder-name-input')
-    .fill('工程研发');
-  await createDialog.getByTestId('live-all-bots-folder-name-submit').click();
+  await createDialog.getByTestId('chrome-folder-name-input').fill('工程研发');
+  await createDialog.getByTestId('chrome-folder-name-submit').click();
   await expect(createDialog).toBeHidden();
 
   const engGroup = botsSection
@@ -107,14 +105,12 @@ test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder
   const engId = engTestId.replace(/^chrome-bot-group-/, '');
   expect(engId).not.toBe('');
 
-  // 2. Create group #2 via home canvas "New folder" dialog
-  await page.getByTestId('live-all-bots-new-folder-btn').click();
-  const createDialog2 = page.getByTestId('live-all-bots-create-folder-dialog');
+  // 2. Create group #2 via sidebar "New folder" dialog
+  await page.getByTestId('chrome-create-folder').click();
+  const createDialog2 = page.getByTestId('chrome-create-folder-dialog');
   await expect(createDialog2).toBeVisible();
-  await createDialog2
-    .getByTestId('live-all-bots-folder-name-input')
-    .fill('日常运营');
-  await createDialog2.getByTestId('live-all-bots-folder-name-submit').click();
+  await createDialog2.getByTestId('chrome-folder-name-input').fill('日常运营');
+  await createDialog2.getByTestId('chrome-folder-name-submit').click();
   await expect(createDialog2).toBeHidden();
 
   const opsGroup = botsSection
@@ -123,9 +119,9 @@ test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder
     .first();
   await expect(opsGroup).toBeVisible();
 
-  // 3. Assign Dev Lead & Researcher to 工程研发 via Bot Overview -> About (General folder picker)
+  // 3. Assign Dev Lead & Researcher to 工程研发 via Bot Profile -> Overview (General folder picker)
   await openBotOverview(page, 'Dev Lead');
-  await page.getByTestId('bot-overview-tab-about').click();
+  await page.getByTestId('bot-header-tab-overview').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
   await page.getByTestId('general-folder-trigger').click();
   await page
@@ -140,7 +136,7 @@ test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder
   ).toBeVisible();
 
   await openBotOverview(page, 'Researcher');
-  await page.getByTestId('bot-overview-tab-about').click();
+  await page.getByTestId('bot-header-tab-overview').click();
   await page.getByTestId('general-folder-trigger').click();
   await page
     .getByTestId('general-folder-popover')
@@ -154,7 +150,7 @@ test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder
   const dailyBriefId = seeded.dailyBrief?.id ?? '';
   expect(dailyBriefId).not.toBe('');
   await openBotOverview(page, 'Daily Brief');
-  await page.getByTestId('bot-overview-tab-about').click();
+  await page.getByTestId('bot-header-tab-overview').click();
   await page.getByTestId('general-folder-trigger').click();
   await page
     .getByTestId('general-folder-popover')

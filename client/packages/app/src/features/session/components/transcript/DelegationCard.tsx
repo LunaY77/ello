@@ -329,7 +329,7 @@ const StreamRowInner = memo(function StreamRowInner({
     >
       <div
         className={cn(
-          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-[7px] px-2 text-[13.5px] leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
+          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-[7px] px-2 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
           isIncoming ? 'min-h-[30px]' : 'min-h-[28px] py-0.5',
         )}
       >
@@ -427,7 +427,7 @@ const StreamRowInner = memo(function StreamRowInner({
             />
           )}
           {timeLabel && (
-            <span className="text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
               {timeLabel}
             </span>
           )}
@@ -500,7 +500,7 @@ const StreamRowInner = memo(function StreamRowInner({
               <div
                 tabIndex={0}
                 data-testid="delegation-drawer-error"
-                className="overflow-x-auto rounded-[6px] bg-destructive/[0.06] px-2.5 py-1.5 font-mono text-[11.5px] whitespace-pre text-[var(--destructive)]"
+                className="overflow-x-auto rounded-[6px] bg-destructive/[0.06] px-2.5 py-1.5 font-mono text-xs whitespace-pre text-[var(--destructive)]"
               >
                 {refused
                   ? pick({
@@ -521,7 +521,7 @@ const StreamRowInner = memo(function StreamRowInner({
                   return (
                     <li
                       key={round.callId}
-                      className="text-[11.5px] text-muted-foreground"
+                      className="text-xs text-muted-foreground"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <CornerDownRight
@@ -579,7 +579,7 @@ const StreamRowInner = memo(function StreamRowInner({
             {subCount > 0 && (
               <span
                 data-testid="delegation-sub-count"
-                className="text-[11.5px] text-muted-foreground"
+                className="text-xs text-muted-foreground"
               >
                 {pick({
                   zh: `· 含 ${subCount} 项子执行`,

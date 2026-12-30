@@ -103,7 +103,7 @@ export function UsageBreakdownTable({
           {activeTab === 'bot' && sortedBots.length > 0 ? (
             <span
               data-testid="usage-breakdown-bot-count"
-              className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper px-1.5 font-mono text-2xs text-muted-foreground tabular-nums"
+              className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper px-1.5 font-mono text-xs text-muted-foreground tabular-nums"
             >
               {pick({
                 zh: `${sortedBots.length} 位`,
@@ -125,7 +125,7 @@ export function UsageBreakdownTable({
               onBreakdownTabChange('bot');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-xs font-medium transition-colors duration-[120ms]',
               activeTab === 'bot'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -142,7 +142,7 @@ export function UsageBreakdownTable({
                 onBreakdownTabChange('model');
               }}
               className={cn(
-                'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
+                'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-xs font-medium transition-colors duration-[120ms]',
                 activeTab === 'model'
                   ? 'bg-paper text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground',
@@ -159,7 +159,7 @@ export function UsageBreakdownTable({
               onBreakdownTabChange('day');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-xs font-medium transition-colors duration-[120ms]',
               activeTab === 'day'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -216,10 +216,10 @@ export function UsageBreakdownTable({
                     >
                       {pureName}
                     </span>
-                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                       {activityCountLabel}
                     </span>
-                    <div className="ml-auto flex shrink-0 items-baseline gap-2 font-mono text-2xs tabular-nums">
+                    <div className="ml-auto flex shrink-0 items-baseline gap-2 font-mono text-xs tabular-nums">
                       <span className="font-medium text-foreground">
                         {formatUsd(bot.costUsd)}
                       </span>
@@ -258,7 +258,7 @@ export function UsageBreakdownTable({
         >
           <table className="w-full table-fixed border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 bg-paper-inset">
-              <tr className="text-2xs text-muted-foreground">
+              <tr className="text-xs text-muted-foreground">
                 <th className="w-[24px] bg-paper-inset pr-1.5 pb-[7px] font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                   #
                 </th>
@@ -292,7 +292,7 @@ export function UsageBreakdownTable({
                         key={row.id}
                         className="border-b border-[var(--usage-inset-border)]/65 last:border-b-0"
                       >
-                        <td className="py-[7px] pr-1.5 align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pr-1.5 align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {idx + 1}
                         </td>
                         <td className="min-w-0 py-[7px] pr-2 align-top">
@@ -304,7 +304,7 @@ export function UsageBreakdownTable({
                             />
                             <span
                               title={row.model}
-                              className="min-w-0 truncate font-mono text-2xs text-foreground"
+                              className="min-w-0 truncate font-mono text-xs text-foreground"
                             >
                               {row.model}
                             </span>
@@ -319,7 +319,7 @@ export function UsageBreakdownTable({
                             />
                           </div>
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs tabular-nums">
                           {row.unpriced ? (
                             <span className="text-muted-foreground">
                               {t('usage.unpriced')}
@@ -330,10 +330,10 @@ export function UsageBreakdownTable({
                             </span>
                           )}
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {row.unpriced && isCost ? '—' : formatShare(share)}
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {formatTokenCount(row.totalTokens)}
                         </td>
                       </tr>
@@ -350,11 +350,11 @@ export function UsageBreakdownTable({
                         key={day.date}
                         className="border-b border-[var(--usage-inset-border)]/65 last:border-b-0"
                       >
-                        <td className="py-[7px] pr-1.5 align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pr-1.5 align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {idx + 1}
                         </td>
                         <td className="min-w-0 py-[7px] pr-2 align-top">
-                          <div className="truncate font-mono text-2xs text-foreground">
+                          <div className="truncate font-mono text-xs text-foreground">
                             {day.date}
                           </div>
                           <div className="mt-1 h-[2.5px] w-full max-w-[180px] overflow-hidden rounded-full bg-[var(--usage-track-bg)]">
@@ -367,13 +367,13 @@ export function UsageBreakdownTable({
                             />
                           </div>
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs font-medium text-foreground tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs font-medium text-foreground tabular-nums">
                           {formatUsd(day.costUsd)}
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {formatShare(share)}
                         </td>
-                        <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="py-[7px] pl-2 text-right align-top font-mono text-xs text-muted-foreground tabular-nums">
                           {formatTokenCount(day.tokens)}
                         </td>
                       </tr>

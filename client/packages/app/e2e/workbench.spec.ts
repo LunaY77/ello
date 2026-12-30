@@ -63,7 +63,7 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+  await expect(page.getByTestId('command-stage')).toBeVisible();
   await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
   await expect(page.getByTestId('chrome-topbar')).toBeVisible();
   const botsSection = page.getByTestId('chrome-bots-section');
@@ -233,7 +233,7 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   // Zoom up to Bot overview -> Persona & Memory tab -> SOUL.md preview & source editor
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
-  await page.getByTestId('bot-overview-tab-memory').click();
+  await page.getByTestId('bot-header-tab-memory').click();
   await expect(page.getByTestId('bot-config-section-memory')).toBeVisible();
   await page.getByTestId('memory-file-soul').click();
   await page.getByTestId('soul-mode-source').click();

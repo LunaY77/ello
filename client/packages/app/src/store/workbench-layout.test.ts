@@ -7,6 +7,7 @@ import {
   computePaneRects,
   countPanes,
   createSinglePaneLayout,
+  DEFAULT_PRIMARY_SPLIT_RATIO,
   DEFAULT_SPLIT_RATIO,
   findGroupByTab,
   isSingleSessionOnly,
@@ -174,7 +175,7 @@ describe('workbench-layout pure binary split tree engine', () => {
     expect(t1.type).toBe('split');
     if (t1.type === 'split') {
       expect(t1.dir).toBe('row');
-      expect(t1.ratio).toBe(DEFAULT_SPLIT_RATIO);
+      expect(t1.ratio).toBe(DEFAULT_PRIMARY_SPLIT_RATIO);
       expect(t1.a).toEqual({
         type: 'group',
         id: 'g-1',

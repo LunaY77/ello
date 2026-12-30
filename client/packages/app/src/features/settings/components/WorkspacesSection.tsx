@@ -122,11 +122,11 @@ function ProjectWorktreesPanel({
                   <span className="truncate font-medium text-foreground">
                     {wt.display_name || wt.branch}
                   </span>
-                  <span className="rounded-[5px] border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  <span className="rounded-[5px] border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                     {wt.branch}
                   </span>
                   {wt.is_primary && (
-                    <span className="rounded-[5px] bg-accent px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                    <span className="rounded-[5px] bg-accent px-1.5 py-0.5 text-2xs font-medium text-foreground">
                       {pick({ zh: '主目录', en: 'Primary' })}
                     </span>
                   )}
@@ -239,7 +239,7 @@ function WorkspaceRow({
                 {project.name}
               </span>
               {project.default_branch && (
-                <span className="rounded-[5px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                <span className="rounded-[5px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                   {project.default_branch}
                 </span>
               )}
