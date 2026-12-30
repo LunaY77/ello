@@ -1129,6 +1129,67 @@ type ResolvedModelSelection struct {
 	Folded       bool
 }
 
+// FoldModelEffortSuffix strips a trailing AGY effort suffix (`-low`, `-medium`,
+// `-high`, `-xhigh`) without enforcing a live model pool. Used as the offline
+// syntax fallback when no discovered or injected AGY model pool is available.
+func FoldModelEffortSuffix(
+	requestedModel, effort string,
+	effortExplicit bool,
+) ResolvedModelSelection {
+	reqModel := strings.TrimSpace(requestedModel)
+	reqEffort := strings.ToLower(strings.TrimSpace(effort))
+	if reqModel == "" {
+		return ResolvedModelSelection{Effort: reqEffort}
+	}
+	if baseCandidate, suffix, ok := splitTrailingModelEffortSuffix(reqModel); ok {
+		eff := suffix
+		if effortExplicit && reqEffort != "" {
+			eff = reqEffort
+		}
+		return ResolvedModelSelection{
+			Model:        baseCandidate,
+			Effort:       eff,
+			SuffixEffort: suffix,
+			Folded:       true,
+		}
+	}
+	return ResolvedModelSelection{
+		Model:  reqModel,
+		Effort: reqEffort,
+	}
+}
+
+// DiscoverModelPool returns the cached dynamically discovered AGY model pool
+// when fresh, or triggers a singleflight-coalesced bounded isolated probe when
+// live probing is enabled and the circuit breaker is closed. Returns (nil, false)
+// in offline / unseeded / probe-disabled environments where no real model pool
+// is available.
+func (a *Adapter) DiscoverModelPool(ctx context.Context) ([]core.ModelCapabilitySchema, bool) {
+	if a == nil {
+		return nil, false
+	}
+	if a.probeCache != nil {
+		if snap, ok := a.probeCache.get(a.currentTime()); ok && len(snap.models) > 0 {
+			return snap.models, true
+		}
+	}
+	if !a.liveProbeEnabled || a.Breaker.IsOpen() {
+		return nil, false
+	}
+	const controlPlaneProbeTimeout = 12 * time.Second
+	probeCtx := ctx
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > controlPlaneProbeTimeout {
+		var cancel context.CancelFunc
+		probeCtx, cancel = context.WithTimeout(ctx, controlPlaneProbeTimeout)
+		defer cancel()
+	}
+	snap := a.resolveAgyDiscovery(probeCtx, false)
+	if len(snap.models) > 0 {
+		return snap.models, true
+	}
+	return nil, false
+}
+
 // ResolveModelInSchemas resolves requestedModel against a slice of AGY
 // ModelCapabilitySchema entries, folding trailing `-low`/`-medium`/`-high`/`-xhigh`
 // suffixes when the base family exists and failing fast with HTTP 422

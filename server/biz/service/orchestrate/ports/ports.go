@@ -152,11 +152,30 @@ type RunSchedulerPort interface {
 	ReacquireLLMSlot(ctx context.Context, runID, eventID string, messageCount int) error
 }
 
+// NormalizedSessionModel captures a write-time normalized session model
+// override and effective effort (for example, AGY `-low`/`-high` folding).
+type NormalizedSessionModel struct {
+	Model  string
+	Effort string
+	Folded bool
+}
+
 // ModelPoolValidator verifies that a requested session-level model override
 // belongs to the owner's configured model pool for the target harness without
 // modifying Bot global defaults.
 type ModelPoolValidator interface {
 	ValidateSessionModel(ctx context.Context, harnessID, model string) error
+}
+
+// ModelPoolNormalizer is optionally implemented by a ModelPoolValidator to
+// return write-time normalized `(model, effort)` pairs (such as folded AGY
+// suffix variants) so delegated sessions persist canonical model/effort fields.
+type ModelPoolNormalizer interface {
+	NormalizeSessionModel(
+		ctx context.Context,
+		harnessID, model, effort string,
+		effortExplicit bool,
+	) (NormalizedSessionModel, error)
 }
 
 // WorkItemStatusRecorder appends a Bot-to-Bot status update as a timeline

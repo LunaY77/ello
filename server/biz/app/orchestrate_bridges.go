@@ -22,7 +22,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	"github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -417,29 +416,51 @@ type harnessModelPoolValidator struct {
 	registry *harnesssvc.Registry
 }
 
-var _ ports.ModelPoolValidator = (*harnessModelPoolValidator)(nil)
+var (
+	_ ports.ModelPoolValidator  = (*harnessModelPoolValidator)(nil)
+	_ ports.ModelPoolNormalizer = (*harnessModelPoolValidator)(nil)
+)
 
 // ValidateSessionModel checks whether modelName belongs to the configured
 // model pool for harnessID. For AGY, trailing effort suffixes (-low, -medium,
 // -high, -xhigh) are folded against discovered base families before validation
 // and unknown models fail fast with HTTP 422 listing available model IDs.
 func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, harnessID, modelName string) error {
-	if v == nil || v.registry == nil || strings.TrimSpace(modelName) == "" {
-		return nil
+	_, err := v.NormalizeSessionModel(ctx, harnessID, modelName, "", false)
+	return err
+}
+
+// NormalizeSessionModel folds trailing AGY effort suffixes and validates the
+// requested model against the target harness's discovered model pool.
+func (v *harnessModelPoolValidator) NormalizeSessionModel(
+	ctx context.Context,
+	harnessID, modelName, effort string,
+	effortExplicit bool,
+) (ports.NormalizedSessionModel, error) {
+	wantModel := strings.TrimSpace(modelName)
+	wantEffort := strings.ToLower(strings.TrimSpace(effort))
+	if v == nil || v.registry == nil || wantModel == "" {
+		return ports.NormalizedSessionModel{Model: wantModel, Effort: wantEffort}, nil
 	}
 	targetHarness := sse.NormalizeHarnessID(harnessID)
+	if targetHarness == sse.HarnessAgy {
+		resolved, err := v.registry.NormalizeAndValidateModel(ctx, string(targetHarness), wantModel, wantEffort, effortExplicit)
+		if err != nil {
+			return ports.NormalizedSessionModel{}, err
+		}
+		return ports.NormalizedSessionModel{
+			Model:  resolved.Model,
+			Effort: resolved.Effort,
+			Folded: resolved.Folded,
+		}, nil
+	}
 	list, err := v.registry.ListHarnesses(ctx)
 	if err != nil {
-		return err
+		return ports.NormalizedSessionModel{}, err
 	}
-	wantModel := strings.TrimSpace(modelName)
 	for _, h := range list.Items {
 		if h.HarnessID != targetHarness {
 			continue
-		}
-		if targetHarness == sse.HarnessAgy && len(h.Models) > 0 {
-			_, resolveErr := agy.ResolveModelInSchemas(wantModel, "", false, h.Models)
-			return resolveErr
 		}
 		available := make([]string, 0, len(h.Models))
 		for _, m := range h.Models {
@@ -448,7 +469,7 @@ func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, ha
 				available = append(available, id)
 			}
 			if strings.EqualFold(id, wantModel) {
-				return nil
+				return ports.NormalizedSessionModel{Model: id, Effort: wantEffort}, nil
 			}
 		}
 		details := map[string]string{
@@ -465,9 +486,9 @@ func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, ha
 				WithMessage(fmt.Sprintf("Model %q is not in the configured model pool for harness %q; available models: %s.", wantModel, targetHarness, availStr)).
 				WithHint(fmt.Sprintf("Choose one of the available %s models: %s.", targetHarness, availStr))
 		}
-		return appErr.WithDetails(details)
+		return ports.NormalizedSessionModel{}, appErr.WithDetails(details)
 	}
-	return errno.ValidationError.WithMessage(
+	return ports.NormalizedSessionModel{}, errno.ValidationError.WithMessage(
 		fmt.Sprintf("Harness %q is not registered.", harnessID),
 	)
 }

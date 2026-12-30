@@ -706,6 +706,11 @@ export const useNavCanGoBack = () =>
 export const useNavCanGoForward = () =>
   useNavHistoryStore((state) => canStepForward(state, state.liveCatalog));
 
+export const useNavCurrentPath = (): string | null =>
+  useNavHistoryStore((state) =>
+    state.index >= 0 ? (state.entries[state.index] ?? null) : null,
+  );
+
 export const useNavHistoryActions = () =>
   useNavHistoryStore((state) => state.actions);
 

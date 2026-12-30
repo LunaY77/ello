@@ -324,6 +324,20 @@ func initBotAndSessionAndHarness(
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
 		BotOfferCreator: &botOfferCreatorAdapter{bundle: b, db: pair},
+		ModelNormalizer: func(normCtx context.Context, harnessID, modelName, effort string, effortExplicit bool) (sessionsvc.NormalizedModelSelection, error) {
+			if b.harnessRegistry == nil {
+				return sessionsvc.NormalizedModelSelection{Model: modelName, Effort: effort}, nil
+			}
+			res, err := b.harnessRegistry.NormalizeAndValidateModel(normCtx, harnessID, modelName, effort, effortExplicit)
+			if err != nil {
+				return sessionsvc.NormalizedModelSelection{}, err
+			}
+			return sessionsvc.NormalizedModelSelection{
+				Model:  res.Model,
+				Effort: res.Effort,
+				Folded: res.Folded,
+			}, nil
+		},
 		OnSessionTerminated: func(sessionID string) {
 			if b.harnessRegistry != nil {
 				b.harnessRegistry.RevokeSession(sessionID, true)
@@ -345,6 +359,20 @@ func initBotAndSessionAndHarness(
 	b.activityPub = actPub
 	b.workItemSvc.SetActivityPublisher(actPub)
 	b.botSvc.SetRunCanceller(sessSvc.CancelSessionRun)
+	b.botSvc.SetModelNormalizer(func(normCtx context.Context, harnessID, modelName, effort string, effortExplicit bool) (botsvc.NormalizedModelSelection, error) {
+		if b.harnessRegistry == nil {
+			return botsvc.NormalizedModelSelection{Model: modelName, Effort: effort}, nil
+		}
+		res, err := b.harnessRegistry.NormalizeAndValidateModel(normCtx, harnessID, modelName, effort, effortExplicit)
+		if err != nil {
+			return botsvc.NormalizedModelSelection{}, err
+		}
+		return botsvc.NormalizedModelSelection{
+			Model:  res.Model,
+			Effort: res.Effort,
+			Folded: res.Folded,
+		}, nil
+	})
 	b.botSvc.SetSessionInvalidator(func(botID string) {
 		if b.harnessRegistry != nil {
 			b.harnessRegistry.RevokeBot(botID, true)

@@ -277,7 +277,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     const card = await screen.findByTestId('in-session-decision-card');
     expect(within(card).getByTestId('decision-card-status')).toHaveTextContent(
-      '等你处理',
+      '等你拍板',
     );
     expect(within(card).getByText('选择发布基线策略？')).toBeInTheDocument();
     expect(screen.queryByTestId('approval-call-card')).toBeNull();
@@ -460,7 +460,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const decisionCard = await screen.findByTestId('in-session-decision-card');
     expect(
       within(decisionCard).getByTestId('decision-card-status'),
-    ).toHaveTextContent('等你处理');
+    ).toHaveTextContent('等你拍板');
     expect(decisionCard).toHaveTextContent(
       '演示前 3 项已跑通。接下来想体验哪个功能？',
     );

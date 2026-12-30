@@ -325,7 +325,7 @@ export function formatDeckStatusLabel(
 ): string {
   switch (status) {
     case 'needs_you':
-      return locale === 'en' ? 'Needs you' : '等你处理';
+      return locale === 'en' ? 'Needs you' : '等你拍板';
     case 'in_progress':
       return locale === 'en' ? 'In progress' : '进行中';
     case 'waiting':

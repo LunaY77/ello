@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   StrictMode,
@@ -2337,5 +2343,74 @@ describe('SplitWorkbench components', () => {
     expect(screen.getByTestId('inline-term-port')).toHaveTextContent(
       'localhost:5173',
     );
+
+    // Pane tab omits slow text color transition to eliminate light/dark theme toggle ghosts
+    expect(screen.getByTestId(`pane-tab-${TERM_ID}`).className).not.toContain(
+      'transition-colors',
+    );
+  });
+
+  it('hosts linked WorkItem chip inside the 36px pane header with truncation and click handling', async () => {
+    const user = userEvent.setup();
+    const onSelectWorkItem = vi.fn();
+    const layout: LayoutNode = {
+      type: 'split',
+      id: 's-wi',
+      dir: 'row',
+      ratio: 0.55,
+      a: {
+        type: 'group',
+        id: 'g-chat-wi',
+        tabs: [SESSION_ID],
+        active: SESSION_ID,
+      },
+      b: { type: 'group', id: 'g-code-wi', tabs: [FILE_ID], active: FILE_ID },
+    };
+    const tabs: Record<string, SplitWorkbenchTab> = {
+      [SESSION_ID]: {
+        id: SESSION_ID,
+        kind: 'session',
+        title: '会话',
+        linkedWorkItems: [
+          {
+            id: 'wi_split_1',
+            title: '超长关联工作项标题验证截断不撑高 36px 面板头部',
+            status: 'in_progress',
+            onSelect: onSelectWorkItem,
+          },
+          {
+            id: 'wi_split_2',
+            title: '次要关联工作项',
+            status: 'waiting',
+            onSelect: vi.fn(),
+          },
+        ],
+      },
+      [FILE_ID]: {
+        id: FILE_ID,
+        kind: 'file',
+        title: 'App.tsx',
+      },
+    };
+
+    renderWithTooltip(
+      <div className="h-[720px] w-[1280px]">
+        <SplitWorkbenchCanvas
+          layout={layout}
+          onLayoutChange={vi.fn()}
+          tabs={tabs}
+          protectedSessionTabId={SESSION_ID}
+          renderTabContent={(tab) => <div>{tab.id}</div>}
+        />
+      </div>,
+    );
+
+    const chatHeader = screen.getByTestId('pane-header-g-chat-wi');
+    expect(chatHeader).toHaveClass('h-9');
+    const chip = within(chatHeader).getByTestId('pane-header-work-item');
+    expect(chip).toHaveAttribute('data-work-item-id', 'wi_split_1');
+    expect(chip).toHaveTextContent('+1');
+    await user.click(chip);
+    expect(onSelectWorkItem).toHaveBeenCalledTimes(1);
   });
 });

@@ -60,7 +60,7 @@ describe('Approvals/InSessionDecision', () => {
     );
 
     expect(screen.getByTestId('decision-card-status')).toHaveTextContent(
-      '等你处理',
+      '等你拍板',
     );
     expect(screen.getByTestId('decision-card-task-chip')).toHaveTextContent(
       '12 月发布范围',

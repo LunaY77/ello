@@ -53,6 +53,7 @@ import {
   ChromeLiveApiContext,
   LiveAppSidebar,
   LiveTopBar,
+  type TopBarSessionWorkItem,
 } from '@/components/layouts/chrome';
 import {
   LiveProviderQuota,
@@ -75,6 +76,7 @@ import {
   useSession,
   useSessions,
   useShell,
+  useWorkItems,
   useWorktreePorts,
   useWorktreeTerminals,
 } from '@/features/connection';
@@ -157,7 +159,7 @@ import {
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
-import { countPanes } from '@/store/workbench-layout';
+import { countPanes, isSingleSessionOnly } from '@/store/workbench-layout';
 import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 import { cn } from '@/utils/cn';
 
@@ -1519,6 +1521,7 @@ export default function RootRoute() {
         spaceKey={keptSpaceKey}
         botId={keptParsedSpace.id}
         sessionId={keptSessionId}
+        hideInnerTasksBar
         onCreateTab={handleCreateSpaceTab}
       />
     ) : null;
@@ -1560,6 +1563,75 @@ export default function RootRoute() {
     const layout = activeSpace.layoutsBySessionId[routeSessionId];
     return layout ? countPanes(layout) : 1;
   }, [activeSpace, routeSessionId, showingForegroundSession]);
+
+  const rootWorkItemsQuery = useWorkItems(
+    { limit: 100 },
+    showingForegroundSession,
+  );
+
+  const hasOuterPaneHeader = useMemo(() => {
+    if (!showingForegroundSession || !activeSpace || !routeSessionId) {
+      return false;
+    }
+    const layout = activeSpace.layoutsBySessionId[routeSessionId];
+    return layout ? !isSingleSessionOnly(layout) : false;
+  }, [activeSpace, routeSessionId, showingForegroundSession]);
+
+  const singlePaneTopBarWorkItemChip =
+    useMemo<TopBarSessionWorkItem | null>(() => {
+      if (!showingForegroundSession || !routeSessionId || hasOuterPaneHeader) {
+        return null;
+      }
+      const matched = rootWorkItemsQuery.items.filter(
+        (wi) =>
+          wi.session_id === routeSessionId ||
+          wi.source?.session_id === routeSessionId,
+      );
+      if (matched.length === 0) return null;
+      const statusRank = (status: TopBarSessionWorkItem['status']) => {
+        switch (status) {
+          case 'needs_you':
+            return 0;
+          case 'in_progress':
+            return 1;
+          case 'waiting':
+            return 2;
+          case 'done':
+            return 3;
+          case 'cancelled':
+            return 4;
+        }
+      };
+      const normalized = matched
+        .map((wi) => {
+          const status: TopBarSessionWorkItem['status'] =
+            wi.status === 'done' || wi.status === 'cancelled'
+              ? wi.status
+              : wi.status === 'needs_you' || wi.pending_inbox_count > 0
+                ? 'needs_you'
+                : wi.status === 'in_progress'
+                  ? 'in_progress'
+                  : 'waiting';
+          return { wi, status };
+        })
+        .sort((a, b) => statusRank(a.status) - statusRank(b.status));
+      const primary = normalized[0];
+      if (!primary) return null;
+      return {
+        id: primary.wi.id,
+        title: primary.wi.title,
+        status: primary.status,
+        extraCount: normalized.length > 1 ? normalized.length - 1 : 0,
+        onSelect: () => {
+          getOverlaysActions().openDeckItem(primary.wi.id);
+        },
+      };
+    }, [
+      hasOuterPaneHeader,
+      rootWorkItemsQuery.items,
+      routeSessionId,
+      showingForegroundSession,
+    ]);
 
   const activeProviderId =
     resolvedForegroundSession?.harness_id ??
@@ -1715,6 +1787,7 @@ export default function RootRoute() {
                 activeRunCount={totalActiveRunCount}
                 actionsSlot={topBarActionsSlot}
                 sessionMenuItems={topBarSessionMenuItems}
+                sessionWorkItemChip={singlePaneTopBarWorkItemChip}
                 onNewTask={routeKind === 'home' ? handleOpenNewTask : undefined}
                 onNewTab={
                   routeKind === 'session' || routeKind === 'new'

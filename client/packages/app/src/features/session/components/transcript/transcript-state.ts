@@ -370,3 +370,102 @@ export function resolveAuthRequiredFailure(
     reason: latestAuthStreamError.message || null,
   };
 }
+
+const AWAITING_COMMAND_ARG_KEYS = [
+  'command',
+  'cmd',
+  'script',
+  'file_path',
+  'path',
+  'url',
+  'query',
+  'task',
+  'text',
+] as const;
+
+const TRUNCATED_JSON_OBJECT_RE = /^\{\s*"/;
+
+function decodePartialJsonStringValue(raw: string): string {
+  return raw
+    .replace(/\\$/g, '')
+    .replace(/\\(["\\/bfnrt])/g, (_match, ch: string) => {
+      switch (ch) {
+        case '"':
+          return '"';
+        case '\\':
+          return '\\';
+        case '/':
+          return '/';
+        case 'b':
+          return '\b';
+        case 'f':
+          return '\f';
+        case 'n':
+          return ' ';
+        case 'r':
+          return ' ';
+        case 't':
+          return ' ';
+        default:
+          return ch;
+      }
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractTruncatedJsonCommandArg(raw: string): string | null {
+  for (const key of AWAITING_COMMAND_ARG_KEYS) {
+    const match = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(
+      raw,
+    );
+    if (match?.[1] !== undefined) {
+      const decoded = decodePartialJsonStringValue(match[1]);
+      if (decoded) return decoded;
+    }
+  }
+  return null;
+}
+
+/**
+ * 提取挂起审批工具的单行干净摘要：
+ * - 当 `args` 为完整 JSON 对象字符串时先 `JSON.parse` 还原转义字符，再按优先键提取真实命令/路径；
+ * - 当 `args` 为流式未闭合截断的 JSON 对象串（以 `{"` 开头且 `JSON.parse` 失败）时，轻量提取优先键字符串前缀或回退工具名，绝不裸露 `{"command":`；
+ * - 普通非 JSON 文本（含 `{ cmd1; cmd2; }` 复合 shell 命令）安全压缩空白后原样保留。
+ */
+export function formatAwaitingCommandSummary(
+  tool: string,
+  args: unknown,
+): string {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof args === 'string') {
+    const trimmed = args.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          obj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        if (TRUNCATED_JSON_OBJECT_RE.test(trimmed)) {
+          return extractTruncatedJsonCommandArg(trimmed) ?? tool;
+        }
+      }
+    }
+    if (!obj) {
+      const cleaned = trimmed.replace(/\s+/g, ' ');
+      if (cleaned) return cleaned;
+    }
+  } else if (args && typeof args === 'object' && !Array.isArray(args)) {
+    obj = args as Record<string, unknown>;
+  }
+  if (obj) {
+    for (const key of AWAITING_COMMAND_ARG_KEYS) {
+      const value = obj[key];
+      if (typeof value === 'string' && value.trim()) {
+        return value.replace(/\s+/g, ' ').trim();
+      }
+    }
+  }
+  return tool;
+}

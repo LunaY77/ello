@@ -527,7 +527,7 @@ function LeafPane({
                       }
                     }}
                     className={cn(
-                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-sm text-xs transition-colors duration-[180ms] ease-[var(--ease-tab)] select-none',
+                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-sm text-xs transition-[background-color] duration-[120ms] ease-[var(--ease-out)] select-none',
                       isSelected
                         ? group.tabs.length > 1
                           ? 'bg-accent text-foreground'
@@ -615,11 +615,56 @@ function LeafPane({
               ) : null}
             </div>
 
-            {/* 单行 36px 面板头右侧按需扩展区：委派来源回跳芯片、常驻预览就绪微标、终端活跃端口胶囊 */}
-            {(activeTab?.delegationParent ||
+            {/* 单行 36px 面板头右侧按需扩展区：关联工作项芯片、委派来源回跳芯片、常驻预览就绪微标、终端活跃端口胶囊 */}
+            {((activeTab?.linkedWorkItems &&
+              activeTab.linkedWorkItems.length > 0) ||
+              activeTab?.delegationParent ||
               activeTab?.previewReady ||
               activeTab?.headerActions) && (
               <div className="flex shrink-0 items-center gap-1.5">
+                {activeTab.linkedWorkItems &&
+                activeTab.linkedWorkItems.length > 0
+                  ? (() => {
+                      const primary = activeTab.linkedWorkItems[0];
+                      if (!primary) return null;
+                      const extraCount = activeTab.linkedWorkItems.length - 1;
+                      const dotClass =
+                        primary.status === 'needs_you'
+                          ? 'bg-warning-dot'
+                          : primary.status === 'in_progress'
+                            ? 'bg-running'
+                            : primary.status === 'done'
+                              ? 'bg-success'
+                              : 'bg-muted-foreground';
+                      return (
+                        <button
+                          type="button"
+                          data-testid="pane-header-work-item"
+                          data-work-item-id={primary.id}
+                          title={primary.title}
+                          onClick={primary.onSelect}
+                          className="ello-press inline-flex h-6 max-w-[168px] shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-border-subtle bg-secondary/60 px-2 text-xs font-medium text-foreground transition-[background-color] duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'size-[6px] shrink-0 rounded-full',
+                              dotClass,
+                            )}
+                          />
+                          <span className="min-w-0 truncate">
+                            {primary.title}
+                          </span>
+                          {extraCount > 0 ? (
+                            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                              +{String(extraCount)}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })()
+                  : null}
+
                 {activeTab.delegationParent ? (
                   <button
                     type="button"
@@ -2954,7 +2999,7 @@ export function SplitWorkbenchCanvas({
                           key={tabId}
                           data-testid={`narrow-overlay-tab-${tabId}`}
                           className={cn(
-                            'flex h-7 max-w-[200px] shrink-0 items-center rounded-md text-xs transition-colors duration-[150ms] ease-[var(--ease-out)]',
+                            'flex h-7 max-w-[200px] shrink-0 items-center rounded-md text-xs transition-[background-color] duration-[120ms] ease-[var(--ease-out)]',
                             isSelected
                               ? 'bg-accent text-foreground'
                               : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',

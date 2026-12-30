@@ -1577,7 +1577,7 @@ export function AppSidebar({
                     <button
                       type="button"
                       onClick={onCreateBot}
-                      className="ello-press shrink-0 rounded-[var(--r-sm)] px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-foreground hover:bg-accent"
+                      className="ello-press shrink-0 rounded-[var(--r-sm)] px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground hover:bg-accent"
                     >
                       {createBotLabel}
                     </button>

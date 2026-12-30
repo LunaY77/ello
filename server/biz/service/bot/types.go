@@ -218,6 +218,23 @@ type DeleteBotResult struct {
 // ForceStop resets a Bot's Home Chat.
 type RunCanceller func(ctx context.Context, sessionID string) error
 
+// NormalizedModelSelection holds the normalized model ID and effective effort
+// returned by a control-plane ModelNormalizer (e.g. folding AGY `-low`/`-high`
+// suffixes and validating against the discovered AGY model pool).
+type NormalizedModelSelection struct {
+	Model  string
+	Effort string
+	Folded bool
+}
+
+// ModelNormalizer normalizes and validates a model identifier for harnessID at
+// control-plane write time before committing to SQLite.
+type ModelNormalizer func(
+	ctx context.Context,
+	harnessID, model, effort string,
+	effortExplicit bool,
+) (NormalizedModelSelection, error)
+
 // HomeSessionResetInput configures atomic rotation of a Bot's Home Chat.
 type HomeSessionResetInput struct {
 	ExpectedRevision *int64

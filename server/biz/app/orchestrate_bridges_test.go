@@ -1808,4 +1808,14 @@ func TestHarnessModelPoolValidatorAGYSuffixFoldingAnd422(t *testing.T) {
 	if !strings.Contains(appErr.Detail(), "claude-sonnet-5-5") || !strings.Contains(appErr.Hint(), "gemini-4-helium") || !strings.Contains(appErr.Details()["available_models"], "claude-sonnet-5-5") {
 		t.Fatalf("expected available AGY models in detail/hint/details, got detail=%q hint=%q details=%+v", appErr.Detail(), appErr.Hint(), appErr.Details())
 	}
+
+	// NormalizeSessionModel folds model+effort when effort is not explicit, and preserves explicit effort.
+	normFolded, err := validator.NormalizeSessionModel(ctx, "agy", "claude-sonnet-5-5-high", "", false)
+	if err != nil || !normFolded.Folded || normFolded.Model != "claude-sonnet-5-5" || normFolded.Effort != "high" {
+		t.Fatalf("NormalizeSessionModel(implicit) = %+v err=%v, want model=claude-sonnet-5-5 effort=high folded=true", normFolded, err)
+	}
+	normExplicit, err := validator.NormalizeSessionModel(ctx, "agy", "claude-sonnet-5-5-high", "low", true)
+	if err != nil || !normExplicit.Folded || normExplicit.Model != "claude-sonnet-5-5" || normExplicit.Effort != "low" {
+		t.Fatalf("NormalizeSessionModel(explicit) = %+v err=%v, want model=claude-sonnet-5-5 effort=low folded=true", normExplicit, err)
+	}
 }

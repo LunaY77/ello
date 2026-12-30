@@ -148,7 +148,7 @@ func validateBotCreateOfferRequest(req BotCreateOfferRequest) (validatedOfferFie
 	}
 	permMode := strings.TrimSpace(req.DefaultPermissionMode)
 	if permMode == "" {
-		permMode = "accept_edits"
+		permMode = "inherit"
 	} else if _, ok := validOfferPermissionModes[permMode]; !ok {
 		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_permission_mode %q.", req.DefaultPermissionMode))
 	}
@@ -495,9 +495,22 @@ func (s *Service) buildOfferProposal(
 		botDefaultModel = botRow.DefaultModel
 	}
 	inheritedHarness := resolveOfferHarness(validated.harness, botDefaultHarness, sessionHarness)
-	inheritedModel := req.DefaultModel
+	inheritedModel := trimOptionalPtr(req.DefaultModel)
 	if inheritedModel == nil && validated.harness == nil {
-		inheritedModel = botDefaultModel
+		inheritedModel = trimOptionalPtr(botDefaultModel)
+	}
+	effort := validated.effort
+	if inheritedHarness == sse.HarnessAgy && inheritedModel != nil {
+		effortExplicit := strings.TrimSpace(req.DefaultEffort) != ""
+		resolved, mErr := s.normalizeHarnessModel(ctx, string(inheritedHarness), *inheritedModel, req.DefaultEffort, effortExplicit)
+		if mErr != nil {
+			return "", BotCreateOfferProposal{}, mErr
+		}
+		mCopy := resolved.Model
+		inheritedModel = &mCopy
+		if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+			effort = resolved.Effort
+		}
 	}
 	projectIDs, err := s.resolveProjectRefs(ctx, req.ProjectIDs)
 	if err != nil {
@@ -513,8 +526,8 @@ func (s *Service) buildOfferProposal(
 		AvatarRef:             trimOptionalPtr(req.AvatarRef),
 		InitialSoul:           strings.TrimSpace(req.InitialSoul),
 		DefaultHarnessID:      inheritedHarness,
-		DefaultModel:          trimOptionalPtr(inheritedModel),
-		DefaultEffort:         validated.effort,
+		DefaultModel:          inheritedModel,
+		DefaultEffort:         effort,
 		DefaultFast:           req.DefaultFast,
 		DefaultPermissionMode: validated.permissionMode,
 		ProjectIDs:            projectIDs,

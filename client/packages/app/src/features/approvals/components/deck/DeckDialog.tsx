@@ -84,6 +84,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { InlineCodeText } from '@/components/ui/inline-code-text';
 import {
   Popover,
   PopoverContent,
@@ -773,6 +774,9 @@ export function DeckDialog({
   >({});
   const [memoryEditing, setMemoryEditing] = useState(false);
   const [memoryDraftBody, setMemoryDraftBody] = useState<string | null>(null);
+  const [dismissedPreselectKeys, setDismissedPreselectKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [isStackedLayout, setIsStackedLayout] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.innerWidth <= STACKED_BREAKPOINT_PX
@@ -803,6 +807,9 @@ export function DeckDialog({
       setExpandedFoldedAsks(new Set());
       setMemoryEditing(false);
       setMemoryDraftBody(null);
+      if (!open) {
+        setDismissedPreselectKeys(new Set());
+      }
       followUpDragDepthRef.current = 0;
       setFollowUpDragOver(false);
     }
@@ -959,6 +966,106 @@ export function DeckDialog({
 
   const isConflictResolved = item?.question?.submitPhase === 'conflict';
   const isResolved = answered || isConflictResolved;
+  const isNonChoiceInboxCard = Boolean(
+    item?.inboxItem &&
+    item.inboxKind &&
+    item.inboxKind !== 'choice' &&
+    item.status === 'needs_you' &&
+    !isResolved,
+  );
+  const activeQuestion = item?.question ?? null;
+  const showQuestionBlock =
+    !isNonChoiceInboxCard &&
+    Boolean(activeQuestion) &&
+    (isConflictResolved || (item?.status === 'needs_you' && !answered));
+  const showChoicePrimaryFooter = showQuestionBlock && !isConflictResolved;
+  const choiceAskScopeKey =
+    item && activeQuestion ? `${item.id}:${activeQuestion.askId}` : null;
+  const defaultRecommendedOptionId =
+    showChoicePrimaryFooter && activeQuestion && !activeQuestion.multiSelect
+      ? (activeQuestion.options?.find((opt) => opt.recommended && !opt.disabled)
+          ?.id ?? null)
+      : null;
+  const shouldApplyDefaultRecommended = Boolean(
+    defaultRecommendedOptionId &&
+    choiceAskScopeKey &&
+    !dismissedPreselectKeys.has(choiceAskScopeKey) &&
+    currentDraft.mode === 'decide' &&
+    currentDraft.selectedOptionIds.length === 0 &&
+    currentDraft.text.trim().length === 0 &&
+    currentDraft.attachments.length === 0,
+  );
+  const effectiveSelectedOptionIds = useMemo(
+    () =>
+      shouldApplyDefaultRecommended && defaultRecommendedOptionId
+        ? [defaultRecommendedOptionId]
+        : currentDraft.selectedOptionIds,
+    [
+      currentDraft.selectedOptionIds,
+      defaultRecommendedOptionId,
+      shouldApplyDefaultRecommended,
+    ],
+  );
+  const choiceCanSubmit =
+    showChoicePrimaryFooter && activeQuestion
+      ? canSubmitDecisionForm({
+          mode: currentDraft.mode,
+          multiSelect: Boolean(activeQuestion.multiSelect),
+          hasOptions: Boolean(
+            activeQuestion.options && activeQuestion.options.length > 0,
+          ),
+          selectedOptionIds: effectiveSelectedOptionIds,
+          draftText: currentDraft.text,
+          draftAttachments: currentDraft.attachments,
+        })
+      : false;
+  const choiceBusy =
+    item?.question?.submitPhase === 'submitting' ||
+    decisionAttachmentsUploading;
+
+  const controlledSubmitPhase = item?.question?.submitPhase;
+
+  const handleDecisionSubmitWrapped = useCallback(
+    async (payload: DecisionSubmitPayload) => {
+      const submitItemId = currentItemId;
+      const submitControlledPhase = controlledSubmitPhase;
+      if (!submitItemId) return;
+      await onDecisionSubmit?.(submitItemId, payload);
+      if (!isMountedRef.current || submitControlledPhase !== undefined) return;
+      if (payload.mode === 'note') {
+        updateDraftForItem(submitItemId, { text: '', attachments: [] });
+      } else {
+        clearDraftForItem(submitItemId);
+      }
+    },
+    [
+      clearDraftForItem,
+      controlledSubmitPhase,
+      currentItemId,
+      onDecisionSubmit,
+      updateDraftForItem,
+    ],
+  );
+
+  const handleTriggerChoicePrimary = useCallback(() => {
+    if (!showChoicePrimaryFooter || !choiceCanSubmit || choiceBusy) return;
+    void handleDecisionSubmitWrapped({
+      mode: currentDraft.mode,
+      selectedOptionIds:
+        currentDraft.mode === 'note' ? [] : [...effectiveSelectedOptionIds],
+      text: currentDraft.text.trim(),
+      attachments: [...currentDraft.attachments],
+    });
+  }, [
+    choiceBusy,
+    choiceCanSubmit,
+    currentDraft.attachments,
+    currentDraft.mode,
+    currentDraft.text,
+    effectiveSelectedOptionIds,
+    handleDecisionSubmitWrapped,
+    showChoicePrimaryFooter,
+  ]);
 
   // 使用 `useLayoutEffect` 早于子组件 `DecisionInputBlock` 的 `useEffect(autoFocusInput)` 捕获原触发焦点，
   // 确保自由输入态打开后关闭一叠也能准确将焦点归还给原触发按钮而非退回 document.body。
@@ -1174,6 +1281,17 @@ export function DeckDialog({
           });
           return;
         }
+
+        if (
+          showChoicePrimaryFooter &&
+          choiceCanSubmit &&
+          !choiceBusy &&
+          (isMetaEnter || isNonInteractiveFocus)
+        ) {
+          event.preventDefault();
+          handleTriggerChoicePrimary();
+          return;
+        }
       }
 
       if (event.key === 'Tab' && presentation === 'modal') {
@@ -1234,30 +1352,6 @@ export function DeckDialog({
       first?.focus();
     }
   };
-
-  const controlledSubmitPhase = item?.question?.submitPhase;
-
-  const handleDecisionSubmitWrapped = useCallback(
-    async (payload: DecisionSubmitPayload) => {
-      const submitItemId = currentItemId;
-      const submitControlledPhase = controlledSubmitPhase;
-      if (!submitItemId) return;
-      await onDecisionSubmit?.(submitItemId, payload);
-      if (!isMountedRef.current || submitControlledPhase !== undefined) return;
-      if (payload.mode === 'note') {
-        updateDraftForItem(submitItemId, { text: '', attachments: [] });
-      } else {
-        clearDraftForItem(submitItemId);
-      }
-    },
-    [
-      clearDraftForItem,
-      controlledSubmitPhase,
-      currentItemId,
-      onDecisionSubmit,
-      updateDraftForItem,
-    ],
-  );
 
   const handleDecisionRetryWrapped = useCallback(
     async (payload: DecisionSubmitPayload) => {
@@ -1572,13 +1666,6 @@ export function DeckDialog({
   const botPureName = stripLeadingAtPrefix(item.bot.name);
   const statusLabel = formatDeckStatusLabel(item.status, locale);
   const statusTriggerTone = getInlineStatusTriggerTone(item.status);
-  const isNonChoiceInboxCard = Boolean(
-    item.inboxItem &&
-    item.inboxKind &&
-    item.inboxKind !== 'choice' &&
-    item.status === 'needs_you' &&
-    !isResolved,
-  );
   const nonChoiceInboxKind =
     isNonChoiceInboxCard && item.inboxKind && item.inboxKind !== 'choice'
       ? item.inboxKind
@@ -1602,10 +1689,6 @@ export function DeckDialog({
   const nonChoiceFooterSpec = nonChoiceInboxKind
     ? getDeckInboxFooterSpec(nonChoiceInboxKind, locale, { hasMemoryEdits })
     : null;
-  const showQuestionBlock =
-    !isNonChoiceInboxCard &&
-    Boolean(item.question) &&
-    (isConflictResolved || (item.status === 'needs_you' && !answered));
   const remainingCount = remainingNeedsYouCount ?? 0;
   const hasAttachments = Boolean(
     item.attachments && item.attachments.length > 0,
@@ -1619,22 +1702,6 @@ export function DeckDialog({
   );
   const showFollowUpComposer =
     !showQuestionBlock && !isNonChoiceInboxCard && item.kind !== 'inbox_item';
-  const showChoicePrimaryFooter = showQuestionBlock && !isConflictResolved;
-  const choiceCanSubmit =
-    showChoicePrimaryFooter && item.question
-      ? canSubmitDecisionForm({
-          mode: currentDraft.mode,
-          multiSelect: Boolean(item.question.multiSelect),
-          hasOptions: Boolean(
-            item.question.options && item.question.options.length > 0,
-          ),
-          selectedOptionIds: currentDraft.selectedOptionIds,
-          draftText: currentDraft.text,
-          draftAttachments: currentDraft.attachments,
-        })
-      : false;
-  const choiceBusy =
-    item.question?.submitPhase === 'submitting' || decisionAttachmentsUploading;
   const resolvedReceiptText =
     inboxResolvedReceipt || item.question?.resolvedAnswer || null;
   const hasFooterContent =
@@ -1652,17 +1719,6 @@ export function DeckDialog({
       currentDraft.followUpAttachments.length > 0) &&
     !currentFollowUpSubmitting &&
     !followUpAttachmentsUploading;
-
-  const handleTriggerChoicePrimary = () => {
-    if (!showChoicePrimaryFooter || !choiceCanSubmit || choiceBusy) return;
-    void handleDecisionSubmitWrapped({
-      mode: currentDraft.mode,
-      selectedOptionIds:
-        currentDraft.mode === 'note' ? [] : [...currentDraft.selectedOptionIds],
-      text: currentDraft.text.trim(),
-      attachments: [...currentDraft.attachments],
-    });
-  };
 
   const handleTriggerInboxDecision = (decision: string) => {
     if (!item.inboxItem || !nonChoiceInboxKind || inboxResolving) return;
@@ -2262,7 +2318,7 @@ export function DeckDialog({
                 data-testid="deck-item-title"
                 className="text-lg leading-[1.35] font-semibold tracking-[-0.015em] [overflow-wrap:anywhere] break-words text-foreground"
               >
-                {item.title}
+                <InlineCodeText text={item.title} codeSize="base" />
               </h2>
 
               {(item.lineageText ||
@@ -2390,22 +2446,35 @@ export function DeckDialog({
                           : 'border-[color-mix(in_srgb,var(--warning-dot)_40%,var(--border))]',
                       )}
                     >
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <div
-                          data-testid="deck-question-prompt"
-                          className="text-base leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
-                        >
-                          {item.question.prompt}
+                      {(item.question.prompt.trim().length > 0 &&
+                        item.question.prompt.trim() !== item.title.trim()) ||
+                      item.question.description ? (
+                        <div className="flex min-w-0 flex-col gap-1">
+                          {item.question.prompt.trim().length > 0 &&
+                          item.question.prompt.trim() !== item.title.trim() ? (
+                            <div
+                              data-testid="deck-question-prompt"
+                              className="text-base leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
+                            >
+                              <InlineCodeText
+                                text={item.question.prompt}
+                                codeSize="sm"
+                              />
+                            </div>
+                          ) : null}
+                          {item.question.description && (
+                            <p
+                              data-testid="deck-question-description"
+                              className="m-0 text-xs leading-[1.5] [overflow-wrap:anywhere] break-words text-muted-foreground"
+                            >
+                              <InlineCodeText
+                                text={item.question.description}
+                                codeSize="xs"
+                              />
+                            </p>
+                          )}
                         </div>
-                        {item.question.description && (
-                          <p
-                            data-testid="deck-question-description"
-                            className="m-0 text-xs leading-[1.5] [overflow-wrap:anywhere] break-words text-muted-foreground"
-                          >
-                            {item.question.description}
-                          </p>
-                        )}
-                      </div>
+                      ) : null}
 
                       <DecisionInputBlock
                         key={`${item.id}:${item.question.askId}`}
@@ -2425,8 +2494,16 @@ export function DeckDialog({
                         onDraftTextChange={(nextText) => {
                           updateCurrentDraft({ text: nextText });
                         }}
-                        selectedOptionIds={currentDraft.selectedOptionIds}
+                        selectedOptionIds={effectiveSelectedOptionIds}
                         onSelectedOptionIdsChange={(nextIds) => {
+                          if (choiceAskScopeKey && nextIds.length === 0) {
+                            setDismissedPreselectKeys((prev) => {
+                              if (prev.has(choiceAskScopeKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(choiceAskScopeKey);
+                              return next;
+                            });
+                          }
                           updateCurrentDraft({ selectedOptionIds: nextIds });
                         }}
                         contextAttachments={item.question.contextAttachments}

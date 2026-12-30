@@ -78,6 +78,7 @@ export {
   type TopBarBot,
   type TopBarGlobalPage,
   type TopBarProps,
+  type TopBarSessionWorkItem,
   type TopBarSession,
   type ZoomLevel,
 } from './chrome-types';

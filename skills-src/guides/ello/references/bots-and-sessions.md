@@ -22,7 +22,7 @@ Inside an Agent Run, **never** create a Bot silently. Always pass `--offer` so E
 ello bot create --offer \
   --name 'qa-reviewer' \
   --role 'Independent verification engineer' \
-  --harness agy --effort medium --perm accept_edits \
+  --harness agy --effort medium --perm inherit \
   --soul-file '/tmp/qa-soul.md'
 ```
 
@@ -33,14 +33,14 @@ ello bot create --offer \
 In a standalone host shell, `ello bot create` creates the Bot directly via `POST /v1/bots` (or pass `--offer` to emit a card):
 
 ```sh
-ello bot create --name 'qa-reviewer' --role 'Verification engineer' --harness native --perm accept_edits
+ello bot create --name 'qa-reviewer' --role 'Verification engineer' --harness native --perm inherit
 ello bot delete qa-reviewer --mode archive --yes
 ```
 
 - **Deletion guardrails**: `ello bot delete <id_or_name>` is host-only (exit `3` in Agent Runs) and requires `--yes` (exit `5` without it). Default `--mode` is `archive`; `--mode hard` supports `--reassign-to <bot>` or `--allow-orphan-archive`.
 <!-- /capability -->
 
-- Defaults on `ello bot create`: `--harness` (`native|claude|codex|agy`, alias `--engine`), `--effort` (`low|medium|high|xhigh|max`), `--perm` (`inherit|ask|accept_edits|smart_auto|full_access`), repeatable `--project <id>` and `--connector <id>`.
+- Defaults on `ello bot create`: `--harness` (`native|claude|codex|agy`, alias `--engine`), `--effort` (`medium`; `low|medium|high|xhigh|max`), `--perm` (`inherit`; `inherit|ask|accept_edits|smart_auto|full_access`), repeatable `--project <id>` and `--connector <id>`.
 
 ## 3. Read & Propose `SOUL.md` Edits
 
