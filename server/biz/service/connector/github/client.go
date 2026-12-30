@@ -241,8 +241,9 @@ func parseIntHeader(h http.Header, key string) (int, bool) {
 }
 
 type etagCacheEntry struct {
-	etag     string
-	rawBytes []byte
+	etag        string
+	rawBytes    []byte
+	hasNextPage bool
 }
 
 // BoundedETagCache stores conditional-GET response bodies under strict entry
@@ -287,17 +288,26 @@ func NewBoundedETagCache(maxEntries, maxTotalBytes, maxEntryBytes int) *BoundedE
 
 // Get retrieves a cached ETag entry and promotes it in LRU order.
 func (c *BoundedETagCache) Get(key string) (etag string, body []byte, ok bool) {
+	etag, body, _, ok = c.getWithMeta(key)
+	return etag, body, ok
+}
+
+func (c *BoundedETagCache) getWithMeta(key string) (etag string, body []byte, hasNextPage, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, exists := c.cache.Get(key)
 	if !exists {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	return entry.etag, append([]byte(nil), entry.rawBytes...), true
+	return entry.etag, append([]byte(nil), entry.rawBytes...), entry.hasNextPage, true
 }
 
 // Put stores etag and rawBytes if within maxEntryBytes, evicting LRU entries as needed.
 func (c *BoundedETagCache) Put(key, etag string, rawBytes []byte) bool {
+	return c.putWithMeta(key, etag, rawBytes, false)
+}
+
+func (c *BoundedETagCache) putWithMeta(key, etag string, rawBytes []byte, hasNextPage bool) bool {
 	size := len(rawBytes)
 	if size > c.maxEntryBytes || size > c.maxTotalBytes {
 		return false
@@ -312,8 +322,9 @@ func (c *BoundedETagCache) Put(key, etag string, rawBytes []byte) bool {
 		c.cache.RemoveOldest()
 	}
 	c.cache.Add(key, etagCacheEntry{
-		etag:     etag,
-		rawBytes: append([]byte(nil), rawBytes...),
+		etag:        etag,
+		rawBytes:    append([]byte(nil), rawBytes...),
+		hasNextPage: hasNextPage,
 	})
 	c.totalBytes += size
 	return true
@@ -325,6 +336,7 @@ type RevalidatedResponse struct {
 	Body        json.RawMessage
 	ETag        *string
 	NotModified bool
+	HasNextPage bool
 	Spend       int
 	RateLimit   RateLimitSnapshot
 }
@@ -403,9 +415,10 @@ func (c *HTTPClient) GetJSON(
 	cacheKey := fmt.Sprintf("%s:%s:%s", strings.ToLower(strings.TrimSpace(host)), strings.TrimSpace(account), normEndpoint)
 	var cachedETag string
 	var cachedBody []byte
+	var cachedHasNext bool
 	var hasCached bool
 	if !bypassCache {
-		cachedETag, cachedBody, hasCached = c.cache.Get(cacheKey)
+		cachedETag, cachedBody, cachedHasNext, hasCached = c.cache.getWithMeta(cacheKey)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+normEndpoint, http.NoBody)
@@ -422,11 +435,16 @@ func (c *HTTPClient) GetJSON(
 
 	if resp.StatusCode == http.StatusNotModified && hasCached {
 		etagCopy := cachedETag
+		hasNext := cachedHasNext
+		if link := strings.TrimSpace(resp.Header.Get("Link")); link != "" {
+			hasNext = parseGitHubLinkHasNext(link)
+		}
 		return RevalidatedResponse{
 			StatusCode:  http.StatusNotModified,
 			Body:        json.RawMessage(cachedBody),
 			ETag:        &etagCopy,
 			NotModified: true,
+			HasNextPage: hasNext,
 			Spend:       0,
 			RateLimit:   c.rateLimits.Snapshot(host, account),
 		}, nil
@@ -458,20 +476,35 @@ func (c *HTTPClient) GetJSON(
 	if err != nil {
 		return RevalidatedResponse{}, err
 	}
+	hasNext := parseGitHubLinkHasNext(resp.Header.Get("Link"))
 	var etagPtr *string
 	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
 		etagCopy := etag
 		etagPtr = &etagCopy
-		c.cache.Put(cacheKey, etag, rawBytes)
+		c.cache.putWithMeta(cacheKey, etag, rawBytes, hasNext)
 	}
 	return RevalidatedResponse{
 		StatusCode:  resp.StatusCode,
 		Body:        json.RawMessage(rawBytes),
 		ETag:        etagPtr,
 		NotModified: false,
+		HasNextPage: hasNext,
 		Spend:       1,
 		RateLimit:   snap,
 	}, nil
+}
+
+func parseGitHubLinkHasNext(header string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		lower := strings.ToLower(strings.TrimSpace(part))
+		if strings.Contains(lower, `rel="next"`) || strings.Contains(lower, `rel='next'`) {
+			return true
+		}
+	}
+	return false
 }
 
 // FetchRateLimit calls the zero-cost GET /rate_limit endpoint and refreshes watermarks.

@@ -64,6 +64,7 @@ func (a *App) Serve(ctx context.Context) error {
 			return err
 		}
 	}
+	needsYouCoord := a.wireConnectorNeedsYou()
 	runErrCh := make(chan error, 1)
 	go func() { runErrCh <- a.Hertz.Run() }()
 
@@ -73,6 +74,9 @@ func (a *App) Serve(ctx context.Context) error {
 		return err
 	}
 	a.startBackgroundMaintenance(bgCtx, &bgWG)
+	if needsYouCoord != nil {
+		needsYouCoord.Start(bgCtx, &bgWG)
+	}
 	if err := a.emitReady(); err != nil {
 		stopBackground()
 		_ = a.Shutdown(context.WithoutCancel(ctx))

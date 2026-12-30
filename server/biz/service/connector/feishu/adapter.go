@@ -48,7 +48,13 @@ type InboundFrame struct {
 	ChatID       string
 	ParentID     string
 	Content      string
-	Mentions     map[string]string
+	// Mentions maps mentioned user/bot OpenIDs to their display names (used for
+	// rich-text post <at> nodes and caller inspection).
+	Mentions map[string]string
+	// MentionKeys maps Feishu text placeholder keys (such as "@_user_1") from
+	// im.message.receive_v1 message.mentions[i].key to display names so
+	// msg_type="text" content placeholders resolve cleanly to "@Name".
+	MentionKeys map[string]string
 }
 
 // SocketParams carries runtime credentials and callbacks to a SocketRunner.
