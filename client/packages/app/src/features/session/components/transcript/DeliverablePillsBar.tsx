@@ -296,7 +296,7 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
               className="ello-enter-chip ello-press-subtle inline-flex h-7 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary/60 px-2 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
             >
               <DeliverableIcon category={item.category} />
-              <span className="truncate font-mono text-[11.5px]">{name}</span>
+              <span className="truncate font-mono text-xs">{name}</span>
             </button>
           );
         })}

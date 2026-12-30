@@ -71,7 +71,7 @@ export async function switchLocaleViaSettings(
 }
 
 /**
- * 点击左侧栏 Bot 入口进入单 Bot 概览页（`/b/:botId`）。
+ * 点击左侧栏 Bot 行右侧 `⚙` 按钮进入单层「Bot 档案、记忆与技能」页（`/b/:botId`）。
  */
 export async function openBotOverview(
   page: Page,
@@ -79,51 +79,90 @@ export async function openBotOverview(
 ): Promise<void> {
   await ensureSidebarExpanded(page);
   const botsSection = page.getByTestId('chrome-bots-section');
-  await botsSection.getByText(botName, { exact: true }).first().click();
+  const botRow = botsSection
+    .locator('[data-testid^="chrome-bot-row-"]')
+    .filter({ hasText: botName })
+    .first();
+  await expect(botRow).toBeVisible();
+  const botId = await botRow.getAttribute('data-bot-id');
+  await botRow.hover();
+  if (botId) {
+    await botsSection.getByTestId(`chrome-bot-profile-${botId}`).click();
+  } else {
+    const shell = botsSection
+      .locator('[data-testid^="chrome-bot-shell-"]')
+      .filter({ hasText: botName })
+      .first();
+    await shell.locator('[data-testid^="chrome-bot-profile-"]').first().click();
+  }
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
 }
 
 /**
- * 经由单 Bot 概览页（`/b/:botId`）进入该 Bot 的主对话工作台（`/s/:homeSessionId`）。
+ * 经由 `⌘K` 命令面板精确进入该 Bot 的主对话工作台（`/s/:homeSessionId`）。
  */
 export async function openBotHomeSession(
   page: Page,
   botName: string,
 ): Promise<void> {
-  await openBotOverview(page, botName);
-  const overview = page.getByTestId('bot-overview-page');
-  const chatsTab = overview.getByTestId('bot-overview-tab-chats');
-  if ((await chatsTab.getAttribute('aria-selected')) !== 'true') {
-    await chatsTab.click();
+  await ensureSidebarExpanded(page);
+  await page.getByTestId('chrome-nav-search').click();
+  const palette = page.getByRole('dialog', {
+    name: /命令面板|Command Palette/i,
+  });
+  await expect(palette).toBeVisible();
+  const input = palette.getByRole('combobox');
+  await input.fill(botName);
+
+  const sessionOptions = palette
+    .locator('[data-palette-group="sessions"]')
+    .filter({ hasText: botName });
+  await expect(sessionOptions.first()).toBeVisible();
+  const homeOption = sessionOptions
+    .filter({ has: page.locator('svg.lucide-house, svg.lucide-home') })
+    .first();
+  if ((await homeOption.count()) > 0) {
+    await homeOption.click();
+  } else {
+    await sessionOptions.first().click();
   }
-  const homeCard = overview.getByTestId('bot-overview-home-card').first();
-  await expect(homeCard).toBeVisible();
-  await homeCard.click();
+  await expect(palette).toBeHidden();
   await expect(page.getByTestId('session-workbench')).toBeVisible();
 }
 
 /**
- * 经由单 Bot 概览页（`/b/:botId`）的会话页签打开指定标题的历史会话（`/s/:sessionId`）。
+ * 打开指定标题的历史会话（优先点击左侧栏已展开的子会话行，否则经 `⌘K` 精确直达 `/s/:sessionId`）。
  */
 export async function openBotHistoryChat(
   page: Page,
-  botName: string,
+  _botName: string,
   sessionTitle: string,
 ): Promise<void> {
-  await openBotOverview(page, botName);
-  const overview = page.getByTestId('bot-overview-page');
-  const chatsTab = overview.getByTestId('bot-overview-tab-chats');
-  if ((await chatsTab.getAttribute('aria-selected')) !== 'true') {
-    await chatsTab.click();
-  }
-
-  const targetSession = overview
-    .locator(
-      '[data-testid="bot-overview-home-card"], [data-testid^="bot-overview-session-row-"]',
-    )
+  await ensureSidebarExpanded(page);
+  const sidebarSession = page
+    .getByTestId('chrome-bots-section')
+    .locator('[data-testid^="chrome-bot-session-"]')
     .filter({ hasText: sessionTitle })
     .first();
-  await expect(targetSession).toBeVisible();
-  await targetSession.click();
+  if (await sidebarSession.isVisible()) {
+    await sidebarSession.click();
+    await expect(page.getByTestId('session-workbench')).toBeVisible();
+    return;
+  }
+
+  await page.getByTestId('chrome-nav-search').click();
+  const palette = page.getByRole('dialog', {
+    name: /命令面板|Command Palette/i,
+  });
+  await expect(palette).toBeVisible();
+  const input = palette.getByRole('combobox');
+  await input.fill(sessionTitle);
+  const targetOption = palette
+    .locator('[data-palette-group="sessions"]')
+    .filter({ hasText: sessionTitle })
+    .first();
+  await expect(targetOption).toBeVisible();
+  await targetOption.click();
+  await expect(palette).toBeHidden();
   await expect(page.getByTestId('session-workbench')).toBeVisible();
 }

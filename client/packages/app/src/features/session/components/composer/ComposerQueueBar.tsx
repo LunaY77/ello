@@ -85,7 +85,7 @@ export function ComposerQueueBar({
             onClick={() => {
               if (lastItem) onRecallItem(lastItem.id);
             }}
-            className="ello-press inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span className="font-mono">⌥↑</span>
             <span>{recallLabel}</span>
@@ -99,7 +99,7 @@ export function ComposerQueueBar({
             }
             onClick={onPromoteHead}
             className={cn(
-              'ello-press inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+              'ello-press inline-flex h-5 items-center gap-1 rounded-sm border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-ring',
               supportsLiveSteer
                 ? 'hover:bg-accent'
                 : 'hover:border-destructive/40 hover:text-destructive',

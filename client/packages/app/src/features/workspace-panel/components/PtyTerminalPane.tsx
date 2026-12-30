@@ -1334,7 +1334,7 @@ export function PtyTerminalPane({
               </TooltipContent>
             </Tooltip>
             {showAbnormalStatus ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs">
                 <span
                   aria-hidden
                   className={cn(
@@ -1359,7 +1359,7 @@ export function PtyTerminalPane({
               </span>
             ) : null}
             {runningProcess ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-link">
                 <span
                   aria-hidden
                   className="size-1.5 rounded-full bg-running"

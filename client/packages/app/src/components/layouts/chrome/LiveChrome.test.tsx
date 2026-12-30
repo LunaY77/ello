@@ -1470,4 +1470,118 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       }
     }
   });
+
+  it('validates duplicate folder names, prevents double-submit/close while creating, invalidates bot-folders, and localizes server errors', async () => {
+    const user = userEvent.setup();
+    const existingFolder: BotFolderView = {
+      id: 'fld-core',
+      name: 'Core Team',
+      position: 0,
+      revision: 1,
+      created_at: '2026-12-23T09:00:00.000Z',
+      updated_at: '2026-12-23T09:00:00.000Z',
+    };
+    const bot = makeBot({
+      id: 'bot-lead',
+      name: 'Lead',
+      folder_id: existingFolder.id,
+    });
+
+    let resolveCreate: ((folder: BotFolderView) => void) | null = null;
+    const baseApi = createMockChromeApi({
+      bots: [bot],
+      folders: [existingFolder],
+      sessions: [],
+      workItems: [],
+      inbox: [],
+    });
+    let createCallCount = 0;
+    const createBotFolder = vi.fn((body: { name?: string }) => {
+      createCallCount += 1;
+      if (createCallCount === 1) {
+        return new Promise<BotFolderView>((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      if (body.name === 'Boom') {
+        return Promise.reject(new Error('folder quota reached'));
+      }
+      return baseApi.createBotFolder(body);
+    });
+    const api: ChromeLiveApi = {
+      ...baseApi,
+      createBotFolder,
+    };
+
+    const { queryClient } = renderInChromeProviders(
+      <LiveAppSidebar api={api} />,
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await screen.findByTestId('chrome-create-folder');
+    await user.click(screen.getByTestId('chrome-create-folder'));
+    const dialog = await screen.findByTestId('chrome-create-folder-dialog');
+    expect(dialog).toBeInTheDocument();
+
+    // 1. Empty / whitespace input keeps submit disabled
+    const input = screen.getByTestId('chrome-folder-name-input');
+    const submitBtn = screen.getByTestId('chrome-folder-name-submit');
+    expect(submitBtn).toBeDisabled();
+    await user.type(input, '   ');
+    expect(submitBtn).toBeDisabled();
+
+    // 2. Case-insensitive duplicate name blocks POST and renders alert error
+    await user.clear(input);
+    await user.type(input, '  core team  ');
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '已存在同名分组',
+    );
+    expect(api.createBotFolder).not.toHaveBeenCalled();
+
+    // 3. Normal creation guards in-flight double-submit & closing, then invalidates ['bot-folders']
+    await user.clear(input);
+    await user.type(input, 'Quality Lab');
+    await user.click(submitBtn);
+    expect(api.createBotFolder).toHaveBeenCalledTimes(1);
+    expect(api.createBotFolder).toHaveBeenCalledWith({ name: 'Quality Lab' });
+    expect(submitBtn).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+    // Pressing Escape while creating MUST NOT dismiss the dialog
+    await user.keyboard('{Escape}');
+    expect(
+      screen.getByTestId('chrome-create-folder-dialog'),
+    ).toBeInTheDocument();
+
+    act(() => {
+      resolveCreate?.({
+        id: 'fld-quality',
+        name: 'Quality Lab',
+        position: 1,
+        revision: 1,
+        created_at: '2026-12-23T09:30:00.000Z',
+        updated_at: '2026-12-23T09:30:00.000Z',
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('chrome-create-folder-dialog'),
+      ).not.toBeInTheDocument();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bot-folders'] });
+
+    // 4. Server failure surfaces localized error via describeError
+    await user.click(screen.getByTestId('chrome-create-folder'));
+    const input2 = await screen.findByTestId('chrome-folder-name-input');
+    await user.type(input2, 'Boom');
+    await user.click(screen.getByTestId('chrome-folder-name-submit'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'folder quota reached',
+    );
+    expect(
+      screen.getByTestId('chrome-create-folder-dialog'),
+    ).toBeInTheDocument();
+  });
 });

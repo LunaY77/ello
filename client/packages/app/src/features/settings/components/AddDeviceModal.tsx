@@ -303,7 +303,7 @@ export function AddDeviceModal({
       <DialogContent
         aria-describedby={undefined}
         data-testid="add-device-modal"
-        className="w-full max-w-[396px] min-w-0 grid-cols-[minmax(0,1fr)] gap-3.5 overflow-hidden rounded-[14px] border-border bg-popover p-5 shadow-lg sm:max-w-[396px]"
+        className="w-full max-w-[396px] min-w-0 grid-cols-[minmax(0,1fr)] gap-3.5 overflow-hidden rounded-lg border-border bg-popover p-5 shadow-lg sm:max-w-[396px]"
       >
         {/* 顶栏：标题（零副标题灰字） */}
         <DialogTitle className="min-w-0 pr-6 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
@@ -314,7 +314,7 @@ export function AddDeviceModal({
         <div
           role="group"
           aria-label={pick({ zh: '设备角色', en: 'Device role' })}
-          className="grid w-full min-w-0 grid-cols-2 gap-0.5 rounded-[8px] border border-border bg-muted p-0.5"
+          className="grid w-full min-w-0 grid-cols-2 gap-0.5 rounded-lg border border-border bg-muted p-0.5"
         >
           <button
             type="button"
@@ -324,7 +324,7 @@ export function AddDeviceModal({
               handleRoleSwitch('ui_client');
             }}
             className={cn(
-              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-sm font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'ui_client'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -340,7 +340,7 @@ export function AddDeviceModal({
               handleRoleSwitch('execution_node');
             }}
             className={cn(
-              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-sm font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'execution_node'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -380,7 +380,7 @@ export function AddDeviceModal({
                   en: 'Node name (optional, e.g. MacBook Pro)',
                 })
           }
-          className="h-[34px] w-full min-w-0 rounded-[7px] text-[13px]"
+          className="h-[34px] w-full min-w-0 rounded-sm text-[13px]"
         />
 
         {/* QR 码与配对链接舞台 */}
@@ -445,7 +445,7 @@ export function AddDeviceModal({
               ) : null}
 
               {isExpired && !loading && (
-                <div className="absolute inset-0 flex items-center justify-center rounded-[9px] bg-background/85">
+                <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-background/85">
                   <Button
                     type="button"
                     size="sm"
@@ -453,7 +453,7 @@ export function AddDeviceModal({
                     onClick={() => {
                       void issueCode(role, label);
                     }}
-                    className="h-8 gap-1.5 rounded-[7px]"
+                    className="h-8 gap-1.5 rounded-sm"
                   >
                     <RefreshCw aria-hidden="true" className="size-3.5" />
                     {pick({ zh: '重新生成', en: 'Regenerate' })}
@@ -465,12 +465,12 @@ export function AddDeviceModal({
             {/* 一行式复制条 */}
             <div
               data-testid="add-device-uri-bar"
-              className="flex h-[34px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-[8px] border border-border bg-background pr-1 pl-2.5"
+              className="flex h-[34px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg border border-border bg-background pr-1 pl-2.5"
             >
               <span
                 data-testid="add-device-uri-text"
                 title={code?.uri}
-                className="block w-0 min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground select-all"
+                className="block w-0 min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground select-all"
               >
                 {code?.uri ?? 'ello://pair?v=1&...'}
               </span>
@@ -481,7 +481,7 @@ export function AddDeviceModal({
                 onClick={() => {
                   void handleCopy();
                 }}
-                className="ello-press inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[5px] border border-border bg-transparent px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
+                className="ello-press inline-flex h-[24px] shrink-0 items-center gap-1 rounded-sm border border-border bg-transparent px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
               >
                 {copied ? (
                   <>

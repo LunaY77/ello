@@ -261,7 +261,7 @@ export function ComposerFooterBar({
           role="group"
           aria-label={t('composer.followUpDefault')}
           data-testid="composer-followup-toggle"
-          className="inline-flex h-5 items-center rounded-[5px] border border-border bg-muted/60 p-[1px] text-[10.5px]"
+          className="inline-flex h-5 items-center rounded-[var(--r-sm)] border border-border bg-muted/60 p-[1px] text-xs"
         >
           <button
             type="button"
@@ -273,7 +273,7 @@ export function ComposerFooterBar({
               handleChooseFollowUp('steer');
             }}
             className={cn(
-              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              'inline-flex h-4 items-center rounded-sm px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
               followUpMode === 'steer'
                 ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
@@ -291,7 +291,7 @@ export function ComposerFooterBar({
               handleChooseFollowUp('queue');
             }}
             className={cn(
-              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              'inline-flex h-4 items-center rounded-sm px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
               followUpMode === 'queue'
                 ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
@@ -303,7 +303,7 @@ export function ComposerFooterBar({
       ) : (
         <span
           data-testid="composer-followup-readonly-queue"
-          className="inline-flex h-5 items-center gap-1 text-[11.5px] text-muted-foreground"
+          className="inline-flex h-5 items-center gap-1 text-xs text-muted-foreground"
         >
           <ListEnd aria-hidden className="size-[11px] shrink-0" />
           <span>
@@ -314,7 +314,7 @@ export function ComposerFooterBar({
       {supportsLiveSteer || queuedCount > 0 ? (
         <span
           data-testid="composer-followup-shortcut-hint"
-          className="ello-composer-footer-hint hidden shrink-0 font-mono text-[10.5px] text-muted-foreground sm:inline"
+          className="ello-composer-footer-hint hidden shrink-0 font-mono text-2xs text-muted-foreground sm:inline"
         >
           {queuedCount > 0
             ? pick({
@@ -337,7 +337,7 @@ export function ComposerFooterBar({
           type="button"
           aria-label={t('composer.stop')}
           onClick={handleStopClick}
-          className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
         >
           <Square aria-hidden className="size-2.5 fill-current" />
           <span className="ello-composer-footer-stop-label">
@@ -351,7 +351,7 @@ export function ComposerFooterBar({
   return (
     <div
       data-testid="composer-footer-bar"
-      className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground"
+      className="mt-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground"
     >
       {projects.length === 0 ? (
         <>
@@ -424,7 +424,7 @@ export function ComposerFooterBar({
               sideOffset={6}
               collisionPadding={8}
               data-testid="composer-worktree-popover"
-              className="w-[260px] max-w-[calc(100vw-16px)] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+              className="w-[260px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
             >
               <div className="flex max-h-60 flex-col gap-1 overflow-y-auto">
                 {projects.map((project) => {
@@ -433,7 +433,7 @@ export function ComposerFooterBar({
                   );
                   return (
                     <div key={project.id} className="flex flex-col gap-0.5">
-                      <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                      <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
                         <FolderGit2 aria-hidden className="size-3 shrink-0" />
                         <span className="truncate">{project.name}</span>
                       </div>

@@ -505,7 +505,7 @@ export function NewBotDialog({
             }
           }
         }}
-        className="flex w-[620px] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-visible rounded-[14px] border-border bg-popover p-0 text-popover-foreground shadow-lg data-[state=closed]:duration-120 data-[state=closed]:ease-[var(--ease-out)] data-[state=open]:duration-160 data-[state=open]:ease-[var(--ease-out)] sm:max-w-[620px]"
+        className="flex w-[620px] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-visible rounded-lg border-border bg-popover p-0 text-popover-foreground shadow-lg data-[state=closed]:duration-120 data-[state=closed]:ease-[var(--ease-out)] data-[state=open]:duration-160 data-[state=open]:ease-[var(--ease-out)] sm:max-w-[620px]"
       >
         {/* Zone 1: Header + Inline Template Switcher */}
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/75 pr-3.5 pl-5">
@@ -529,7 +529,7 @@ export function NewBotDialog({
               type="button"
               onClick={close}
               aria-label={pick(NEW_BOT_COPY.close)}
-              className="grid size-7 place-items-center rounded-[7px] text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.95] pointer-hover:bg-accent pointer-hover:text-foreground"
+              className="grid size-7 place-items-center rounded-sm text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.95] pointer-hover:bg-accent pointer-hover:text-foreground"
             >
               <X aria-hidden="true" className="size-[15px]" />
             </button>
@@ -566,7 +566,7 @@ export function NewBotDialog({
             <div className="flex items-center justify-between px-3.5 pt-2 pb-0.5">
               <label
                 htmlFor="nb-soul"
-                className="text-[11.5px] font-medium text-muted-foreground/85 select-none"
+                className="text-xs font-medium text-muted-foreground/85 select-none"
               >
                 {pick(NEW_BOT_COPY.soulLabel)}
               </label>
@@ -648,7 +648,7 @@ export function NewBotDialog({
             <button
               type="button"
               onClick={close}
-              className="h-8 rounded-[7px] px-3 text-[13px] font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:bg-accent pointer-hover:text-foreground"
+              className="h-8 rounded-sm px-3 text-[13px] font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:bg-accent pointer-hover:text-foreground"
             >
               {pick(NEW_BOT_COPY.cancel)}
             </button>
@@ -659,7 +659,7 @@ export function NewBotDialog({
               onClick={() => {
                 void handleSubmit();
               }}
-              className="inline-flex h-8 items-center gap-2 rounded-[7px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 pointer-hover:not-disabled:opacity-90"
+              className="inline-flex h-8 items-center gap-2 rounded-sm bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 pointer-hover:not-disabled:opacity-90"
             >
               <span>
                 {submitting

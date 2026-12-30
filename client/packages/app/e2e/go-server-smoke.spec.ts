@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotOverview } from './connect-helper';
 import {
   startGoServer,
   startMockOpenAIServer,
@@ -64,7 +64,7 @@ test('Go ello-server Smoke E2E: ConnectScreen auth, bootstrap, Global SSE, CORS,
   await connectToShell(page, activeServer.url, activeServer.token);
   await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
   await expect(page.getByTestId('chrome-topbar')).toBeVisible();
-  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+  await expect(page.getByTestId('command-stage')).toBeVisible();
 
   // Verify browser-origin authenticated CORS calls against Go ello-server.
   const apiProbe = await page.evaluate(
@@ -206,13 +206,12 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
 
     const failures = trackBrowserErrors(page, activeServer.url);
     await connectToShell(page, activeServer.url, activeServer.token);
-    await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+    await expect(page.getByTestId('command-stage')).toBeVisible();
 
-    // Verify Bot overview route (/b/:botId) then navigate directly to the created session.
+    // Verify Bot profile route (/b/:botId via ⚙) then navigate directly to the created session.
     const botsSection = page.getByTestId('chrome-bots-section');
     await expect(botsSection.getByText('Go Replay Bot').first()).toBeVisible();
-    await botsSection.getByText('Go Replay Bot').first().click();
-    await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+    await openBotOverview(page, 'Go Replay Bot');
     await page.goto(`/#/s/${createdSession.id}`);
     const composer = page.getByRole('textbox', { name: '消息' });
     await expect(composer).toBeVisible();
@@ -254,6 +253,9 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     ).toBeVisible();
     await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
 
+    // Default noise level folds successful steps; switch to show_all to inspect full reasoning & tool trace
+    await page.getByTestId('chrome-session-menu-trigger').click();
+    await page.getByTestId('noise-level-option-show_all').click();
     const processTrace = page.getByTestId('process-trace').first();
     await expect(processTrace).toBeVisible();
     await processTrace.locator('button').first().click();

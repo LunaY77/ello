@@ -435,7 +435,7 @@ export function UsageSection({
                         handleWindowChange(win);
                       }}
                       className={cn(
-                        'ello-press-subtle inline-flex h-[23px] items-center rounded-[var(--radius-xs)] px-[9px] text-2xs font-medium whitespace-nowrap tabular-nums transition-colors duration-[120ms]',
+                        'ello-press-subtle inline-flex h-[23px] items-center rounded-[var(--radius-xs)] px-[9px] text-xs font-medium whitespace-nowrap tabular-nums transition-colors duration-[120ms]',
                         selected
                           ? 'bg-paper text-foreground shadow-sm'
                           : 'text-muted-foreground hover:text-foreground',
@@ -607,7 +607,7 @@ export function UsageSection({
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
                   <div className="flex items-center gap-1.5">
-                    <h2 className="truncate text-2xs font-medium text-muted-foreground">
+                    <h2 className="truncate text-xs font-medium text-muted-foreground">
                       {pick({ zh: '参考估算费用', en: 'Est. cost' })}
                     </h2>
                     <Tooltip>
@@ -632,7 +632,7 @@ export function UsageSection({
                   >
                     {formatUsd(resolvedReport.netSpendUsd)}
                   </div>
-                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
+                  <div className="truncate text-xs text-muted-foreground tabular-nums">
                     <span>{t('usage.cacheSavings')} </span>
                     <span className="font-medium text-success">
                       {formatUsd(resolvedReport.cacheSavingsUsd)}
@@ -645,7 +645,7 @@ export function UsageSection({
                   aria-label={pick({ zh: '总 Tokens', en: 'Total tokens' })}
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
-                  <h2 className="text-2xs font-medium text-muted-foreground">
+                  <h2 className="text-xs font-medium text-muted-foreground">
                     {pick({ zh: '总 Tokens', en: 'Total tokens' })}
                   </h2>
                   <div
@@ -654,7 +654,7 @@ export function UsageSection({
                   >
                     {formatTokenCount(resolvedReport.tokens.total)}
                   </div>
-                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
+                  <div className="truncate text-xs text-muted-foreground tabular-nums">
                     {inputOutputSubText}
                   </div>
                 </section>
@@ -664,7 +664,7 @@ export function UsageSection({
                   aria-label={pick({ zh: '缓存命中率', en: 'Cache hit rate' })}
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
-                  <h2 className="text-2xs font-medium text-muted-foreground">
+                  <h2 className="text-xs font-medium text-muted-foreground">
                     {pick({ zh: '缓存命中率', en: 'Cache hit rate' })}
                   </h2>
                   <div
@@ -673,7 +673,7 @@ export function UsageSection({
                   >
                     {cacheHitRateText}
                   </div>
-                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
+                  <div className="truncate text-xs text-muted-foreground tabular-nums">
                     {cacheDetailSubText}
                   </div>
                 </section>

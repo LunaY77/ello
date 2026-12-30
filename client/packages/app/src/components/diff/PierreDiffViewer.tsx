@@ -589,10 +589,10 @@ function renderLineSegments(line: FallbackDiffLine): ReactNode {
       className={cn(
         segment.changed &&
           line.kind === 'add' &&
-          'rounded-[2px] bg-diff-add-word px-[1px]',
+          'rounded-none bg-diff-add-word px-[1px]',
         segment.changed &&
           line.kind === 'del' &&
-          'rounded-[2px] bg-diff-del-word px-[1px]',
+          'rounded-none bg-diff-del-word px-[1px]',
       )}
     >
       {segment.text}
@@ -1271,7 +1271,7 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
                   handleSetDiffStyle('unified');
                 }}
                 className={cn(
-                  'inline-flex h-4 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'inline-flex h-4 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   activeDiffStyle === 'unified'
                     ? 'bg-accent text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
@@ -1289,7 +1289,7 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
                     handleSetDiffStyle('split');
                   }}
                   className={cn(
-                    'inline-flex h-4 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    'inline-flex h-4 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                     activeDiffStyle === 'split'
                       ? 'bg-accent text-foreground'
                       : 'text-muted-foreground hover:text-foreground',

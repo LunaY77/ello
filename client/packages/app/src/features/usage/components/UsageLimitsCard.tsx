@@ -105,12 +105,12 @@ export function UsageLimitsCard({ limits }: UsageLimitsCardProps) {
                       {titleText}
                     </span>
                     {showWindowLabel ? (
-                      <span className="ml-1 text-2xs text-muted-foreground">
+                      <span className="ml-1 text-xs text-muted-foreground">
                         {formattedWindowLabel}
                       </span>
                     ) : null}
                   </div>
-                  <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                  <span className="shrink-0 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                     {resetText}
                   </span>
                 </div>
@@ -132,7 +132,7 @@ export function UsageLimitsCard({ limits }: UsageLimitsCardProps) {
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground tabular-nums">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
                   <span className="truncate">{detailText}</span>
                   <span
                     className={cn(

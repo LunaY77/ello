@@ -329,7 +329,7 @@ export function GitHubConnectorPanel({
               onClick={() => {
                 setAccountsExpanded((prev) => !prev);
               }}
-              className="h-6 gap-1 px-1.5 text-2xs"
+              className="h-6 gap-1 px-1.5 text-xs"
             >
               <span>
                 {pick({
@@ -374,7 +374,7 @@ export function GitHubConnectorPanel({
           {accounts.map((acc) => (
             <li
               key={`${acc.host}:${acc.user}`}
-              className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 font-mono text-2xs text-foreground"
+              className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 font-mono text-xs text-foreground"
             >
               <span>@{acc.user}</span>
               <span className="text-muted-foreground">{acc.host}</span>
@@ -406,7 +406,7 @@ export function GitHubConnectorPanel({
                   data-scope={item.scope}
                   data-present={item.present ? 'true' : 'false'}
                   className={cn(
-                    'inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 font-mono text-2xs',
+                    'inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 font-mono text-xs',
                     item.present
                       ? 'border-border bg-diff-add-bg text-diff-add-fg'
                       : item.required
@@ -431,7 +431,7 @@ export function GitHubConnectorPanel({
                 key={host}
                 className="flex items-center gap-2 rounded-md border border-border bg-secondary/60 px-2 py-1"
               >
-                <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">
+                <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
                   {cmd}
                 </code>
                 <Button
@@ -441,7 +441,7 @@ export function GitHubConnectorPanel({
                   onClick={() => {
                     void handleCopyCommand(cmd);
                   }}
-                  className="h-5 shrink-0 gap-1 px-1.5 text-2xs"
+                  className="h-5 shrink-0 gap-1 px-1.5 text-xs"
                 >
                   <Copy className="size-3" />
                   <span>{pick({ zh: '复制', en: 'Copy' })}</span>
@@ -478,7 +478,7 @@ export function GitHubConnectorPanel({
                 style={{ width: `${quotaRatio}%` }}
               />
             </div>
-            <span className="shrink-0 font-mono text-2xs text-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-xs text-foreground tabular-nums">
               {quota.remaining.toLocaleString()} /{' '}
               {quota.limit.toLocaleString()}
             </span>
@@ -496,7 +496,7 @@ export function GitHubConnectorPanel({
             {repoMappings.map((mapping) => (
               <li
                 key={`${mapping.project_id}:${mapping.full_name}`}
-                className="inline-flex h-5 max-w-full items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-2 font-mono text-2xs text-foreground"
+                className="inline-flex h-5 max-w-full items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-2 font-mono text-xs text-foreground"
               >
                 <GitBranch
                   aria-hidden="true"
@@ -604,7 +604,7 @@ export function GitHubConnectorPanel({
                         <span
                           title={roleLabel}
                           data-testid={`github-bot-acl-role-${bot.id}`}
-                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-2xs leading-[18px] text-muted-foreground"
+                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-xs leading-[18px] text-muted-foreground"
                         >
                           {roleLabel}
                         </span>
@@ -666,7 +666,7 @@ export function GitHubConnectorPanel({
                   en: 'Filter by outcome',
                 })}
                 data-testid="github-audit-outcome-filter"
-                className="inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-border bg-muted p-0.5 text-2xs"
+                className="inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-border bg-muted p-0.5 text-xs"
               >
                 {(
                   [
@@ -705,7 +705,7 @@ export function GitHubConnectorPanel({
                 <SelectTrigger
                   aria-label={pick({ zh: '按 Bot 筛选', en: 'Filter by bot' })}
                   data-testid="github-audit-bot-filter"
-                  className="h-6 w-[112px] rounded-[var(--radius-sm)] px-2 text-2xs"
+                  className="h-6 w-[112px] rounded-[var(--radius-sm)] px-2 text-xs"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -754,7 +754,7 @@ export function GitHubConnectorPanel({
             data-testid="github-audit-table"
             className="mt-2.5 overflow-hidden rounded-[var(--radius-md)] border border-border bg-card"
           >
-            <div className="flex h-8 items-center gap-2.5 border-b border-border bg-muted/45 px-3 text-2xs font-medium text-muted-foreground">
+            <div className="flex h-8 items-center gap-2.5 border-b border-border bg-muted/45 px-3 text-xs font-medium text-muted-foreground">
               <span className="w-[64px] shrink-0">
                 {pick({ zh: '时间', en: 'Time' })}
               </span>
@@ -830,7 +830,7 @@ export function GitHubConnectorPanel({
                         <span
                           title={entry.operation}
                           data-testid="github-audit-operation"
-                          className="inline-block h-5 max-w-full truncate rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 align-middle font-mono text-2xs leading-[18px] whitespace-nowrap text-foreground"
+                          className="inline-block h-5 max-w-full truncate rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 align-middle font-mono text-xs leading-[18px] whitespace-nowrap text-foreground"
                         >
                           {entry.operation}
                         </span>
@@ -845,7 +845,7 @@ export function GitHubConnectorPanel({
                       <span
                         title={entry.detail || badge.label}
                         className={cn(
-                          'inline-flex w-[68px] shrink-0 items-center justify-end gap-1.5 text-2xs font-medium whitespace-nowrap',
+                          'inline-flex w-[68px] shrink-0 items-center justify-end gap-1.5 text-xs font-medium whitespace-nowrap',
                           badge.textClass,
                         )}
                       >

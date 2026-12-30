@@ -84,7 +84,7 @@ export function TerminalSearchBar({
       aria-label={t('term.find')}
       data-testid="terminal-search-bar"
       className={cn(
-        'flex h-[30px] w-[min(312px,calc(100%-16px))] min-w-0 items-center gap-1 overflow-hidden rounded-[8px] border border-border bg-popover/95 px-2 text-popover-foreground shadow-sm backdrop-blur-sm @max-[220px]:gap-0.5 @max-[220px]:px-1',
+        'flex h-[30px] w-[min(312px,calc(100%-16px))] min-w-0 items-center gap-1 overflow-hidden rounded-lg border border-border bg-popover/95 px-2 text-popover-foreground shadow-sm backdrop-blur-sm @max-[220px]:gap-0.5 @max-[220px]:px-1',
         className,
       )}
     >

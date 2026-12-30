@@ -25,11 +25,11 @@ import { isBotIconName, type BotIconName } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 const SIZE_STYLES = {
-  '2xs': 'size-4 rounded-[4px] text-[9px] [&>svg]:size-2.5',
-  xs: 'size-[18px] rounded-[5px] text-[10px] [&>svg]:size-[11px]',
-  sm: 'size-[22px] rounded-[6px] text-[11px] [&>svg]:size-[13px]',
-  md: 'size-8 rounded-[8px] text-xs [&>svg]:size-3.5',
-  lg: 'size-12 rounded-[10px] text-base [&>svg]:size-5',
+  '2xs': 'size-4 rounded-[var(--r-sm)] text-2xs [&>svg]:size-2.5',
+  xs: 'size-[18px] rounded-[var(--r-sm)] text-2xs [&>svg]:size-[11px]',
+  sm: 'size-[22px] rounded-[var(--r-sm)] text-2xs [&>svg]:size-[13px]',
+  md: 'size-8 rounded-[var(--r-md)] text-xs [&>svg]:size-3.5',
+  lg: 'size-12 rounded-[var(--r-md)] text-base [&>svg]:size-5',
 } as const;
 
 export type BotAvatarSize = keyof typeof SIZE_STYLES;

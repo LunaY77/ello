@@ -1651,7 +1651,7 @@ export function BrowserTab({
                   key={subTab.browser_tab_id}
                   data-browser-tab-id={subTab.browser_tab_id}
                   className={cn(
-                    'group flex h-6 max-w-[160px] min-w-[88px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] transition-colors',
+                    'group flex h-6 max-w-[160px] min-w-[88px] shrink-0 items-center gap-1 rounded-[var(--r-sm)] px-2 text-xs transition-colors',
                     isActive
                       ? 'bg-accent/85 font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',

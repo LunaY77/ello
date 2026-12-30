@@ -108,7 +108,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
           <div
             role="tablist"
             aria-label={pick({ zh: 'HTML 视图切换', en: 'HTML view toggle' })}
-            className="inline-flex h-6 items-center gap-0.5 rounded-[7px] border border-border/60 bg-muted/80 p-0.5 text-2xs"
+            className="inline-flex h-6 items-center gap-0.5 rounded-sm border border-border/60 bg-muted/80 p-0.5 text-2xs"
           >
             <button
               type="button"
@@ -119,7 +119,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
                 setMode('preview');
               }}
               className={cn(
-                'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
+                'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
                 mode === 'preview'
                   ? 'bg-background text-foreground shadow-sm dark:border dark:border-border/60 dark:bg-popover'
                   : 'text-muted-foreground pointer-hover:hover:text-foreground',
@@ -137,7 +137,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
                 setMode('code');
               }}
               className={cn(
-                'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
+                'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
                 mode === 'code'
                   ? 'bg-background text-foreground shadow-sm dark:border dark:border-border/60 dark:bg-popover'
                   : 'text-muted-foreground pointer-hover:hover:text-foreground',
@@ -188,7 +188,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
           className="block h-[260px] max-h-[420px] min-h-[120px] w-full border-0 bg-background"
         />
       ) : (
-        <div className="bg-card px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-foreground [&>pre]:m-0 [&>pre]:overflow-x-auto [&>pre]:rounded-none [&>pre]:border-0 [&>pre]:bg-transparent [&>pre]:p-0">
+        <div className="bg-card px-3.5 py-3 font-mono text-sm leading-[1.6] text-foreground [&>pre]:m-0 [&>pre]:overflow-x-auto [&>pre]:rounded-none [&>pre]:border-0 [&>pre]:bg-transparent [&>pre]:p-0">
           {children}
         </div>
       )}

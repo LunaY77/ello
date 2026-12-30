@@ -89,7 +89,7 @@ function BotMentionChip({
         );
       }}
       className={cn(
-        'mx-0.5 inline-flex h-[21px] max-w-[220px] items-center gap-1 rounded-[5px] border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground',
+        'mx-0.5 inline-flex h-[21px] max-w-[220px] items-center gap-1 rounded-sm border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground',
         INTERACTIVE_CHIP_CLASS,
         tokenStyleClass('bot_mention'),
       )}

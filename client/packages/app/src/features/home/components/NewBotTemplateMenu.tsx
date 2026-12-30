@@ -50,7 +50,7 @@ export function NewBotTemplateMenu({
           aria-haspopup="listbox"
           aria-expanded={open}
           className={cn(
-            'inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-popover text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97]',
+            'inline-flex h-7 items-center gap-1.5 rounded-sm border border-border bg-popover text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97]',
             isCustomTemplate
               ? 'border-foreground/20 bg-accent/80 pr-2 pl-1.5 text-foreground pointer-hover:bg-accent'
               : 'px-2.5 text-muted-foreground pointer-hover:bg-accent/70 pointer-hover:text-foreground',
@@ -61,7 +61,7 @@ export function NewBotTemplateMenu({
               src={activeAvatarSrc}
               alt=""
               draggable={false}
-              className="size-[17px] shrink-0 rounded-[5px] object-cover ring-1 ring-foreground/10 ring-inset"
+              className="size-[17px] shrink-0 rounded-sm object-cover ring-1 ring-foreground/10 ring-inset"
             />
           ) : (
             <LayoutTemplate
@@ -130,7 +130,7 @@ export function NewBotTemplateMenu({
                       className="size-[22px] shrink-0 rounded-[6px] object-cover ring-1 ring-foreground/10 ring-inset"
                     />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                     {pick(NEW_BOT_TEMPLATE_LABELS[tpl.key])}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">

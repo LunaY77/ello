@@ -224,7 +224,7 @@ export const TimelineThoughtRow = memo(function TimelineThoughtRow({
             <span aria-hidden="true" className="ello-tl-sep">
               ·
             </span>
-            <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+            <span className="shrink-0 font-mono text-xs tabular-nums">
               {durationText}
             </span>
           </>
@@ -306,7 +306,7 @@ export const LiveActiveThoughtWindow = memo(function LiveActiveThoughtWindow({
             <span aria-hidden="true" className="ello-tl-sep">
               ·
             </span>
-            <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+            <span className="shrink-0 font-mono text-xs tabular-nums">
               {durationText}
             </span>
           </>

@@ -282,7 +282,7 @@ const StreamRowInner = memo(function StreamRowInner({
     <Link
       to={botHref}
       data-testid="delegation-bot-link"
-      className="group/sender pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+      className="group/sender pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
     >
       {incomingAvatar}
       <span className="font-medium text-foreground underline-offset-[3px] group-hover/sender:underline">
@@ -302,7 +302,7 @@ const StreamRowInner = memo(function StreamRowInner({
   );
 
   const botNameClass =
-    'pointer-events-auto shrink-0 cursor-pointer rounded-[3px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+    'pointer-events-auto shrink-0 cursor-pointer rounded-sm font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
 
   const botNameEl = botHref ? (
     <Link
@@ -329,7 +329,7 @@ const StreamRowInner = memo(function StreamRowInner({
     >
       <div
         className={cn(
-          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-[7px] px-2 text-[13.5px] leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
+          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-sm px-2 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
           isIncoming ? 'min-h-[30px]' : 'min-h-[28px] py-0.5',
         )}
       >
@@ -351,7 +351,7 @@ const StreamRowInner = memo(function StreamRowInner({
                 })
           }
           onClick={toggleExpanded}
-          className="absolute inset-0 z-[1] cursor-pointer rounded-[7px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute inset-0 z-[1] cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
 
         {/* 前景内容层（z-[2] pointer-events-none，仅内部 Bot 名/头像链接 pointer-events-auto） */}
@@ -427,7 +427,7 @@ const StreamRowInner = memo(function StreamRowInner({
             />
           )}
           {timeLabel && (
-            <span className="text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
               {timeLabel}
             </span>
           )}
@@ -482,7 +482,7 @@ const StreamRowInner = memo(function StreamRowInner({
                 onClick={() => {
                   setShowFullBody((prev) => !prev);
                 }}
-                className="self-start rounded-[4px] text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                className="self-start rounded-sm text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
                 {showFullBody
                   ? pick({ zh: '收起', en: 'Show less' })
@@ -500,7 +500,7 @@ const StreamRowInner = memo(function StreamRowInner({
               <div
                 tabIndex={0}
                 data-testid="delegation-drawer-error"
-                className="overflow-x-auto rounded-[6px] bg-destructive/[0.06] px-2.5 py-1.5 font-mono text-[11.5px] whitespace-pre text-[var(--destructive)]"
+                className="overflow-x-auto rounded-[6px] bg-destructive/[0.06] px-2.5 py-1.5 font-mono text-xs whitespace-pre text-[var(--destructive)]"
               >
                 {refused
                   ? pick({
@@ -521,7 +521,7 @@ const StreamRowInner = memo(function StreamRowInner({
                   return (
                     <li
                       key={round.callId}
-                      className="text-[11.5px] text-muted-foreground"
+                      className="text-xs text-muted-foreground"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <CornerDownRight
@@ -579,7 +579,7 @@ const StreamRowInner = memo(function StreamRowInner({
             {subCount > 0 && (
               <span
                 data-testid="delegation-sub-count"
-                className="text-[11.5px] text-muted-foreground"
+                className="text-xs text-muted-foreground"
               >
                 {pick({
                   zh: `· 含 ${subCount} 项子执行`,

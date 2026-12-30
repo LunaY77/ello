@@ -7,6 +7,7 @@ import {
   computePaneRects,
   countPanes,
   createSinglePaneLayout,
+  DEFAULT_PRIMARY_SPLIT_RATIO,
   DEFAULT_SPLIT_RATIO,
   findGroupByTab,
   isSingleSessionOnly,
@@ -174,7 +175,7 @@ describe('workbench-layout pure binary split tree engine', () => {
     expect(t1.type).toBe('split');
     if (t1.type === 'split') {
       expect(t1.dir).toBe('row');
-      expect(t1.ratio).toBe(DEFAULT_SPLIT_RATIO);
+      expect(t1.ratio).toBe(DEFAULT_PRIMARY_SPLIT_RATIO);
       expect(t1.a).toEqual({
         type: 'group',
         id: 'g-1',
@@ -1186,6 +1187,51 @@ describe('workbench-layout pure binary split tree engine', () => {
     expect(countPanes(exactGutterBlocked)).toBe(1);
     expect(findGroupByTab(exactGutterBlocked, 'browser:1')?.active).toBe(
       'browser:1',
+    );
+  });
+
+  it('falls back from 1.24fr:1fr to 0.5 at 700px and downgrades to a single pane at <=640px', () => {
+    const base = createSinglePaneLayout('session:main');
+    const narrowFallbackViewport = { width: 700, height: 700 };
+
+    // At 700px with 8px gutter: 692 * (1 - 1.24/2.24) = 308.9px < 320px, while 692 * 0.5 = 346px >= 320px
+    const openedTool = openToolTab(
+      base,
+      'session:main',
+      'file:a.ts',
+      narrowFallbackViewport,
+      8,
+    );
+    expect(countPanes(openedTool)).toBe(2);
+    expect(openedTool.type).toBe('split');
+    if (openedTool.type === 'split') {
+      expect(openedTool.ratio).toBe(0.5);
+    }
+
+    const openedCompare = openCompareSession(
+      base,
+      'session:main',
+      'compare:s2',
+      narrowFallbackViewport,
+      8,
+    );
+    expect(countPanes(openedCompare)).toBe(2);
+    expect(openedCompare.type).toBe('split');
+    if (openedCompare.type === 'split') {
+      expect(openedCompare.ratio).toBe(0.5);
+    }
+
+    // At <=640px (with 8px gutter -> 316px per half < 320px), safely degrades to single pane
+    const singlePaneTool = openToolTab(
+      base,
+      'session:main',
+      'file:a.ts',
+      { width: 640, height: 700 },
+      8,
+    );
+    expect(countPanes(singlePaneTool)).toBe(1);
+    expect(findGroupByTab(singlePaneTool, 'file:a.ts')?.active).toBe(
+      'file:a.ts',
     );
   });
 });

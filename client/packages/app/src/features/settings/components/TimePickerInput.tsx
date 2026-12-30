@@ -199,7 +199,7 @@ export function TimePickerInput({
               onClick={() => {
                 openedByKeyboardRef.current = false;
               }}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none"
             >
               <Clock aria-hidden="true" className="size-3.5" />
             </button>
@@ -219,7 +219,7 @@ export function TimePickerInput({
             openedByKeyboardRef.current = false;
           }
         }}
-        className="w-[176px] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+        className="w-[176px] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
       >
         <div className="grid grid-cols-2 pb-1 text-center text-[11px] font-medium text-muted-foreground">
           <span>{pick({ zh: '时', en: 'Hr' })}</span>
@@ -245,7 +245,7 @@ export function TimePickerInput({
                     applyWheelTime(`${hour}:${selectedMinute}`, false);
                   }}
                   className={cn(
-                    'flex h-7 w-full items-center justify-center rounded-[5px] font-mono text-[12px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                    'flex h-7 w-full items-center justify-center rounded-sm font-mono text-[12px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
                     selected
                       ? 'bg-accent font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -275,7 +275,7 @@ export function TimePickerInput({
                     applyWheelTime(`${selectedHour}:${minute}`, false);
                   }}
                   className={cn(
-                    'flex h-7 w-full items-center justify-center rounded-[5px] font-mono text-[12px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                    'flex h-7 w-full items-center justify-center rounded-sm font-mono text-[12px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
                     selected
                       ? 'bg-accent font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -300,7 +300,7 @@ export function TimePickerInput({
                     applyWheelTime(preset, true);
                   }}
                   className={cn(
-                    'inline-flex h-[22px] flex-1 items-center justify-center rounded-[5px] px-1.5 font-mono text-[11px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                    'inline-flex h-[22px] flex-1 items-center justify-center rounded-sm px-1.5 font-mono text-[11px] tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
                     isCurrent
                       ? 'bg-accent font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',

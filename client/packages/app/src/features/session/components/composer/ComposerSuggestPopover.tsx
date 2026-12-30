@@ -281,7 +281,7 @@ export function ComposerSuggestPopover({
         effectivePlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
       )}
     >
-      <div className="overflow-hidden rounded-[8px] border border-border bg-popover text-popover-foreground shadow-none">
+      <div className="overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-none">
         {drillBot && kind === 'mention' && (
           <div className="flex items-center gap-1.5 border-b border-border px-2 py-1.5">
             <button
@@ -621,7 +621,7 @@ export function ComposerSuggestPopover({
               {activeDescription}
             </p>
             {activeSourcePath && (
-              <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+              <p className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
                 {activeSourcePath}
               </p>
             )}

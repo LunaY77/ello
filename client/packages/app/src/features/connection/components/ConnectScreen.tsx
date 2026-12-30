@@ -385,7 +385,7 @@ export function ConnectScreen({
       )}
 
       <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
-        <div className="app-no-drag flex w-full max-w-[420px] flex-col gap-5 rounded-[14px] border border-border bg-card p-6 shadow-sm">
+        <div className="app-no-drag flex w-full max-w-[420px] flex-col gap-5 rounded-lg border border-border bg-card p-6 shadow-sm">
           {/* 头部：几何品牌标 + 单行标题（零副标题灰字） */}
           <div className="flex items-center gap-3">
             <ElloBrandMark />
@@ -401,7 +401,7 @@ export function ConnectScreen({
               data-testid="connect-local-btn"
               onClick={() => void connectLocal()}
               disabled={busy !== null}
-              className="ello-press group flex h-10 w-full items-center justify-between gap-2.5 rounded-[9px] border border-border bg-background px-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+              className="ello-press group flex h-10 w-full items-center justify-between gap-2.5 rounded-lg border border-border bg-background px-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span
@@ -411,7 +411,7 @@ export function ConnectScreen({
                 <span className="shrink-0 text-[13px] font-medium text-foreground">
                   {pick({ zh: '本机服务', en: 'Local service' })}
                 </span>
-                <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                <span className="truncate font-mono text-xs text-muted-foreground">
                   {formatHostPort(local)}
                 </span>
               </span>
@@ -458,7 +458,7 @@ export function ConnectScreen({
               spellCheck={false}
               aria-invalid={Boolean(pairPrecheckError) || undefined}
               aria-describedby={error ? errorId : undefined}
-              className="h-[34px] rounded-[7px] font-mono text-[12px]"
+              className="h-[34px] rounded-sm font-mono text-[12px]"
             />
 
             {pairPrecheckError && (
@@ -474,7 +474,7 @@ export function ConnectScreen({
             {parsedPair?.ok && (
               <div
                 data-testid="connect-pair-preview"
-                className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-background px-2.5 py-[7px] text-[12px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-[7px] text-[12px]"
               >
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <span
@@ -497,7 +497,7 @@ export function ConnectScreen({
                 variant={parsedPair?.ok ? 'default' : 'outline'}
                 data-testid="connect-pair-submit"
                 disabled={busy !== null || !parsedPair?.ok}
-                className="mt-1 h-[34px] w-full rounded-[7px]"
+                className="mt-1 h-[34px] w-full rounded-sm"
               >
                 {busy === 'pair' && <Loader2 className="animate-spin" />}
                 {pick({ zh: '连接', en: 'Connect' })}
@@ -511,7 +511,7 @@ export function ConnectScreen({
               id={errorId}
               role="alert"
               data-testid="connect-error-banner"
-              className="security-surface flex items-center gap-2 rounded-[10px] border border-border px-3 py-2.5 text-[12.5px]"
+              className="security-surface flex items-center gap-2 rounded-[10px] border border-border px-3 py-2.5 text-sm"
             >
               <span
                 aria-hidden="true"
@@ -537,7 +537,7 @@ export function ConnectScreen({
               onClick={() => {
                 setManualOpen((prev) => !prev);
               }}
-              className="inline-flex items-center gap-1.5 self-start text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="inline-flex items-center gap-1.5 self-start text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               <ChevronRight
                 aria-hidden="true"
@@ -560,7 +560,7 @@ export function ConnectScreen({
                 className="flex flex-col gap-3 pt-3"
               >
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={urlId} className="text-[12.5px]">
+                  <Label htmlFor={urlId} className="text-sm">
                     {pick({ zh: '服务端地址', en: 'Server URL' })}
                   </Label>
                   <Input
@@ -575,12 +575,12 @@ export function ConnectScreen({
                     autoComplete="url"
                     spellCheck={false}
                     aria-invalid={baseUrl !== '' && !validAddress}
-                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                    className="h-[34px] rounded-sm font-mono text-[12px]"
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={tokenId} className="text-[12.5px]">
+                  <Label htmlFor={tokenId} className="text-sm">
                     {pick({ zh: '访问 Token', en: 'Access token' })}
                   </Label>
                   <Input
@@ -595,7 +595,7 @@ export function ConnectScreen({
                     autoComplete="off"
                     spellCheck={false}
                     aria-describedby={error ? errorId : undefined}
-                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                    className="h-[34px] rounded-sm font-mono text-[12px]"
                   />
                 </div>
 
@@ -603,7 +603,7 @@ export function ConnectScreen({
                   type="submit"
                   data-testid="connect-manual-submit"
                   disabled={busy !== null || !validAddress || !token.trim()}
-                  className="h-[34px] w-full rounded-[7px]"
+                  className="h-[34px] w-full rounded-sm"
                 >
                   {busy === 'manual' && <Loader2 className="animate-spin" />}
                   {pick({ zh: '测试并连接', en: 'Test & connect' })}

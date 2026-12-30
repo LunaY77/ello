@@ -293,18 +293,18 @@ export function BotConfigView({
                   {pureName}
                 </span>
                 {activeFolderLabel ? (
-                  <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] border border-border bg-paper px-1.5 text-2xs font-medium whitespace-nowrap text-muted-foreground">
+                  <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] border border-border bg-paper px-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
                     {activeFolderLabel}
                   </span>
                 ) : null}
                 {activeModelSummary ? (
-                  <span className="hidden h-5 max-w-[260px] shrink-0 items-center truncate rounded-[var(--radius-sm)] border border-border bg-paper px-1.5 font-mono text-2xs whitespace-nowrap text-muted-foreground @[720px]:inline-flex">
+                  <span className="hidden h-5 max-w-[260px] shrink-0 items-center truncate rounded-[var(--radius-sm)] border border-border bg-paper px-1.5 font-mono text-xs whitespace-nowrap text-muted-foreground @[720px]:inline-flex">
                     {activeModelSummary}
                   </span>
                 ) : null}
                 <span
                   data-testid="bot-config-header-status"
-                  className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2 text-2xs font-medium whitespace-nowrap text-muted-foreground"
+                  className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2 text-xs font-medium whitespace-nowrap text-muted-foreground"
                 >
                   <span
                     aria-hidden="true"

@@ -171,7 +171,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
         {collapsedDisplay.kind === 'text' ? (
           <span
             className={cn(
-              'max-w-[46px] truncate text-2xs leading-none font-semibold',
+              'max-w-[46px] truncate text-xs leading-none font-semibold',
               summary.severity === 'critical'
                 ? 'text-destructive'
                 : summary.severity === 'warning'
@@ -252,7 +252,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
           data-testid="provider-quota-trigger-skeleton"
           className="h-[10px] w-16 shrink-0 animate-breathe rounded-[var(--r-sm)] bg-muted"
         />
-        <span className="ml-auto truncate text-2xs text-muted-foreground">
+        <span className="ml-auto truncate text-xs text-muted-foreground">
           {probingText}
         </span>
       </button>
@@ -326,7 +326,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
             {summary.additionalCount > 0 && (
               <span
                 data-testid="provider-quota-additional-count"
-                className="shrink-0 text-2xs text-muted-foreground"
+                className="shrink-0 text-xs text-muted-foreground"
               >
                 +{summary.additionalCount}
               </span>
@@ -359,7 +359,7 @@ function ExpandedStatusReading({
 
   if (summary.isRateLimited) {
     return (
-      <span className="inline-flex items-center gap-1 text-2xs font-medium whitespace-nowrap text-destructive">
+      <span className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-destructive">
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full bg-destructive"
@@ -385,7 +385,7 @@ function ExpandedStatusReading({
       return (
         <span
           className={cn(
-            'inline-flex items-center gap-1 text-2xs font-medium whitespace-nowrap',
+            'inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap',
             textClass,
           )}
         >
@@ -403,7 +403,7 @@ function ExpandedStatusReading({
     }
 
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {displayMode === 'remaining'
           ? pick({
               zh: `剩余 ${displayPercent}%`,
@@ -419,7 +419,7 @@ function ExpandedStatusReading({
 
   if (provider.loading) {
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {pick({ zh: '加载中…', en: 'Loading…' })}
       </span>
     );
@@ -431,7 +431,7 @@ function ExpandedStatusReading({
     const hasTokens =
       typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0;
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {cost ||
           (hasTokens
             ? `${formatCompactTokens(tokens)} tok`
@@ -442,7 +442,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'pay_as_you_go') {
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {provider.meteredSummary?.todayCostText ||
           pick({ zh: '按量计费', en: 'Pay-as-you-go' })}
       </span>
@@ -451,7 +451,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'unlimited_local') {
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {pick({ zh: '本地无限额', en: 'Unlimited' })}
       </span>
     );
@@ -459,7 +459,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'unauthenticated') {
     return (
-      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      <span className="text-xs whitespace-nowrap text-muted-foreground">
         {provider.unauthenticatedReason === 'no_plan'
           ? pick({ zh: '无订阅', en: 'No plan' })
           : pick({ zh: '未登录', en: 'Signed out' })}
@@ -469,7 +469,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'error') {
     return (
-      <span className="text-2xs whitespace-nowrap text-destructive">
+      <span className="text-xs whitespace-nowrap text-destructive">
         {pick({ zh: '读取失败', en: 'Failed' })}
       </span>
     );
@@ -819,7 +819,7 @@ export function ProviderQuotaTrigger({
       {diagnostic && (
         <div
           data-testid="provider-quota-diagnostic-strip"
-          className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-sm)] bg-paper-inset px-2 text-2xs"
+          className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-sm)] bg-paper-inset px-2 text-xs"
         >
           <span
             aria-hidden="true"
@@ -846,7 +846,7 @@ export function ProviderQuotaTrigger({
               data-testid="provider-quota-diagnostic-action"
               onClick={diagnostic.onAction}
               className={cn(
-                'inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] px-1 text-2xs font-medium text-foreground transition-colors hover:bg-accent',
+                'inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] px-1 text-xs font-medium text-foreground transition-colors hover:bg-accent',
                 FOCUS_RING,
               )}
             >

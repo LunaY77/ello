@@ -287,7 +287,7 @@ export function DevicesPanel({
           </div>
 
           {executionNodes.length === 0 ? (
-            <div className="flex h-[44px] items-center px-4 text-[12.5px] text-muted-foreground">
+            <div className="flex h-[44px] items-center px-4 text-sm text-muted-foreground">
               {pick({ zh: '暂无执行节点', en: 'No execution nodes' })}
             </div>
           ) : (
@@ -332,7 +332,7 @@ export function DevicesPanel({
                           {visibleCaps.map((cap) => (
                             <span
                               key={cap}
-                              className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-muted-foreground"
+                              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-2xs leading-none whitespace-nowrap text-muted-foreground"
                             >
                               {cap}
                             </span>
@@ -342,7 +342,7 @@ export function DevicesPanel({
                               <TooltipTrigger asChild>
                                 <span
                                   data-testid={`device-caps-overflow-${node.key}`}
-                                  className="inline-flex h-5 shrink-0 cursor-default items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-muted-foreground"
+                                  className="inline-flex h-5 shrink-0 cursor-default items-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-2xs leading-none whitespace-nowrap text-muted-foreground"
                                 >
                                   +{overflowCaps.length}
                                 </span>
@@ -377,12 +377,12 @@ export function DevicesPanel({
                                 void handleRevoke(node.deviceId, node.name);
                               }
                             }}
-                            className="ello-press inline-flex h-6 items-center justify-center rounded-[5px] border border-transparent px-2 text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[var(--destructive)]/25 hover:bg-[var(--destructive)]/10 hover:text-[var(--destructive)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
+                            className="ello-press inline-flex h-6 items-center justify-center rounded-sm border border-transparent px-2 text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[var(--destructive)]/25 hover:bg-[var(--destructive)]/10 hover:text-[var(--destructive)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
                           >
                             {pick({ zh: '吊销', en: 'Revoke' })}
                           </button>
                         ) : (
-                          <span className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground">
+                          <span className="inline-flex h-5 items-center rounded-sm border border-border bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground">
                             {pick({ zh: '本机', en: 'Local' })}
                           </span>
                         )}
@@ -403,7 +403,7 @@ export function DevicesPanel({
           </div>
 
           {clientDevices.length === 0 ? (
-            <div className="flex h-[44px] items-center px-4 text-[12.5px] text-muted-foreground">
+            <div className="flex h-[44px] items-center px-4 text-sm text-muted-foreground">
               {pick({ zh: '暂无已配对客户端', en: 'No paired clients' })}
             </div>
           ) : (
@@ -437,7 +437,7 @@ export function DevicesPanel({
                       <span className="truncate text-[13px] font-medium whitespace-nowrap text-foreground">
                         {device.name}
                       </span>
-                      <span className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] leading-none font-medium whitespace-nowrap text-muted-foreground">
+                      <span className="inline-flex h-5 shrink-0 items-center rounded-sm border border-border bg-secondary px-1.5 text-[11px] leading-none font-medium whitespace-nowrap text-muted-foreground">
                         {platformLabel(device.platform)}
                       </span>
                     </div>
@@ -450,7 +450,7 @@ export function DevicesPanel({
                         {isCurrent ? (
                           <span
                             data-testid={`device-current-badge-${device.id}`}
-                            className="inline-flex h-5 items-center rounded-[5px] border border-border bg-accent px-1.5 text-[11px] font-medium whitespace-nowrap text-foreground"
+                            className="inline-flex h-5 items-center rounded-sm border border-border bg-accent px-1.5 text-[11px] font-medium whitespace-nowrap text-foreground"
                           >
                             {pick({ zh: '当前', en: 'Current' })}
                           </span>
@@ -462,7 +462,7 @@ export function DevicesPanel({
                             onClick={() => {
                               void handleRevoke(device.id, device.name);
                             }}
-                            className="ello-press inline-flex h-6 items-center justify-center rounded-[5px] border border-transparent px-2 text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[var(--destructive)]/25 hover:bg-[var(--destructive)]/10 hover:text-[var(--destructive)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
+                            className="ello-press inline-flex h-6 items-center justify-center rounded-sm border border-transparent px-2 text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[var(--destructive)]/25 hover:bg-[var(--destructive)]/10 hover:text-[var(--destructive)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-45"
                           >
                             {pick({ zh: '吊销', en: 'Revoke' })}
                           </button>

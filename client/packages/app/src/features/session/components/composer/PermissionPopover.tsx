@@ -173,7 +173,7 @@ export function PermissionPopover({
           );
           focusItemAt(activeIndex >= 0 ? activeIndex : 0);
         }}
-        className="w-auto max-w-[280px] min-w-[216px] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+        className="w-auto max-w-[280px] min-w-[216px] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
       >
         <div
           role="menu"

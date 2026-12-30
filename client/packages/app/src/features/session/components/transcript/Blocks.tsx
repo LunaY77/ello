@@ -420,7 +420,7 @@ export const HandoffReceiptCard = memo(function HandoffReceiptCard({
       {showSummary && expanded ? (
         <pre
           id={detailsId}
-          className="max-h-60 overflow-auto rounded-[8px] border border-border bg-muted/35 p-2.5 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-foreground/85"
+          className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/35 p-2.5 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-foreground/85"
         >
           {step.summary}
         </pre>

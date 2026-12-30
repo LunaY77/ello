@@ -116,31 +116,29 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
 
   await page.getByTestId('chrome-nav-tasks').click();
 
-  // 1. Centered wide MissionControlPage renders with zero drawer and zero + New Item button
-  await expect(page.getByTestId('mission-control-page')).toBeVisible();
-  await expect(page.getByTestId('mc-list-surface')).toBeVisible();
-  await expect(page.getByTestId('mc-new-item-btn')).toHaveCount(0);
-  await expect(page.getByTestId('item-detail-view')).toHaveCount(0);
+  // 1. Unified Command Stage (/) renders triage spotlight, active formations, and standby roster
+  await expect(page.getByTestId('command-stage')).toBeVisible();
+  await expect(page.getByTestId('command-stage-spotlight')).toBeVisible();
+  await expect(page.getByTestId('command-stage-formations')).toBeVisible();
 
   const choiceRow = page
-    .locator('[data-slot="mc-row"]')
-    .filter({ hasText: '确认发布基线切流策略？' });
+    .locator('[data-testid^="command-stage-triage-row-"]')
+    .filter({ hasText: '确认发布基线切流策略？' })
+    .first();
   await expect(choiceRow).toBeVisible();
 
-  // 2. Multi-select Bot filter via B keyboard shortcut
-  await page.keyboard.press('b');
-  const botPopover = page.getByTestId('mc-bot-popover');
-  await expect(botPopover).toBeVisible();
-  await botPopover.getByTestId(`mc-bot-option-${seeded.researcher.id}`).click();
-  await page.keyboard.press('Escape');
-  await expect(botPopover).toBeHidden();
-  await expect(page.getByTestId('mc-bot-clear')).toBeVisible();
-  await page.getByTestId('mc-bot-clear').click();
-  await expect(choiceRow).toBeVisible();
+  // 2. Status filter tabs switch cleanly between active / done / cancelled / all
+  await page.getByTestId('command-stage-filter-active').click();
+  await expect(
+    page
+      .locator('[data-testid^="command-stage-formation-"]')
+      .filter({ hasText: '交付全局一叠与任务控制面' }),
+  ).toBeVisible();
+  await page.getByTestId('command-stage-filter-all').click();
 
-  // 3. Cross-route Cmd+Shift+U from Bots route jumps to Mission Control and auto-opens the most urgent Deck
-  await page.getByTestId('chrome-zoom-all-bots').click();
-  await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
+  // 3. Cross-route Cmd+Shift+U from another route jumps to Command Stage (/) and auto-opens the most urgent Deck
+  await page.getByTestId('chrome-nav-automations').click();
+  await expect(page.getByTestId('command-stage')).toHaveCount(0);
   const urgentShortcut = await page.evaluate(() => {
     const navObj = navigator as Navigator & {
       userAgentData?: { platform?: string };
@@ -149,7 +147,7 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     return mac ? 'Meta+Shift+KeyU' : 'Control+Shift+KeyU';
   });
   await page.keyboard.press(urgentShortcut);
-  await expect(page.getByTestId('mission-control-page')).toBeVisible();
+  await expect(page.getByTestId('command-stage')).toBeVisible();
 
   const deckDialog = page.getByTestId('deck-dialog');
   await expect(deckDialog).toBeVisible();
@@ -157,7 +155,6 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     '确认发布基线切流策略？',
   );
   const hashDuringDeck = await page.evaluate(() => location.hash);
-  expect(hashDuringDeck).toContain('/mission-control');
 
   // Right-pane readonly transcript loads real session context from Go ello-server
   const transcript = deckDialog.getByTestId('deck-readonly-transcript');
@@ -173,19 +170,19 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     '立即全量切流',
   );
 
-  // Close Deck with Escape (URL remains on /mission-control)
+  // Close Deck with Escape (URL remains on /)
   await page.keyboard.press('Escape');
   await expect(deckDialog).toBeHidden();
   expect(await page.evaluate(() => location.hash)).toBe(hashDuringDeck);
 
   // 5. Inspect flat WorkItems directly in global Deck without mutating status
   const leadRow = page
-    .locator('[data-slot="mc-row"]')
+    .locator('[data-testid^="command-stage-formation-"]')
     .filter({ hasText: '交付全局一叠与任务控制面' });
   await expect(leadRow).toBeVisible();
 
   const researcherRow = page
-    .locator('[data-slot="mc-row"]')
+    .locator('[data-testid^="command-stage-formation-"]')
     .filter({ hasText: '核对多选 Bot 筛选与扁平任务流' });
   await expect(researcherRow).toBeVisible();
   await researcherRow.click();

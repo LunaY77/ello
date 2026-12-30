@@ -340,7 +340,7 @@ export function SettingsStatusBadge({
       data-slot="settings-status-badge"
       data-tone={tone}
       className={cn(
-        'inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] bg-muted/60 px-1.5 text-[11px] font-medium whitespace-nowrap',
+        'inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm bg-muted/60 px-1.5 text-[11px] font-medium whitespace-nowrap',
         tone === 'ready' && 'text-foreground',
         tone === 'neutral' && 'text-muted-foreground',
         tone === 'error' && 'text-[var(--destructive)]',

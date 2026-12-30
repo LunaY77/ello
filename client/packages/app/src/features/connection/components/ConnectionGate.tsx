@@ -301,7 +301,7 @@ export function RevokedUnauthorizedCard({
       data-testid="revoked-401-screen"
       className="app-drag-region flex h-dvh items-center justify-center bg-background p-6"
     >
-      <div className="security-surface app-no-drag flex w-full max-w-[420px] flex-col gap-4 rounded-[12px] border border-border p-5">
+      <div className="security-surface app-no-drag flex w-full max-w-[420px] flex-col gap-4 rounded-lg border border-border p-5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-[9px]">
             <span
@@ -314,32 +314,32 @@ export function RevokedUnauthorizedCard({
           </div>
           <span
             data-testid="revoked-401-badge"
-            className="shrink-0 rounded-[5px] border border-border bg-muted px-[7px] py-[2px] font-mono text-[11px] font-medium text-muted-foreground"
+            className="shrink-0 rounded-sm border border-border bg-muted px-[7px] py-[2px] font-mono text-[11px] font-medium text-muted-foreground"
           >
             401
           </span>
         </div>
 
-        <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted px-3 py-0.5">
-          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+        <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-muted px-3 py-0.5">
+          <div className="flex h-[34px] items-center justify-between gap-3 text-sm">
             <span className="shrink-0 text-muted-foreground">
               {pick({ zh: '主机', en: 'Host' })}
             </span>
             <span className="flex min-w-0 items-center gap-1.5 text-foreground">
               <span className="truncate font-medium">{hostName}</span>
-              <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">
                 {hostAddr}
               </span>
             </span>
           </div>
-          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex h-[34px] items-center justify-between gap-3 text-sm">
             <span className="shrink-0 text-muted-foreground">
               {pick({ zh: '设备', en: 'Device' })}
             </span>
             <span className="flex min-w-0 items-center gap-1.5 text-foreground">
               <span className="truncate font-medium">{deviceName}</span>
               {deviceId && (
-                <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
                   {deviceId}
                 </span>
               )}
@@ -359,7 +359,7 @@ export function RevokedUnauthorizedCard({
             data-testid="revoked-repair-btn"
             disabled={busy}
             onClick={() => void handleRepair()}
-            className="h-[34px] flex-1 rounded-[7px]"
+            className="h-[34px] flex-1 rounded-sm"
           >
             {busy && <Loader2 className="animate-spin" />}
             {pick({ zh: '重新配对', en: 'Pair again' })}
@@ -370,7 +370,7 @@ export function RevokedUnauthorizedCard({
             data-testid="revoked-switch-host-btn"
             disabled={busy}
             onClick={() => void handleSwitchOther()}
-            className="h-[34px] flex-1 rounded-[7px]"
+            className="h-[34px] flex-1 rounded-sm"
           >
             {otherProfiles.length > 0
               ? pick({ zh: '切换其他主机', en: 'Switch host' })
@@ -382,7 +382,7 @@ export function RevokedUnauthorizedCard({
           <div
             role="listbox"
             aria-label={pick({ zh: '选择其他主机', en: 'Choose another host' })}
-            className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted/60"
+            className="flex flex-col divide-y divide-border rounded-lg border border-border bg-muted/60"
           >
             {otherProfiles.map((profile) => (
               <button
@@ -392,7 +392,7 @@ export function RevokedUnauthorizedCard({
                 aria-selected={false}
                 disabled={busy}
                 onClick={() => void handlePickProfile(profile)}
-                className="flex h-8 items-center justify-between gap-2 px-3 text-left text-[12.5px] text-foreground transition-colors first:rounded-t-[7px] last:rounded-b-[7px] hover:bg-accent"
+                className="flex h-8 items-center justify-between gap-2 px-3 text-left text-sm text-foreground transition-colors first:rounded-t-sm last:rounded-b-sm hover:bg-accent"
               >
                 <span className="truncate font-medium">{profile.name}</span>
                 <span className="shrink-0 font-mono text-[11px] text-muted-foreground">

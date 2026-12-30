@@ -63,7 +63,7 @@ export const WorkItemAnswerNoticeRow = memo(function WorkItemAnswerNoticeRow({
             }}
             className={cn(
               baseClass,
-              'cursor-pointer rounded-[5px] transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+              'cursor-pointer rounded-sm transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
             )}
           >
             {inner}
@@ -144,7 +144,7 @@ export const WorkItemAnswerNoticeRow = memo(function WorkItemAnswerNoticeRow({
           }}
           className={cn(
             baseClass,
-            'cursor-pointer rounded-[5px] transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+            'cursor-pointer rounded-sm transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
           )}
         >
           {inner}

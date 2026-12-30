@@ -318,7 +318,7 @@ export function ConnectorCard({
         <span
           data-testid="connector-status-badge"
           className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium whitespace-nowrap',
+            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
             isConnected
               ? 'bg-diff-add-bg text-diff-add-fg'
               : isError
@@ -561,7 +561,7 @@ export function ConnectorCard({
                 </Button>
               )}
               {connector.has_secret && (
-                <span className="text-2xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   ({connector.secret_source})
                 </span>
               )}
@@ -607,7 +607,7 @@ export function ConnectorCard({
                     </Button>
                   )}
                   {connector.has_encrypt_key && (
-                    <span className="text-2xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       ({connector.encrypt_key_source})
                     </span>
                   )}
@@ -639,7 +639,7 @@ export function ConnectorCard({
                     setPeerKindDraft('dm');
                   }}
                   className={cn(
-                    'rounded-sm px-2 py-0.5 text-2xs font-medium transition-colors',
+                    'rounded-sm px-2 py-0.5 text-xs font-medium transition-colors',
                     peerKindDraft === 'dm'
                       ? 'bg-accent text-accent-foreground'
                       : 'text-muted-foreground hover:text-foreground',
@@ -654,7 +654,7 @@ export function ConnectorCard({
                     setPeerKindDraft('group');
                   }}
                   className={cn(
-                    'rounded-sm px-2 py-0.5 text-2xs font-medium transition-colors',
+                    'rounded-sm px-2 py-0.5 text-xs font-medium transition-colors',
                     peerKindDraft === 'group'
                       ? 'bg-accent text-accent-foreground'
                       : 'text-muted-foreground hover:text-foreground',
@@ -720,9 +720,9 @@ export function ConnectorCard({
                 {whitelistMembers.map((member) => (
                   <li
                     key={member.peer_id}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-2xs"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-xs"
                   >
-                    <span className="rounded-[var(--radius-sm)] bg-muted px-1 py-px text-2xs font-medium text-muted-foreground">
+                    <span className="rounded-[var(--radius-sm)] bg-muted px-1 py-px text-xs font-medium text-muted-foreground">
                       {member.peer_kind === 'group'
                         ? pick({ zh: '群聊', en: 'Group' })
                         : pick({ zh: '单聊', en: 'DM' })}
@@ -798,7 +798,7 @@ export function ConnectorCard({
                       {roleLabel && roleLabel !== pureName ? (
                         <span
                           title={roleLabel}
-                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-2xs leading-[18px] text-muted-foreground"
+                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-xs leading-[18px] text-muted-foreground"
                         >
                           {roleLabel}
                         </span>

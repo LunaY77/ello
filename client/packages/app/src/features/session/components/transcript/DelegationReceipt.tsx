@@ -208,7 +208,7 @@ export const DelegationReceipt = memo(function DelegationReceipt({
       aria-label={title}
       data-testid="delegation-receipt"
       className={cn(
-        'max-w-[min(88%,620px)] rounded-[8px] border border-border bg-card px-3 py-2',
+        'max-w-[min(88%,620px)] rounded-lg border border-border bg-card px-3 py-2',
         status === 'failed' && 'border-destructive/40',
       )}
     >

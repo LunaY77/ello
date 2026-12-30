@@ -193,7 +193,7 @@ export function HostSwitcher({
               zh: `切换主机，当前 ${activeProfile.name}`,
               en: `Switch host, active ${activeProfile.name}`,
             })}
-            className="ello-press flex h-8 w-full items-center justify-between gap-2 rounded-[7px] px-2 text-left text-[12.5px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            className="ello-press flex h-8 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             <span className="flex min-w-0 flex-1 items-center gap-2">
               <span
@@ -243,7 +243,7 @@ export function HostSwitcher({
                     handleSelectProfile(profile);
                   }}
                   className={cn(
-                    'flex h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[12.5px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+                    'flex h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
                     isActive
                       ? 'bg-accent font-medium text-foreground'
                       : 'text-foreground hover:bg-accent/60',
@@ -290,7 +290,7 @@ export function HostSwitcher({
             type="button"
             data-testid="host-switcher-add-btn"
             onClick={handleAddHost}
-            className="flex h-[30px] w-full items-center gap-2 rounded-[6px] px-2 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring"
+            className="flex h-[30px] w-full items-center gap-2 rounded-[6px] px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring"
           >
             <Plus aria-hidden="true" className="size-3.5 shrink-0" />
             <span>{pick({ zh: '添加主机', en: 'Add host' })}</span>

@@ -320,7 +320,7 @@ export function CodeTreeDrawer({
               setMode('files');
             }}
             className={cn(
-              'rounded-[4px] text-2xs font-medium transition-none',
+              'rounded-[var(--r-sm)] text-xs font-medium transition-none',
               activeMode === 'files'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -336,7 +336,7 @@ export function CodeTreeDrawer({
               setMode('contents');
             }}
             className={cn(
-              'rounded-[4px] text-2xs font-medium transition-none',
+              'rounded-[var(--r-sm)] text-xs font-medium transition-none',
               activeMode === 'contents'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -367,7 +367,7 @@ export function CodeTreeDrawer({
                   onClick={() => {
                     void toggleDir(node);
                   }}
-                  className="flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[12px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[var(--r-sm)] pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {isLoading ? (
                     <Loader2
@@ -422,7 +422,7 @@ export function CodeTreeDrawer({
                   }
                 }}
                 className={cn(
-                  'flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[12px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[var(--r-sm)] pr-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   active
                     ? 'bg-accent font-medium text-accent-foreground'
                     : 'text-foreground/85 hover:bg-accent/60',
@@ -432,7 +432,7 @@ export function CodeTreeDrawer({
                   aria-hidden
                   className="size-3.5 shrink-0 text-muted-foreground"
                 />
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">
                   {node.name || baseName(filePath)}
                 </span>
                 {statusBadge ? (
@@ -440,7 +440,7 @@ export function CodeTreeDrawer({
                     data-git-status={statusBadge}
                     aria-label={t('cmt.agentEdits')}
                     className={cn(
-                      'shrink-0 font-mono text-[10px] font-medium tabular-nums',
+                      'shrink-0 font-mono text-2xs font-medium tabular-nums',
                       BADGE_CLASS[statusBadge],
                     )}
                   >
@@ -560,7 +560,7 @@ export function CodeTreeDrawer({
                               onSelectFile(match.file, opts);
                             }
                           }}
-                          className="flex h-6 w-full items-center gap-1.5 rounded-[5px] px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                          className="flex h-6 w-full items-center gap-1.5 rounded-sm px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <span className="w-6 shrink-0 text-right text-muted-foreground tabular-nums">
                             {match.line}
@@ -568,7 +568,7 @@ export function CodeTreeDrawer({
                           <span className="min-w-0 flex-1 truncate">
                             {before.trimStart()}
                             {hit ? (
-                              <mark className="rounded-[2px] bg-primary/20 px-0.5 text-foreground">
+                              <mark className="rounded-none bg-primary/20 px-0.5 text-foreground">
                                 {hit}
                               </mark>
                             ) : null}

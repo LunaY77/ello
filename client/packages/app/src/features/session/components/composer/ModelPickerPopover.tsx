@@ -548,7 +548,7 @@ export function ModelPickerPopover({
           event.preventDefault();
           menuRef.current?.focus();
         }}
-        className="relative w-[276px] max-w-[calc(100vw-16px)] overflow-visible rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+        className="relative w-[276px] max-w-[calc(100vw-16px)] overflow-visible rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
       >
         <div>
           {flyoutSide === 'inline' && flyoutModel ? (
@@ -859,7 +859,7 @@ export function ModelPickerPopover({
                 >
                   <div
                     data-flyout-side={flyoutSide}
-                    className="ello-enter-popover max-h-[min(320px,calc(100vh-110px))] w-[192px] overflow-y-auto rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+                    className="ello-enter-popover max-h-[min(320px,calc(100vh-110px))] w-[192px] overflow-y-auto rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
                   >
                     {!flyoutModel.available ? (
                       <div

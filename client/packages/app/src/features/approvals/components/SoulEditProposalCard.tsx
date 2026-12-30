@@ -116,14 +116,14 @@ function UnifiedDiffViewport({
 
   if (lines.length === 0) {
     return (
-      <div className="rounded-[7px] border border-border/80 bg-[var(--sec-code-bg)] px-3 py-2 font-mono text-xs text-muted-foreground">
+      <div className="rounded-sm border border-border/80 bg-[var(--sec-code-bg)] px-3 py-2 font-mono text-xs text-muted-foreground">
         {pick({ zh: '暂无差异内容', en: 'No diff content' })}
       </div>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-[7px] border border-border/80 bg-[var(--sec-code-bg)]">
+    <div className="overflow-hidden rounded-sm border border-border/80 bg-[var(--sec-code-bg)]">
       <div
         role="region"
         aria-label={pick({
@@ -191,7 +191,7 @@ function UnifiedDiffViewport({
             type="button"
             data-testid="soul-diff-expand-toggle"
             onClick={onToggleExpand}
-            className="text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             {expanded
               ? pick({ zh: '收起 Diff', en: 'Collapse diff' })
@@ -495,7 +495,7 @@ export function SoulEditProposalCard({
           onClick={() => {
             setResolvedOpen((prev) => !prev);
           }}
-          className="ello-press-subtle flex h-[34px] w-full min-w-0 items-center gap-2 rounded-[8px] bg-foreground/[0.025] px-3 text-left text-[12.5px] transition-colors hover:bg-foreground/[0.05] focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-press-subtle flex h-[34px] w-full min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.025] px-3 text-left text-sm transition-colors hover:bg-foreground/[0.05] focus-visible:outline-2 focus-visible:outline-ring"
         >
           {isApproved ? (
             <Check
@@ -559,12 +559,12 @@ export function SoulEditProposalCard({
             data-testid="soul-proposal-warning-dot"
             className="size-[7px] shrink-0 rounded-full bg-warning-dot"
           />
-          <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--sec-fg)]">
+          <span className="text-base font-semibold tracking-[-0.01em] text-[var(--sec-fg)]">
             {pick({ zh: '提议更新 SOUL.md', en: 'Proposed SOUL.md update' })}
           </span>
           <span
             data-testid="soul-proposal-bot-chip"
-            className="inline-flex h-5 max-w-[140px] shrink-0 items-center truncate rounded-[5px] border border-border bg-secondary px-1.5 text-[11.5px] font-medium text-foreground"
+            className="inline-flex h-5 max-w-[140px] shrink-0 items-center truncate rounded-sm border border-border bg-secondary px-1.5 text-xs font-medium text-foreground"
           >
             {pureBotName}
           </span>
@@ -572,7 +572,7 @@ export function SoulEditProposalCard({
 
         <div
           data-testid="soul-proposal-diff-stats"
-          className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] font-medium tabular-nums"
+          className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-xs font-medium tabular-nums"
         >
           <span className="text-[var(--diff-add-fg)]">
             +{effectiveProposal.addedLines}
@@ -587,7 +587,7 @@ export function SoulEditProposalCard({
       {effectiveProposal.reason ? (
         <p
           data-testid="soul-proposal-reason"
-          className="mt-2 line-clamp-2 text-[12.5px] leading-[1.5] text-[var(--sec-muted)]"
+          className="mt-2 line-clamp-2 text-sm leading-[1.5] text-[var(--sec-muted)]"
         >
           <span>{pick({ zh: '变更原因：', en: 'Reason: ' })}</span>
           <span className="text-[var(--sec-fg)]/90">
@@ -613,7 +613,7 @@ export function SoulEditProposalCard({
         <div
           role="alert"
           data-testid="soul-proposal-conflict"
-          className="mt-2.5 flex items-center justify-between gap-2 rounded-[7px] border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+          className="mt-2.5 flex items-center justify-between gap-2 rounded-sm border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <AlertTriangle aria-hidden className="size-3.5 shrink-0" />

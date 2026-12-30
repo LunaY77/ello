@@ -98,7 +98,7 @@ export function ComposerQuoteChip({
           onMouseEnter={scheduleOpen}
           onMouseLeave={scheduleClose}
           className={cn(
-            'ello-enter-chip group/quote inline-flex h-7 max-w-[min(100%,340px)] cursor-default items-center gap-1.5 rounded-[7px] border border-link/20 bg-link/12 px-2.5 text-link transition-colors duration-[120ms] select-none',
+            'ello-enter-chip group/quote inline-flex h-7 max-w-[min(100%,340px)] cursor-default items-center gap-1.5 rounded-sm border border-link/20 bg-link/12 px-2.5 text-link transition-colors duration-[120ms] select-none',
             'pointer-hover:hover:bg-link/18',
           )}
         >
@@ -122,7 +122,7 @@ export function ComposerQuoteChip({
               onRemove(quote.id);
             }}
             className={cn(
-              'inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-link/70 transition-[opacity,background-color,color,transform] duration-[120ms] hover:bg-link/15 hover:text-link focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.95]',
+              'inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-link/70 transition-[opacity,background-color,color,transform] duration-[120ms] hover:bg-link/15 hover:text-link focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.95]',
               'pointer-hover:opacity-65 pointer-hover:group-hover/quote:opacity-100',
             )}
           >
