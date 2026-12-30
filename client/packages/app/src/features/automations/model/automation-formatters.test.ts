@@ -6,6 +6,8 @@ import {
   formatAutomationEvent,
   formatAutomationInterval,
   formatAutomationSchedule,
+  formatEventWaitKind,
+  formatWaitRemaining,
   isOpaqueInternalPeerId,
 } from './automation-formatters';
 
@@ -105,5 +107,27 @@ describe('automation-formatters', () => {
     expect(isOpaqueInternalPeerId('')).toBe(true);
     expect(isOpaqueInternalPeerId('LunaY77/ello#42')).toBe(false);
     expect(isOpaqueInternalPeerId('研发协同群')).toBe(false);
+  });
+
+  it('formats event_waits kind labels and remaining countdowns cleanly', () => {
+    expect(formatEventWaitKind('external_event', 'zh-CN')).toBe('事件等待');
+    expect(formatEventWaitKind('external_event', 'en')).toBe('Event wait');
+    expect(formatEventWaitKind('timer', 'zh-CN')).toBe('定时唤醒');
+    expect(formatEventWaitKind('delegate_settled', 'en')).toBe(
+      'Delegation wait',
+    );
+    expect(formatEventWaitKind('mail_reply', 'zh-CN')).toBe('邮件回复');
+
+    const now = Date.parse('2026-12-30T10:00:00.000Z');
+    expect(formatWaitRemaining('2026-12-30T11:48:00.000Z', 'zh-CN', now)).toBe(
+      '剩余 1h 48m',
+    );
+    expect(formatWaitRemaining('2026-12-30T10:06:42.000Z', 'en', now)).toBe(
+      'Left 06:42',
+    );
+    expect(formatWaitRemaining('2026-12-30T09:59:00.000Z', 'zh-CN', now)).toBe(
+      '已到期',
+    );
+    expect(formatWaitRemaining(null, 'en', now)).toBeNull();
   });
 });

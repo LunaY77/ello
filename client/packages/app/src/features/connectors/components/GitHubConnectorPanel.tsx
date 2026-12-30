@@ -354,7 +354,11 @@ export function GitHubConnectorPanel({
               en: 'Refresh GitHub status',
             })}
             onClick={() => {
-              void statusQuery.refetch();
+              void statusQuery.refetch().then(() => {
+                void queryClient.invalidateQueries({
+                  queryKey: ['connectors'],
+                });
+              });
             }}
             className="ml-auto text-muted-foreground hover:text-foreground"
           >
@@ -402,7 +406,7 @@ export function GitHubConnectorPanel({
                   data-scope={item.scope}
                   data-present={item.present ? 'true' : 'false'}
                   className={cn(
-                    'inline-flex h-5 items-center gap-1 rounded-[5px] border px-1.5 font-mono text-2xs',
+                    'inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 font-mono text-2xs',
                     item.present
                       ? 'border-border bg-diff-add-bg text-diff-add-fg'
                       : item.required
@@ -492,7 +496,7 @@ export function GitHubConnectorPanel({
             {repoMappings.map((mapping) => (
               <li
                 key={`${mapping.project_id}:${mapping.full_name}`}
-                className="inline-flex h-5 max-w-full items-center gap-1 rounded-[5px] border border-border bg-secondary px-2 font-mono text-2xs text-foreground"
+                className="inline-flex h-5 max-w-full items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-2 font-mono text-2xs text-foreground"
               >
                 <GitBranch
                   aria-hidden="true"
@@ -517,14 +521,14 @@ export function GitHubConnectorPanel({
         className="border-t border-border pt-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[13px] font-semibold text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {pick({ zh: 'Bot 授权范围', en: 'Bot access scope' })}
           </h2>
           <div
             role="group"
             aria-label={pick({ zh: 'Bot 授权范围', en: 'Bot access scope' })}
             data-testid="github-policy-mode-toggle"
-            className="inline-flex h-7 items-center rounded-[7px] border border-border bg-muted p-0.5"
+            className="inline-flex h-7 items-center rounded-[var(--radius-sm)] border border-border bg-muted p-0.5"
           >
             <button
               type="button"
@@ -534,7 +538,7 @@ export function GitHubConnectorPanel({
                 handlePolicyModeChange('all');
               }}
               className={cn(
-                'inline-flex h-6 items-center rounded-[5px] px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                'inline-flex h-6 items-center rounded-[var(--radius-sm)] px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                 policy.mode === 'all'
                   ? 'bg-popover font-medium text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
@@ -550,7 +554,7 @@ export function GitHubConnectorPanel({
                 handlePolicyModeChange('allowlist');
               }}
               className={cn(
-                'inline-flex h-6 items-center rounded-[5px] px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                'inline-flex h-6 items-center rounded-[var(--radius-sm)] px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                 policy.mode === 'allowlist'
                   ? 'bg-popover font-medium text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
@@ -564,7 +568,7 @@ export function GitHubConnectorPanel({
         {policy.mode === 'allowlist' && (
           <div
             data-testid="github-bot-allowlist"
-            className="mt-2.5 divide-y divide-border/70 overflow-hidden rounded-[9px] border border-border bg-card"
+            className="mt-2.5 divide-y divide-border/70 overflow-hidden rounded-[var(--radius-md)] border border-border bg-card"
           >
             {bots.length === 0 ? (
               <div className="px-3 py-4 text-center text-xs text-muted-foreground">
@@ -593,14 +597,14 @@ export function GitHubConnectorPanel({
                         size="xs"
                         className="size-[22px] shrink-0"
                       />
-                      <span className="max-w-[180px] shrink-0 truncate text-[13px] font-medium text-foreground">
+                      <span className="max-w-[180px] shrink-0 truncate text-sm font-medium text-foreground">
                         {pureName}
                       </span>
                       {roleLabel && roleLabel !== pureName ? (
                         <span
                           title={roleLabel}
                           data-testid={`github-bot-acl-role-${bot.id}`}
-                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[5px] bg-secondary px-1.5 align-middle text-[11px] leading-[18px] text-muted-foreground"
+                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-2xs leading-[18px] text-muted-foreground"
                         >
                           {roleLabel}
                         </span>
@@ -639,7 +643,7 @@ export function GitHubConnectorPanel({
             onClick={() => {
               setAuditExpanded((prev) => !prev);
             }}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] py-0.5 text-left text-[13px] font-semibold text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span>
               {pick({ zh: '调用审计记录', en: 'Audit logs' })} (
@@ -662,7 +666,7 @@ export function GitHubConnectorPanel({
                   en: 'Filter by outcome',
                 })}
                 data-testid="github-audit-outcome-filter"
-                className="inline-flex h-6 items-center rounded-[6px] border border-border bg-muted p-0.5 text-[11.5px]"
+                className="inline-flex h-6 items-center rounded-[var(--radius-sm)] border border-border bg-muted p-0.5 text-2xs"
               >
                 {(
                   [
@@ -686,7 +690,7 @@ export function GitHubConnectorPanel({
                       setOutcomeFilter(opt.id);
                     }}
                     className={cn(
-                      'inline-flex h-5 items-center rounded-[4px] px-2 transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                      'inline-flex h-5 items-center rounded-[var(--radius-sm)] px-2 transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                       outcomeFilter === opt.id
                         ? 'bg-popover font-medium text-foreground shadow-2xs'
                         : 'text-muted-foreground hover:text-foreground',
@@ -701,7 +705,7 @@ export function GitHubConnectorPanel({
                 <SelectTrigger
                   aria-label={pick({ zh: '按 Bot 筛选', en: 'Filter by bot' })}
                   data-testid="github-audit-bot-filter"
-                  className="h-6 w-[112px] rounded-[6px] px-2 text-[11.5px]"
+                  className="h-6 w-[112px] rounded-[var(--radius-sm)] px-2 text-2xs"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -748,20 +752,20 @@ export function GitHubConnectorPanel({
         {auditExpanded && (
           <div
             data-testid="github-audit-table"
-            className="mt-2.5 overflow-hidden rounded-[9px] border border-border bg-card"
+            className="mt-2.5 overflow-hidden rounded-[var(--radius-md)] border border-border bg-card"
           >
-            <div className="flex h-8 items-center gap-2.5 border-b border-border bg-muted/45 px-3 text-[11px] font-medium text-muted-foreground">
-              <span className="w-[68px] shrink-0">
+            <div className="flex h-8 items-center gap-2.5 border-b border-border bg-muted/45 px-3 text-2xs font-medium text-muted-foreground">
+              <span className="w-[64px] shrink-0">
                 {pick({ zh: '时间', en: 'Time' })}
               </span>
-              <span className="w-[116px] shrink-0">Bot</span>
+              <span className="w-[104px] shrink-0">Bot</span>
               <span className="w-[164px] shrink-0 whitespace-nowrap">
                 {pick({ zh: '操作', en: 'Operation' })}
               </span>
               <span className="min-w-0 flex-1">
                 {pick({ zh: '目标', en: 'Target' })}
               </span>
-              <span className="w-[72px] shrink-0 text-right">
+              <span className="w-[68px] shrink-0 text-right">
                 {pick({ zh: '结果', en: 'Outcome' })}
               </span>
             </div>
@@ -784,17 +788,23 @@ export function GitHubConnectorPanel({
                     entry.bot_id ||
                     '—';
                   const badge = outcomeDisplay(entry.outcome);
+                  const targetDisplay = entry.target_ref.trim() || '—';
+                  const detailTrimmed = (entry.detail ?? '').trim();
+                  const targetTitle =
+                    entry.outcome === 'denied' && detailTrimmed
+                      ? `${targetDisplay} · ${detailTrimmed}`
+                      : targetDisplay;
                   return (
                     <div
                       key={entry.id}
                       data-testid="github-audit-row"
                       data-audit-outcome={entry.outcome}
-                      className="flex h-9 items-center gap-2.5 px-3 text-[12px] hover:bg-accent/40"
+                      className="flex min-h-9 items-center gap-2.5 px-3 py-1.5 text-xs hover:bg-accent/40"
                     >
-                      <span className="w-[68px] shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                      <span className="w-[64px] shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                         {formatAuditTime(entry.created_at)}
                       </span>
-                      <div className="flex w-[116px] min-w-0 shrink-0 items-center gap-1.5">
+                      <div className="flex w-[104px] min-w-0 shrink-0 items-center gap-1.5">
                         <BotAvatar
                           botId={matchedBot?.id ?? entry.bot_id ?? pureName}
                           icon={
@@ -820,21 +830,22 @@ export function GitHubConnectorPanel({
                         <span
                           title={entry.operation}
                           data-testid="github-audit-operation"
-                          className="inline-block h-5 max-w-full truncate rounded-[4px] border border-border bg-secondary px-1.5 align-middle font-mono text-[11px] leading-[18px] whitespace-nowrap text-foreground"
+                          className="inline-block h-5 max-w-full truncate rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 align-middle font-mono text-2xs leading-[18px] whitespace-nowrap text-foreground"
                         >
                           {entry.operation}
                         </span>
                       </div>
                       <span
-                        title={entry.target_ref}
-                        className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-foreground"
+                        data-testid="github-audit-target"
+                        title={targetTitle}
+                        className="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
                       >
-                        {entry.target_ref || '—'}
+                        {targetDisplay}
                       </span>
                       <span
                         title={entry.detail || badge.label}
                         className={cn(
-                          'inline-flex w-[72px] shrink-0 items-center justify-end gap-1.5 text-[11.5px] font-medium whitespace-nowrap',
+                          'inline-flex w-[68px] shrink-0 items-center justify-end gap-1.5 text-2xs font-medium whitespace-nowrap',
                           badge.textClass,
                         )}
                       >

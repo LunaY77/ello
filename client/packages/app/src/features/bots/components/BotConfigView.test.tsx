@@ -126,7 +126,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('renders single-column 4-group config without inner 192px sidebar, switches to flattened 2-column Persona & Memory, and strips @ prefix', () => {
+  it('renders single-layer 3-tab Bot profile navigation without second-level anchor bar, switches cleanly across tabs, and strips @ prefix', () => {
     const profileWithAt: BotConfigProfile = {
       ...createStoryDefaultProfile('zh-CN'),
       name: '@主控',
@@ -140,37 +140,44 @@ describe('BotConfigView (jsdom component tests)', () => {
       screen.getByTestId('bot-config-header-name').textContent,
     ).not.toContain('@');
 
-    // 彻底无 192px 内嵌左侧子导航栏，配置页 4 个分组以单栏纵向一次呈现 + 顶部轻锚点
+    // 单层三段式导航（概览与人设 | 记忆与技能 | 权限与绑定），彻底无双层 Tab 套娃与内嵌侧栏
     expect(screen.queryByTestId('bot-config-subnav')).toBeNull();
-    expect(screen.getByTestId('bot-config-anchors')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-config-anchors')).toBeNull();
+    const tablist = screen.getByTestId('bot-profile-tablist');
+    expect(within(tablist).getAllByRole('tab')).toHaveLength(3);
+    expect(screen.getByTestId('bot-header-tab-overview')).toHaveTextContent(
+      '概览与人设',
+    );
+    expect(screen.getByTestId('bot-header-tab-memory')).toHaveTextContent(
+      '记忆与技能',
+    );
+    expect(screen.getByTestId('bot-header-tab-permissions')).toHaveTextContent(
+      '权限与绑定',
+    );
     expect(
       screen.getByTestId('bot-config-section-general'),
     ).toBeInTheDocument();
     expect(screen.getByTestId('bot-config-section-engine')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-overview-soul-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-config-danger-zone')).toBeInTheDocument();
+
+    // 切换至「记忆与技能」：左侧 40+ 技能装配 + 右侧统一文件清单
+    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
+    expect(screen.getByTestId('bot-skills-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-config-section-memory')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-tab-index')).toBeNull();
+    expect(screen.getByTestId('memory-file-soul')).toBeInTheDocument();
+    expect(screen.getByTestId('memory-file-index')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
+
+    // 切换至「权限与绑定」：三档权限 + 工作目录 + GitHub/飞书连接器绑定
+    fireEvent.click(screen.getByTestId('bot-header-tab-permissions'));
     expect(
       screen.getByTestId('bot-config-section-permissions'),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId('bot-config-section-connectors'),
     ).toBeInTheDocument();
-
-    // 删除 Bot 危险区位于单栏配置页最底部（连接器与技能分组之后）
-    const connectorsSection = screen.getByTestId(
-      'bot-config-section-connectors',
-    );
-    const dangerZone = screen.getByTestId('bot-config-danger-zone');
-    expect(
-      connectorsSection.compareDocumentPosition(dangerZone) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-
-    // 切换至平级「人设与记忆」页签：扁平 2 栏统一文件清单（无 3 段子标签）
-    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
-    expect(screen.getByTestId('bot-config-section-memory')).toBeInTheDocument();
-    expect(screen.queryByTestId('memory-tab-index')).toBeNull();
-    expect(screen.getByTestId('memory-file-soul')).toBeInTheDocument();
-    expect(screen.getByTestId('memory-file-index')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
   });
 
   it('supports Harness & 38-Model command popovers keyboard nav, IME guard, and symmetric native browser occlusion', () => {
@@ -242,7 +249,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('strictly renders GitHub and Feishu connectors ONLY with zero Slack/Telegram/QQ/Webhook/MCP, and filters skills', () => {
+  it('strictly renders GitHub and Feishu connectors ONLY with zero Slack/Telegram/QQ/Webhook/MCP, and pins enabled skills above collapsible source library groups', () => {
     const onOpenGlobal = vi.fn();
     render(
       <ControlledBotConfigHarness
@@ -278,26 +285,32 @@ describe('BotConfigView (jsdom component tests)', () => {
     fireEvent.click(screen.getByTestId('open-global-connectors-btn'));
     expect(onOpenGlobal).toHaveBeenCalledTimes(1);
 
-    // 技能按来源过滤与关键词搜索
-    fireEvent.click(screen.getByTestId('skill-source-builtin'));
-    const skillsList = screen.getByTestId('skills-list');
+    // 切至「记忆与技能」校验已启用技能置顶展开 + 全局技能库按来源默认折叠 + 实时搜索
+    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
+    const enabledSection = screen.getByTestId('skills-enabled-section');
     expect(
-      within(skillsList).getByTestId('skill-row-github-issues'),
+      within(enabledSection).getByTestId('skill-row-github-issues'),
     ).toBeInTheDocument();
+    // 未启用技能默认折叠在全局技能库各来源分组内
+    const builtinToggle = screen.getByTestId('skill-group-toggle-builtin');
+    expect(builtinToggle).toHaveAttribute('aria-expanded', 'false');
     expect(
-      within(skillsList).queryByTestId('skill-row-orca-cli'),
-    ).not.toBeInTheDocument();
+      screen.queryByTestId('skill-row-test-driven-development'),
+    ).toBeNull();
 
-    fireEvent.click(screen.getByTestId('skill-source-all'));
-    fireEvent.change(screen.getByTestId('skill-search-input'), {
-      target: { value: 'playwright' },
-    });
+    // 点击展开「官方内建」分组后可见未启用技能
+    fireEvent.click(builtinToggle);
+    expect(builtinToggle).toHaveAttribute('aria-expanded', 'true');
     expect(
-      within(skillsList).getByTestId('skill-row-playwright-core'),
+      screen.getByTestId('skill-row-test-driven-development'),
     ).toBeInTheDocument();
-    expect(
-      within(skillsList).queryByTestId('skill-row-github-issues'),
-    ).not.toBeInTheDocument();
+
+    // 实时搜索跨已启用与全局库自动展开命中分组
+    fireEvent.change(screen.getByTestId('skill-search-input'), {
+      target: { value: 'sharp-edges' },
+    });
+    expect(screen.getByTestId('skill-row-sharp-edges')).toBeInTheDocument();
+    expect(screen.queryByTestId('skill-row-github-issues')).toBeNull();
   });
 
   it('enforces 3-tier permission modes with zero boolean tool switches and toggles workspace grants', () => {
@@ -683,6 +696,7 @@ describe('BotConfigView (jsdom component tests)', () => {
       ).not.toBeInTheDocument();
       expect(document.activeElement).toBe(folderTrigger);
 
+      fireEvent.click(screen.getByTestId('bot-header-tab-permissions'));
       const addWsBtn = screen.getByTestId('add-workspace-btn');
       fireEvent.click(addWsBtn);
       expect(
@@ -846,7 +860,8 @@ describe('BotConfigView (jsdom component tests)', () => {
     fireEvent.click(screen.getByTestId('open-delete-bot-btn'));
     expect(screen.getByTestId('delete-bot-confirm-box')).toBeInTheDocument();
 
-    // P2-2: 多飞书实例 data-testid 必须携带 connector ID 唯一化（单栏配置页直接可见）
+    // P2-2: 多飞书实例 data-testid 必须携带 connector ID 唯一化（切至权限与绑定可见）
+    fireEvent.click(screen.getByTestId('bot-header-tab-permissions'));
     const connectorsList = screen.getByTestId('connectors-list');
     expect(
       within(connectorsList).getByTestId('connector-row-github'),
@@ -1022,5 +1037,130 @@ describe('BotConfigView (jsdom component tests)', () => {
       'shared-guide.md',
       '# Shared Guide Updated',
     );
+  });
+
+  it('folds 42 skills into pinned Enabled section + collapsed Built-in/Workspace/Personal groups and hides empty MEMORY.md date columns', () => {
+    const onUndoTidy = vi.fn();
+    const skills42: BotConfigSkillItem[] = [
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `sk-en-${i}`,
+        name: `enabled-skill-${i + 1}`,
+        slashCommand: `/en-${i + 1}`,
+        source: 'builtin' as const,
+        enabled: true,
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `sk-bi-${i}`,
+        name: `builtin-skill-${i + 1}`,
+        slashCommand: `/bi-${i + 1}`,
+        source: 'builtin' as const,
+        enabled: false,
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        id: `sk-ws-${i}`,
+        name: `workspace-skill-${i + 1}`,
+        slashCommand: `/ws-${i + 1}`,
+        source: 'project' as const,
+        enabled: false,
+      })),
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: `sk-ps-${i}`,
+        name: `personal-skill-${i + 1}`,
+        slashCommand: `/ps-${i + 1}`,
+        source: 'personal' as const,
+        enabled: false,
+      })),
+    ];
+
+    render(
+      <ChromeLocaleContext.Provider value="zh-CN">
+        <BotConfigView
+          profile={createStoryDefaultProfile('zh-CN')}
+          folders={STORY_FOLDERS}
+          harnesses={STORY_HARNESSES}
+          models={STORY_MODELS}
+          projects={STORY_PROJECTS}
+          connectors={STORY_CONNECTORS}
+          skills={skills42}
+          soulContent={STORY_SOUL_DOCUMENT.zh}
+          memoryFacts={[
+            {
+              id: 'nodate-1',
+              date: '',
+              text: 'architecture-redlines.md — 核心发布流程与权限隔离边界',
+              source: '反馈',
+            },
+            {
+              id: 'nodate-2',
+              date: '—',
+              text: 'release-convention.md — 每次发版前执行 verify.sh',
+              source: '项目',
+            },
+          ]}
+          memoryTidyReceipt={{
+            runId: 'mtr_99',
+            addedCount: 1,
+            updatedCount: 2,
+            deletedCount: 0,
+            skippedCount: 1,
+            sessionsScanned: 5,
+          }}
+          topicNotes={STORY_TOPIC_NOTES}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          defaultSection="memory"
+          initialMemoryItem="index"
+          onUndoTidyMemory={onUndoTidy}
+        />
+      </ChromeLocaleContext.Provider>,
+    );
+
+    // 42 skills: 4 enabled pinned & expanded; 38 collapsed across builtin (12), workspace (8), personal (18)
+    expect(screen.getByTestId('skills-count-stat')).toHaveTextContent(
+      '已启用 4 / 共 42',
+    );
+    expect(
+      within(screen.getByTestId('skills-enabled-section')).getAllByRole(
+        'switch',
+      ),
+    ).toHaveLength(4);
+    expect(screen.getByTestId('skill-group-toggle-builtin')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByTestId('skill-group-toggle-workspace')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByTestId('skill-group-toggle-personal')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.queryByTestId('skill-row-personal-skill-18')).toBeNull();
+
+    // Expand personal group on click
+    fireEvent.click(screen.getByTestId('skill-group-toggle-personal'));
+    expect(
+      screen.getByTestId('skill-row-personal-skill-18'),
+    ).toBeInTheDocument();
+
+    // Live search finds workspace skill without manually opening workspace group
+    fireEvent.change(screen.getByTestId('skill-search-input'), {
+      target: { value: 'workspace-skill-7' },
+    });
+    expect(
+      screen.getByTestId('skill-row-workspace-skill-7'),
+    ).toBeInTheDocument();
+
+    // MEMORY.md without dates hides the left date column completely (zero w-[82px] gap)
+    expect(screen.getByTestId('memory-fact-nodate-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-fact-date-nodate-1')).toBeNull();
+    expect(screen.queryByTestId('memory-fact-date-nodate-2')).toBeNull();
+
+    // MemoryTidyReceipt renders with one-click undo
+    expect(screen.getByTestId('memory-tidy-receipt')).toHaveTextContent(
+      '本次整理新增 1 条',
+    );
+    fireEvent.click(screen.getByTestId('memory-tidy-undo-btn'));
+    expect(onUndoTidy).toHaveBeenCalledWith('mtr_99');
   });
 });

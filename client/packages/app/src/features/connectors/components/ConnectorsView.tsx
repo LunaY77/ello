@@ -47,6 +47,9 @@ export function ConnectorsView({
   const visibleConnectors = connectors.filter((item) =>
     SUPPORTED_CONNECTOR_KINDS.has(item.kind),
   );
+  const connectedCount = visibleConnectors.filter(
+    (item) => item.connection_state === 'connected',
+  ).length;
   const { bots } = useBots();
   const [adding, setAdding] = useState(false);
 
@@ -186,11 +189,30 @@ export function ConnectorsView({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-5">
+      <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-5 px-6 py-5">
         <div
           data-testid="connectors-action-bar"
-          className="flex items-center justify-end gap-2"
+          className="flex flex-wrap items-center justify-between gap-2"
         >
+          <div className="flex items-center gap-2">
+            {connectedCount > 0 ? (
+              <span
+                data-testid="connectors-connected-summary"
+                className="inline-flex h-6 items-center gap-1.5 rounded-full bg-diff-add-bg px-2.5 text-2xs font-medium text-diff-add-fg tabular-nums"
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-success"
+                />
+                <span>
+                  {pick({
+                    zh: `${connectedCount} 项已连接`,
+                    en: `${connectedCount} connected`,
+                  })}
+                </span>
+              </span>
+            ) : null}
+          </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

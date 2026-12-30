@@ -429,3 +429,95 @@ func TestAutomationRunZeroValuesAndEmptyEventPayload(t *testing.T) {
 		t.Fatalf("automation run-show dropped zero fields: err=%v stderr=%s out=%s", err, showErr, showOut)
 	}
 }
+
+func TestAutomationCreateAndUpdateSkipOnEmptyStdoutFlag(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Body:   string(raw),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/automations":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"auto_precheck_1","name":"DirtyCheck","bot_id":"bot_1","trigger_kind":"cron","schedule_expr":"*/30 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_cmd":"git status --porcelain","precheck_timeout_s":15,"skip_on_empty_stdout":true,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"idle","revision":1,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/automations/auto_precheck_1":
+			_, _ = w.Write([]byte(`{"id":"auto_precheck_1","name":"DirtyCheck","bot_id":"bot_1","trigger_kind":"cron","schedule_expr":"*/30 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_cmd":"git status --porcelain","precheck_timeout_s":15,"skip_on_empty_stdout":true,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"idle","revision":2,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/automations/auto_precheck_1":
+			_, _ = w.Write([]byte(`{"id":"auto_precheck_1","name":"DirtyCheck","bot_id":"bot_1","trigger_kind":"cron","schedule_expr":"*/30 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_cmd":"git status --porcelain","precheck_timeout_s":15,"skip_on_empty_stdout":false,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"idle","revision":3,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	setupHostEnv(t, srv.URL)
+	t.Setenv("ELLO_API_TOKEN", "test_api_tok")
+
+	// 1. Default create sends skip_on_empty_stdout: true.
+	if _, errOut, err := runCLI([]string{
+		"automation", "create",
+		"--name", "DirtyCheck",
+		"--bot-id", "bot_1",
+		"--trigger-kind", "cron",
+		"--schedule-expr", "*/30 * * * *",
+		"--precheck-cmd", "git status --porcelain",
+		"--prompt", "check dirty files",
+	}, nil); err != nil {
+		t.Fatalf("automation create default skip_on_empty_stdout failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 2. Explicit --skip-on-empty-stdout=false sends false on create.
+	if _, errOut, err := runCLI([]string{
+		"automation", "create",
+		"--name", "AlwaysExitZero",
+		"--bot-id", "bot_1",
+		"--trigger-kind", "manual",
+		"--precheck-cmd", "true",
+		"--skip-on-empty-stdout=false",
+		"--prompt", "run on exit 0",
+	}, nil); err != nil {
+		t.Fatalf("automation create --skip-on-empty-stdout=false failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 3. Update toggles --skip-on-empty-stdout=false in PATCH body.
+	if _, errOut, err := runCLI([]string{
+		"automation", "update", "auto_precheck_1",
+		"--skip-on-empty-stdout=false",
+	}, nil); err != nil {
+		t.Fatalf("automation update --skip-on-empty-stdout=false failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 4. --help explicitly documents skipping on non-zero exit or empty stdout.
+	helpOut, _, err := runCLI([]string{"automation", "create", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("automation create --help failed: %v", err)
+	}
+	if !strings.Contains(helpOut, "--skip-on-empty-stdout") || !strings.Contains(strings.ToLower(helpOut), "empty stdout") {
+		t.Fatalf("expected --skip-on-empty-stdout default help text, got:\n%s", helpOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) < 4 {
+		t.Fatalf("expected at least 4 HTTP requests, got %d", len(requests))
+	}
+	if !strings.Contains(requests[0].Body, `"skip_on_empty_stdout":true`) {
+		t.Fatalf("expected default skip_on_empty_stdout:true on create, got: %s", requests[0].Body)
+	}
+	if !strings.Contains(requests[1].Body, `"skip_on_empty_stdout":false`) {
+		t.Fatalf("expected explicit skip_on_empty_stdout:false on create, got: %s", requests[1].Body)
+	}
+	patchReq := requests[len(requests)-1]
+	if patchReq.Method != http.MethodPatch || !strings.Contains(patchReq.Body, `"skip_on_empty_stdout":false`) {
+		t.Fatalf("expected PATCH with skip_on_empty_stdout:false, got: %+v", patchReq)
+	}
+}

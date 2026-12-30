@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -12,7 +13,13 @@ import (
 	"github.com/LunaY77/ello/cli/internal/clictx"
 )
 
-var validMemoryScopes = []string{"bot", "project"}
+var (
+	validMemoryScopes       = []string{"bot", "project"}
+	validMemoryTypes        = []string{"user", "feedback", "project", "reference"}
+	validMemoryMaintenances = []string{"auto", "manual"}
+)
+
+const maxMemoryDescriptionRunes = 120
 
 type memorySearchJSONOutput struct {
 	OK    bool                         `json:"ok"`
@@ -313,18 +320,59 @@ func newMemoryReadCmd(rt *clictx.Runtime) *cobra.Command {
 	return cmd
 }
 
+// extractFrontmatterForWrite splits optional leading YAML frontmatter from
+// Markdown content so callers combining --description with frontmatter-bearing
+// files still pass clean body text and preserve frontmatter metadata fallbacks.
+func extractFrontmatterForWrite(raw string) (body, fmType, fmMaint string) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	trimmedLeft := strings.TrimLeft(normalized, "\ufeff")
+	if !strings.HasPrefix(trimmedLeft, "---\n") {
+		return raw, "", ""
+	}
+	rest := trimmedLeft[len("---\n"):]
+	endIdx := strings.Index(rest, "\n---\n")
+	bodyStart := 0
+	if endIdx >= 0 {
+		bodyStart = endIdx + len("\n---\n")
+	} else if strings.HasSuffix(rest, "\n---") {
+		endIdx = len(rest) - len("\n---")
+		bodyStart = len(rest)
+	} else {
+		return raw, "", ""
+	}
+	header := rest[:endIdx]
+	for line := range strings.SplitSeq(header, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(key))
+		v := strings.Trim(strings.TrimSpace(val), `"'`)
+		switch k {
+		case "type":
+			fmType = v
+		case "maintenance":
+			fmMaint = v
+		}
+	}
+	return strings.TrimLeft(rest[bodyStart:], "\n"), fmType, fmMaint
+}
+
 func newMemoryWriteCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		topic            string
 		content          string
 		contentFile      string
 		fromStdin        bool
+		memType          string
+		description      string
+		maintenance      string
 		expectedRevision string
 		scope            string
 		botRef           string
 		projectRef       string
 	)
-	const hint = "ello memory write <topic> (--content '<md>' | --content-file <path> | --stdin) [--expected-revision '<rev>'] [--scope bot|project] [--dry-run]"
+	const hint = "ello memory write <topic> (--content '<md>' | --content-file <path> | --stdin) [--type user|feedback|project|reference] [--description '<summary>'] [--maintenance auto|manual] [--expected-revision '<rev>'] [--scope bot|project] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "write [topic]",
 		Short: "Write or update a memory topic in bot or project scope",
@@ -338,9 +386,16 @@ func newMemoryWriteCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return clictx.ValidationErr(err.Error())
 			}
+			cleanType := strings.ToLower(strings.TrimSpace(memType))
+			cleanDesc := strings.TrimSpace(description)
+			cleanMaint := strings.ToLower(strings.TrimSpace(maintenance))
 			if err := clictx.Check(
 				clictx.ResourceID("topic", resolvedTopic),
 				clictx.RequiredOneOf("--scope", scope, validMemoryScopes),
+				clictx.OneOf("--type", cleanType, validMemoryTypes),
+				clictx.OneOf("--maintenance", cleanMaint, validMemoryMaintenances),
+				clictx.NoControl("--description", cleanDesc),
+				clictx.Reject(utf8.RuneCountInString(cleanDesc) > maxMemoryDescriptionRunes, fmt.Sprintf("--description must be at most %d characters.", maxMemoryDescriptionRunes)),
 				clictx.OptionalResourceID("--bot", botRef),
 				clictx.OptionalResourceID("--project", projectRef),
 				clictx.NoControl("--expected-revision", expectedRevision),
@@ -351,7 +406,44 @@ func newMemoryWriteCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 
 			cleanRev := strings.TrimSpace(expectedRevision)
-			dryBody := map[string]any{"content": resolvedContent}
+			dryBody := map[string]any{}
+			var (
+				structuredBody  string
+				structuredType  string
+				structuredMaint string
+			)
+			if cleanDesc != "" {
+				// Structured PUT path: server requires description + type + body.
+				extractedBody, fmType, fmMaint := extractFrontmatterForWrite(resolvedContent)
+				structuredBody = strings.TrimSpace(extractedBody)
+				if structuredBody == "" {
+					return clictx.ValidationErr("--content body must not be empty when --description is set.")
+				}
+				structuredType = clictx.FirstNonEmpty(cleanType, strings.ToLower(strings.TrimSpace(fmType)))
+				if structuredType == "" {
+					if scope == "project" {
+						structuredType = "project"
+					} else {
+						structuredType = "reference"
+					}
+				}
+				structuredMaint = clictx.FirstNonEmpty(cleanMaint, strings.ToLower(strings.TrimSpace(fmMaint)))
+				dryBody["description"] = cleanDesc
+				dryBody["type"] = structuredType
+				dryBody["body"] = structuredBody
+				if structuredMaint != "" {
+					dryBody["maintenance"] = structuredMaint
+				}
+			} else {
+				// Raw content path: preserves server-side YAML frontmatter parsing while forwarding explicit overrides.
+				dryBody["content"] = resolvedContent
+				if cleanType != "" {
+					dryBody["type"] = cleanType
+				}
+				if cleanMaint != "" {
+					dryBody["maintenance"] = cleanMaint
+				}
+			}
 			if cleanRev != "" {
 				dryBody["expected_revision"] = cleanRev
 			}
@@ -365,26 +457,49 @@ func newMemoryWriteCmd(rt *clictx.Runtime) *cobra.Command {
 					return nil, err
 				}
 				if scope == "bot" {
-					return client.PutBotMemoryTopic(cmd.Context(), &api.PutBotMemoryTopicRequest{
+					req := &api.PutBotMemoryTopicRequest{
 						BotId:            botID,
 						Topic:            resolvedTopic,
-						Content:          api.Ptr(resolvedContent),
 						ExpectedRevision: api.NonEmptyPtr(cleanRev),
-					})
+					}
+					if cleanDesc != "" {
+						req.Description = cleanDesc
+						req.Type = structuredType
+						req.Body = structuredBody
+						req.Maintenance = api.NonEmptyPtr(structuredMaint)
+					} else {
+						req.Content = api.Ptr(resolvedContent)
+						req.Type = cleanType
+						req.Maintenance = api.NonEmptyPtr(cleanMaint)
+					}
+					return client.PutBotMemoryTopic(cmd.Context(), req)
 				}
-				return client.PutProjectMemoryTopic(cmd.Context(), &api.PutProjectMemoryTopicRequest{
+				req := &api.PutProjectMemoryTopicRequest{
 					ProjectId:        projectID,
 					Topic:            resolvedTopic,
-					Content:          api.Ptr(resolvedContent),
 					ExpectedRevision: api.NonEmptyPtr(cleanRev),
-				})
+				}
+				if cleanDesc != "" {
+					req.Description = cleanDesc
+					req.Type = structuredType
+					req.Body = structuredBody
+					req.Maintenance = api.NonEmptyPtr(structuredMaint)
+				} else {
+					req.Content = api.Ptr(resolvedContent)
+					req.Type = cleanType
+					req.Maintenance = api.NonEmptyPtr(cleanMaint)
+				}
+				return client.PutProjectMemoryTopic(cmd.Context(), req)
 			})
 		}),
 	}
 	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Target memory topic name")
-	cmd.Flags().StringVarP(&content, "content", "c", "", "Markdown content to write")
+	cmd.Flags().StringVarP(&content, "content", "c", "", "Markdown content to write (supports optional YAML frontmatter)")
 	cmd.Flags().StringVar(&contentFile, "content-file", "", "Path to a local file containing Markdown content")
 	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "Read Markdown content from standard input")
+	cmd.Flags().StringVar(&memType, "type", "", "Optional memory category: user|feedback|project|reference")
+	cmd.Flags().StringVar(&description, "description", "", "Optional one-line index summary (1-120 chars)")
+	cmd.Flags().StringVar(&maintenance, "maintenance", "", "Optional maintenance policy: auto|manual")
 	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected revision for optimistic locking")
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
 	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")

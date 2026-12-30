@@ -8,7 +8,9 @@ import type {
   BotConfigPermissionMode,
   BotConfigPrimaryPermissionMode,
   BotConfigProjectMemory,
+  BotConfigSkillGroupId,
   BotConfigSkillItem,
+  BotConfigSkillSource,
   BotConfigSkillSourceFilter,
   BotConfigTopicNote,
 } from './bot-config-types';
@@ -336,6 +338,107 @@ export function filterSupportedConnectors(
     const kind: string = item.kind;
     return kind === 'github' || kind === 'feishu';
   });
+}
+
+/** 技能库按来源分组结果。 */
+export interface GroupedSkillLibraryBucket {
+  readonly id: BotConfigSkillGroupId;
+  readonly items: readonly BotConfigSkillItem[];
+}
+
+/** 技能列表双区结构：已启用置顶展开 + 全局可用技能库按来源分组。 */
+export interface GroupedSkillsResult {
+  readonly enabled: readonly BotConfigSkillItem[];
+  readonly libraryGroups: readonly GroupedSkillLibraryBucket[];
+  readonly totalEnabledCount: number;
+  readonly totalLibraryCount: number;
+  readonly totalCount: number;
+  readonly matchedCount: number;
+}
+
+const SKILL_GROUP_ORDER: readonly BotConfigSkillGroupId[] = [
+  'builtin',
+  'workspace',
+  'personal',
+  'plugin',
+  'bot',
+];
+
+function mapSkillSourceToGroupId(
+  source: BotConfigSkillSource,
+): BotConfigSkillGroupId {
+  switch (source) {
+    case 'project':
+      return 'workspace';
+    case 'personal':
+      return 'personal';
+    case 'plugin':
+      return 'plugin';
+    case 'bot':
+      return 'bot';
+    default:
+      return 'builtin';
+  }
+}
+
+/**
+ * 将技能列表按「已启用技能（置顶）」与「全局可用技能库（按官方内建 / 工作区 / 个人分组）」拆分并执行实时搜索过滤。
+ */
+export function groupBotSkills(
+  skills: readonly BotConfigSkillItem[],
+  query: string,
+): GroupedSkillsResult {
+  const q = query.trim().toLowerCase();
+  const totalEnabledCount = skills.filter((s) => s.enabled).length;
+  const matched = q
+    ? skills.filter(
+        (skill) =>
+          skill.name.toLowerCase().includes(q) ||
+          skill.slashCommand.toLowerCase().includes(q),
+      )
+    : skills;
+
+  const enabled: BotConfigSkillItem[] = [];
+  const buckets = new Map<BotConfigSkillGroupId, BotConfigSkillItem[]>();
+
+  for (const skill of matched) {
+    if (skill.enabled) {
+      enabled.push(skill);
+      continue;
+    }
+    const groupId = mapSkillSourceToGroupId(skill.source);
+    const list = buckets.get(groupId);
+    if (list) {
+      list.push(skill);
+    } else {
+      buckets.set(groupId, [skill]);
+    }
+  }
+
+  const libraryGroups: GroupedSkillLibraryBucket[] = [];
+  for (const groupId of SKILL_GROUP_ORDER) {
+    const items = buckets.get(groupId);
+    if (items && items.length > 0) {
+      libraryGroups.push({ id: groupId, items });
+    }
+  }
+
+  return {
+    enabled,
+    libraryGroups,
+    totalEnabledCount,
+    totalLibraryCount: skills.length - totalEnabledCount,
+    totalCount: skills.length,
+    matchedCount: matched.length,
+  };
+}
+
+/** 判断 `MEMORY.md` 事实条目是否具有真实有效日期前缀（排除空串、短横与占位破折号）。 */
+export function hasMeaningfulFactDate(
+  date: string | null | undefined,
+): boolean {
+  const trimmed = (date ?? '').trim();
+  return trimmed !== '' && trimmed !== '—' && trimmed !== '-';
 }
 
 /** 按来源分段与关键字实时过滤装配技能。 */

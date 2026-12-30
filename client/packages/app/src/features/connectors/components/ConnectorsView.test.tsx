@@ -449,6 +449,80 @@ describe('ConnectorsView', () => {
       expect(unwatchBadge?.parentElement?.className).toContain(
         'whitespace-nowrap',
       );
+      const targets = within(auditSection).getAllByTestId(
+        'github-audit-target',
+      );
+      const prTarget = targets.find(
+        (el) => el.textContent === 'LunaY77/ello#241',
+      );
+      expect(prTarget).toBeDefined();
+      expect(prTarget?.className).toContain('min-w-0');
+      expect(prTarget?.className).toContain('flex-1');
+      expect(prTarget?.getAttribute('title')).toContain('LunaY77/ello#241');
     });
+  });
+
+  it('renders full-width audit target_ref with title tooltip for both allowed and denied entries alongside green connected summary', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const coderBot = backend.bots[0];
+    backend.connectors.push({
+      id: 'conn_gh_fullwidth',
+      kind: 'github',
+      name: 'GitHub',
+      mark: 'GH',
+      enabled: true,
+      transport_mode: 'polling',
+      endpoint: null,
+      app_id: null,
+      has_secret: false,
+      secret_source: 'none',
+      has_encrypt_key: false,
+      encrypt_key_source: 'none',
+      config: { auth_mode: 'gh_cli', host: 'github.com' },
+      default_bot_id: coderBot?.id ?? null,
+      connection_state: 'connected',
+      last_error: null,
+      last_connected_at: '2026-12-30T10:00:00Z',
+      whitelist_count: 0,
+      allowed_bot_ids: coderBot ? [coderBot.id] : [],
+      revision: 2,
+      created_at: '2026-12-30T08:00:00Z',
+      updated_at: '2026-12-30T10:00:00Z',
+    });
+    backend.connectorAuditLogs = [
+      {
+        id: 'caud_482_denied',
+        connector_id: 'conn_gh_fullwidth',
+        connector_kind: 'github',
+        bot_id: coderBot?.id ?? 'bot_1',
+        bot_name: coderBot?.name ?? 'ops-agy',
+        operation: 'github.pr_merge',
+        target_ref: 'LunaY77/ello#482',
+        outcome: 'denied',
+        detail: 'ACL 仅限只读巡检',
+        created_at: '2026-12-30T18:14:32Z',
+      },
+    ];
+
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub' });
+    expect(
+      screen.getByTestId('connectors-connected-summary'),
+    ).toHaveTextContent('已连接');
+    const auditToggle = await within(ghCard).findByTestId(
+      'github-audit-toggle',
+    );
+    await user.click(auditToggle);
+
+    const targetCell = await within(ghCard).findByTestId('github-audit-target');
+    expect(targetCell).toHaveTextContent('LunaY77/ello#482');
+    expect(targetCell.className).toContain('min-w-0');
+    expect(targetCell.className).toContain('flex-1');
+    expect(targetCell.getAttribute('title')).toContain('LunaY77/ello#482');
+    expect(targetCell.getAttribute('title')).toContain('ACL 仅限只读巡检');
   });
 });

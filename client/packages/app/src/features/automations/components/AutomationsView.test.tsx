@@ -311,7 +311,7 @@ describe('AutomationsView & NewAutomationDialog', () => {
     const waitSection = await screen.findByTestId(
       'automations-once-waits-section',
     );
-    expect(waitSection).toHaveTextContent('等待中（一次）');
+    expect(waitSection).toHaveTextContent('挂起等待中');
     expect(waitSection).toHaveTextContent('监听 PR #343 CI 检查');
     expect(waitSection).toHaveTextContent('PR 检查完成');
     expect(waitSection).not.toHaveTextContent(
@@ -344,6 +344,125 @@ describe('AutomationsView & NewAutomationDialog', () => {
     });
     await waitFor(() => {
       expect(screen.queryByTestId('automations-once-waits-section')).toBeNull();
+    });
+  });
+
+  it('displays live GET /v1/waits?state=active with match_ref_id, one-click cancel, and defaults precheck skip_on_empty_stdout=true', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    const botId = bot?.id ?? 'bot_lead';
+    const deadlineIso = new Date(Date.now() + 95 * 60 * 1000).toISOString();
+    let activeWaits = [
+      {
+        id: 'wait_pr_482',
+        wait_kind: 'external_event',
+        match_ref_id: 'LunaY77/ello#482',
+        target_bot_id: botId,
+        target_session_id: 'sess_482',
+        prompt_note: 'CI 状态变更或新增评审评论',
+        state: 'active',
+        deadline_at: deadlineIso,
+        work_item_id: null,
+        created_at: new Date().toISOString(),
+        resolved_at: null,
+      },
+    ];
+    let cancelledId: string | null = null;
+
+    const shell = createTestShell(backend);
+    const originalFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.pathname === '/v1/waits') {
+        return new Response(JSON.stringify({ ok: true, items: activeWaits }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        method === 'POST' &&
+        url.pathname === '/v1/waits/wait_pr_482/cancel'
+      ) {
+        cancelledId = 'wait_pr_482';
+        activeWaits = [];
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            wait: {
+              id: 'wait_pr_482',
+              wait_kind: 'external_event',
+              match_ref_id: 'LunaY77/ello#482',
+              target_bot_id: botId,
+              target_session_id: 'sess_482',
+              prompt_note: 'CI 状态变更或新增评审评论',
+              state: 'cancelled',
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!originalFetch) throw new Error('fetch unavailable');
+      return originalFetch(input, init);
+    };
+
+    renderWithProviders(
+      <>
+        <AutomationsView />
+        <NewAutomationDialog />
+      </>,
+      { shell },
+    );
+
+    const waitRow = await screen.findByTestId('event-wait-row-wait_pr_482');
+    expect(
+      screen.getByTestId('event-wait-target-wait_pr_482'),
+    ).toHaveTextContent('LunaY77/ello#482');
+    expect(waitRow).toHaveTextContent('事件等待');
+    expect(
+      screen.getByTestId('event-wait-remaining-wait_pr_482'),
+    ).toHaveTextContent(/剩余/);
+
+    // One-click cancel calls POST /v1/waits/wait_pr_482/cancel and clears the row
+    await user.click(screen.getByTestId('cancel-event-wait-wait_pr_482'));
+    await waitFor(() => {
+      expect(cancelledId).toBe('wait_pr_482');
+      expect(screen.queryByTestId('event-wait-row-wait_pr_482')).toBeNull();
+    });
+
+    // NewAutomationDialog defaults skip_on_empty_stdout=true and submits it cleanly
+    await user.click(screen.getByRole('button', { name: '新建自动化' }));
+    const dialog = await screen.findByRole('dialog');
+    const skipCheckbox = within(dialog).getByTestId<HTMLInputElement>(
+      'auto-skip-empty-stdout',
+    );
+    expect(skipCheckbox.checked).toBe(true);
+    expect(dialog).toHaveTextContent('退出码非零 或 标准输出为空时跳过');
+
+    await user.type(within(dialog).getByLabelText('名称'), '工作区变动巡检');
+    await user.type(
+      within(dialog).getByLabelText('前置检查命令（可选）'),
+      'git status --porcelain',
+    );
+    await user.click(within(dialog).getByRole('button', { name: '创建' }));
+
+    await waitFor(() => {
+      const createReq = backend.requests.find(
+        (req) => req.method === 'POST' && req.path === '/v1/automations',
+      );
+      expect(createReq?.body).toMatchObject({
+        name: '工作区变动巡检',
+        precheck_cmd: 'git status --porcelain',
+        skip_on_empty_stdout: true,
+      });
     });
   });
 });

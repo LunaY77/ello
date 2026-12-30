@@ -187,3 +187,127 @@ func TestMemorySubcommandsPatchArchiveRestoreTidyRebuildAndSearchFlags(t *testin
 			sawIncludeArchived, sawSearchFlags, sawPatchBody, sawArchiveBody, sawTidyBody)
 	}
 }
+
+func TestMemoryWriteMetadataFlagsAndFrontmatterPreservation(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedMemoryReq
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		requests = append(requests, recordedMemoryReq{
+			method: r.Method,
+			path:   r.URL.Path,
+			query:  r.URL.RawQuery,
+			body:   body,
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
+			_, _ = w.Write([]byte(`{"items":[{"id":"bot_dev","name":"developer","role":"dev","icon":"bot","color":"#000","enabled":true,"default_harness_id":"native","default_effort":"medium","default_permission_mode":"inherit","computer_target":"local","who_can_ask":"owner_only","allowed_skills":[],"project_ids":["proj_ello"],"projects":[{"project_id":"proj_ello","access_role":"member"}],"folder_position":0,"soul_revision":"s1","revision":1,"created_at":"2026-12-27T00:00:00Z","updated_at":"2026-12-27T00:00:00Z"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects":
+			_, _ = w.Write([]byte(`{"items":[{"id":"proj_ello","name":"ello","root_path":"/tmp/ello","host_id":"local","is_git_repo":true,"revision":1,"created_at":"2026-12-27T00:00:00Z","updated_at":"2026-12-27T00:00:00Z"}]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/bots/bot_dev/memory/conventions":
+			_, _ = w.Write([]byte(`{"uri":"ello://bots/bot_dev/memory/conventions","name":"conventions","description":"Commit rules","type":"feedback","maintenance":"manual","revision":"rev1","updated_at":"2026-12-27T00:00:00Z","body":"# Rules","status":"active","source":"owner","code_refs":[]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/bots/bot_dev/memory/frontmatter-note":
+			_, _ = w.Write([]byte(`{"uri":"ello://bots/bot_dev/memory/frontmatter-note","name":"frontmatter-note","description":"From FM","type":"user","maintenance":"manual","revision":"rev2","updated_at":"2026-12-27T00:00:00Z","body":"Body text","status":"active","source":"owner","code_refs":[]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/projects/proj_ello/memory/shared-ops":
+			_, _ = w.Write([]byte(`{"uri":"ello://projects/proj_ello/memory/shared-ops","name":"shared-ops","description":"Shared ops","type":"project","maintenance":"auto","revision":"rev3","updated_at":"2026-12-27T00:00:00Z","body":"Runbook","status":"active","source":"owner","code_refs":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_URL", srv.URL)
+	t.Setenv("ELLO_TOKEN", "etk_host_test")
+
+	// 1. Explicit --type + --description + --maintenance uses structured PUT payload.
+	out, errOut, err := runCLI([]string{
+		"memory", "write", "conventions",
+		"--bot", "developer",
+		"--type", "feedback",
+		"--description", "Commit rules",
+		"--maintenance", "manual",
+		"--content", "# Rules\nUse Conventional Commits.",
+	}, nil)
+	if err != nil {
+		t.Fatalf("memory write with metadata flags failed: %v (stderr=%s)", err, errOut)
+	}
+	if !strings.Contains(out, `"maintenance":"manual"`) {
+		t.Fatalf("expected maintenance=manual in output, got: %s", out)
+	}
+
+	// 2. Without --description, content with YAML frontmatter is sent verbatim + optional --type/--maintenance overrides.
+	fmContent := "---\ntype: user\ndescription: From FM\nmaintenance: manual\n---\nBody text"
+	if _, errOut, err := runCLI([]string{
+		"memory", "write", "frontmatter-note",
+		"--bot", "developer",
+		"--type", "user",
+		"--maintenance", "manual",
+		"--content", fmContent,
+	}, nil); err != nil {
+		t.Fatalf("memory write with YAML frontmatter failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 3. Project scope with --description (and omitted --type defaults to "project").
+	if _, errOut, err := runCLI([]string{
+		"memory", "write", "shared-ops",
+		"--scope", "project",
+		"--project", "ello",
+		"--description", "Shared ops",
+		"--content", "Runbook",
+	}, nil); err != nil {
+		t.Fatalf("project memory write with --description failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 4. Local validation rejects invalid --type, invalid --maintenance, and >120 rune --description.
+	for _, badArgs := range [][]string{
+		{"memory", "write", "x", "--bot", "developer", "--content", "ok", "--type", "invalid"},
+		{"memory", "write", "x", "--bot", "developer", "--content", "ok", "--maintenance", "locked"},
+		{"memory", "write", "x", "--bot", "developer", "--content", "ok", "--description", strings.Repeat("a", 121)},
+	} {
+		if _, _, err := runCLI(badArgs, nil); err == nil {
+			t.Fatalf("expected validation error for %v", badArgs)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawStructured, sawFrontmatter, sawProjectDefaultType bool
+	for _, rq := range requests {
+		switch {
+		case rq.method == http.MethodPut && rq.path == "/v1/bots/bot_dev/memory/conventions":
+			if rq.body["description"] == "Commit rules" &&
+				rq.body["type"] == "feedback" &&
+				rq.body["maintenance"] == "manual" &&
+				rq.body["body"] == "# Rules\nUse Conventional Commits." &&
+				rq.body["content"] == nil {
+				sawStructured = true
+			}
+		case rq.method == http.MethodPut && rq.path == "/v1/bots/bot_dev/memory/frontmatter-note":
+			if rq.body["content"] == fmContent &&
+				rq.body["type"] == "user" &&
+				rq.body["maintenance"] == "manual" &&
+				rq.body["description"] == nil {
+				sawFrontmatter = true
+			}
+		case rq.method == http.MethodPut && rq.path == "/v1/projects/proj_ello/memory/shared-ops":
+			if rq.body["description"] == "Shared ops" &&
+				rq.body["type"] == "project" &&
+				rq.body["body"] == "Runbook" {
+				sawProjectDefaultType = true
+			}
+		}
+	}
+	if !sawStructured || !sawFrontmatter || !sawProjectDefaultType {
+		t.Fatalf("missing expected memory write payloads: structured=%v frontmatter=%v projectDefaultType=%v",
+			sawStructured, sawFrontmatter, sawProjectDefaultType)
+	}
+}

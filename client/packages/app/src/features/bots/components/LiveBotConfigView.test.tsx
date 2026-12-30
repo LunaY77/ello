@@ -383,7 +383,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.default_effort).toBe('low');
     });
 
-    // 3. Permissions & Workspaces：切换权限模式、谁能调用与目录读写/只读授权
+    // 3. Permissions & Workspaces：切换至「权限与绑定」操作权限模式、谁能调用与目录读写/只读授权
+    await user.click(screen.getByTestId('bot-header-tab-permissions'));
     await screen.findByTestId('bot-config-section-permissions');
     await user.click(screen.getByTestId('perm-tile-full_access'));
     await user.click(screen.getByTestId('who-can-ask-whitelist'));
@@ -412,10 +413,14 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       });
     }
 
-    // 4. Skills：切换技能写入 PATCH allowed_skills
+    // 4. Skills：切换至「记忆与技能」搜索并切换技能写入 PATCH allowed_skills
+    await user.click(screen.getByTestId('bot-header-tab-memory'));
     await screen.findByTestId('skills-list');
     const firstSkill = backend.skills[0];
     if (firstSkill) {
+      fireEvent.change(screen.getByTestId('skill-search-input'), {
+        target: { value: firstSkill.name },
+      });
       const skillSwitch = await screen.findByTestId(
         `skill-switch-${firstSkill.name}`,
       );
@@ -431,7 +436,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       });
     }
 
-    // 5. Inline Delete Bot：确认删除触发 DELETE /v1/bots/{id} 与 onDeleted 回调
+    // 5. Inline Delete Bot：切回「概览与人设」确认删除触发 DELETE /v1/bots/{id} 与 onDeleted 回调
+    await user.click(screen.getByTestId('bot-header-tab-overview'));
     await user.click(screen.getByTestId('open-delete-bot-btn'));
     await user.click(screen.getByTestId('confirm-delete-bot-btn'));
 
@@ -1175,10 +1181,19 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     renderWithProviders(
       <LiveBotConfigView
         botId={SEED_BOT_IDS.devLead}
-        defaultSection="connectors"
+        defaultSection="memory"
       />,
       { shell },
     );
+
+    // 技能库默认按来源折叠，先展开包含目标技能的分组再快速连续切换
+    await screen.findByTestId('bot-skills-panel');
+    for (const groupId of ['builtin', 'workspace', 'personal'] as const) {
+      const toggle = screen.queryByTestId(`skill-group-toggle-${groupId}`);
+      if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+        fireEvent.click(toggle);
+      }
+    }
 
     const switch1 = await screen.findByTestId(`skill-switch-${skill1.name}`);
     const switch2 = await screen.findByTestId(`skill-switch-${skill2.name}`);
@@ -1194,7 +1209,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.allowed_skills).toContain(skill2.name);
     });
 
-    // BOT_NAME_CONFLICT (HTTP 409, retryable: false) 严禁触发重试（单栏配置页直接可见）
+    // 切回「概览与人设」验证 BOT_NAME_CONFLICT (HTTP 409, retryable: false) 严禁触发重试
+    fireEvent.click(screen.getByTestId('bot-header-tab-overview'));
     const nameInput = await screen.findByTestId('general-name-input');
     injectNameConflictOnce = true;
     fireEvent.change(nameInput, { target: { value: 'DuplicateBot' } });
