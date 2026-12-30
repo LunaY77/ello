@@ -384,11 +384,11 @@ func validateOpenURLTarget(target string) error {
 			return fmt.Errorf("invalid file:// URL %q", target)
 		}
 		if strings.Contains(u.Path, "..") || strings.Contains(strings.ToLower(target), "%25") {
-			return errors.New("file:// URL must not contain traversal or double-encoded sequences")
+			return errors.New("file:// URL must not contain traversal or double-encoded sequences; run 'ello terminal stage --ready-port <port>' to serve a local HTTP preview")
 		}
 		ext := strings.ToLower(filepath.Ext(u.Path))
 		if ext != ".html" && ext != ".htm" {
-			return errors.New("local file:// previews only permit .html or .htm files")
+			return errors.New("local file:// previews only permit .html or .htm files; run 'ello terminal stage --ready-port <port>' to serve a local HTTP preview")
 		}
 		return nil
 	}
@@ -401,7 +401,7 @@ func validateOpenURLTarget(target string) error {
 	}
 	ext := strings.ToLower(filepath.Ext(target))
 	if ext != ".html" && ext != ".htm" {
-		return errors.New("local file previews only permit .html or .htm files")
+		return errors.New("local file previews only permit .html or .htm files; run 'ello terminal stage --ready-port <port>' to serve a local HTTP preview")
 	}
 	return nil
 }

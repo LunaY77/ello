@@ -90,12 +90,69 @@ function WithOnceWaitsBoundary({ children }: { children: ReactNode }) {
       next_fire_at: null,
       revision: 1,
       once: true,
-      deadline_at: '2026-12-21T10:00:00.000Z',
+      deadline_at: '2026-12-31T10:00:00.000Z',
       work_item_id: 'witem_343',
-      created_at: '2026-12-20T01:00:00.000Z',
-      updated_at: '2026-12-20T01:00:00.000Z',
+      created_at: '2026-12-30T01:00:00.000Z',
+      updated_at: '2026-12-30T01:00:00.000Z',
     });
-    return createTestShell(backend);
+    const testShell = createTestShell(backend);
+    const originalFetch = testShell.shellOptions.fetch;
+    let activeWaits = [
+      {
+        id: 'wait_story_482',
+        wait_kind: 'external_event',
+        match_ref_id: 'LunaY77/ello#482',
+        target_bot_id: botId,
+        target_session_id: 'sess_story_482',
+        prompt_note: 'CI 状态变更或新增评审评论',
+        state: 'active',
+        deadline_at: new Date(Date.now() + 108 * 60 * 1000).toISOString(),
+        work_item_id: null,
+        created_at: '2026-12-30T02:00:00.000Z',
+        resolved_at: null,
+      },
+    ];
+    testShell.shellOptions.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.pathname === '/v1/waits') {
+        return new Response(JSON.stringify({ ok: true, items: activeWaits }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        method === 'POST' &&
+        url.pathname === '/v1/waits/wait_story_482/cancel'
+      ) {
+        activeWaits = [];
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            wait: {
+              id: 'wait_story_482',
+              wait_kind: 'external_event',
+              match_ref_id: 'LunaY77/ello#482',
+              target_bot_id: botId,
+              target_session_id: 'sess_story_482',
+              prompt_note: 'CI 状态变更或新增评审评论',
+              state: 'cancelled',
+              created_at: '2026-12-30T02:00:00.000Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!originalFetch) throw new Error('fetch unavailable');
+      return originalFetch(input, init);
+    };
+    return testShell;
   });
   return (
     <ConnectionProvider

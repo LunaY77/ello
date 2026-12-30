@@ -192,7 +192,11 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
 
     case 'table':
       return (
-        <div key={key} className="my-4 overflow-x-auto">
+        <div
+          key={key}
+          tabIndex={0}
+          className="my-4 overflow-x-auto rounded-[var(--radius-sm)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr>

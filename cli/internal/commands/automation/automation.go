@@ -120,6 +120,7 @@ type automationCreateFlags struct {
 	overlapPolicy     string
 	precheckCmd       string
 	precheckTimeoutS  int64
+	skipOnEmptyStdout bool
 	prompt            string
 	promptFile        string
 	deliveryPolicy    string
@@ -135,17 +136,20 @@ type automationCreateFlags struct {
 
 func newAutomationCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	f := &automationCreateFlags{
-		timezone:         "UTC",
-		overlapPolicy:    "skip",
-		deliveryPolicy:   "on_non_empty",
-		precheckTimeoutS: 15,
-		enabled:          true,
+		timezone:          "UTC",
+		overlapPolicy:     "skip",
+		deliveryPolicy:    "on_non_empty",
+		precheckTimeoutS:  15,
+		skipOnEmptyStdout: true,
+		enabled:           true,
 	}
-	const hint = "ello automation create --name '<name>' [--bot-id <bot_id>] --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] --prompt '<text>' [--dry-run]"
+	const hint = "ello automation create --name '<name>' [--bot-id <bot_id>] --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] [--precheck-cmd '<cmd>'] [--skip-on-empty-stdout=true|false] --prompt '<text>' [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a cron, interval, event, or manual automation",
-		Args:  cobra.NoArgs,
+		Long: "Create a cron, interval, event, or manual automation.\n" +
+			"When --precheck-cmd is configured, runs are skipped by default on non-zero exit code OR empty stdout (--skip-on-empty-stdout=true).",
+		Args: cobra.NoArgs,
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
 			return runAutomationCreate(cmd, rt, f, hint)
 		}),
@@ -159,8 +163,9 @@ func newAutomationCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&f.scheduleAlias, "schedule", "", "Alias for --schedule-expr")
 	cmd.Flags().StringVar(&f.timezone, "timezone", f.timezone, "IANA timezone name (e.g. UTC, Asia/Shanghai)")
 	cmd.Flags().StringVar(&f.overlapPolicy, "overlap-policy", f.overlapPolicy, "Overlap policy: skip|queue|parallel")
-	cmd.Flags().StringVar(&f.precheckCmd, "precheck-cmd", "", "Optional shell-free pure-argv precheck pipeline")
+	cmd.Flags().StringVar(&f.precheckCmd, "precheck-cmd", "", "Optional shell-free pure-argv precheck pipeline (skips by default on non-zero exit or empty stdout)")
 	cmd.Flags().Int64Var(&f.precheckTimeoutS, "precheck-timeout", f.precheckTimeoutS, "Precheck timeout in seconds (1-300)")
+	cmd.Flags().BoolVar(&f.skipOnEmptyStdout, "skip-on-empty-stdout", f.skipOnEmptyStdout, "Skip run when precheck exits non-zero or writes empty stdout (default true)")
 	cmd.Flags().StringVar(&f.prompt, "prompt", "", "Automation prompt text (required unless --prompt-file is set)")
 	cmd.Flags().StringVar(&f.promptFile, "prompt-file", "", "Path to a local file containing the automation prompt")
 	cmd.Flags().StringVar(&f.deliveryPolicy, "delivery-policy", f.deliveryPolicy, "Outbound connector delivery policy: always|on_non_empty|on_alert|never")
@@ -224,6 +229,7 @@ func runAutomationCreate(cmd *cobra.Command, rt *clictx.Runtime, f *automationCr
 		Timezone:          strings.TrimSpace(f.timezone),
 		OverlapPolicy:     strings.TrimSpace(f.overlapPolicy),
 		PrecheckCmd:       api.NonEmptyPtr(f.precheckCmd),
+		SkipOnEmptyStdout: api.Ptr(f.skipOnEmptyStdout),
 		Prompt:            promptText,
 		DeliveryPolicy:    strings.TrimSpace(f.deliveryPolicy),
 		TargetConnectorId: api.NonEmptyPtr(f.targetConnectorID),
@@ -268,6 +274,7 @@ type automationUpdateFlags struct {
 	precheckCmd            string
 	clearPrecheckCmd       bool
 	precheckTimeoutS       int64
+	skipOnEmptyStdout      bool
 	prompt                 string
 	promptFile             string
 	deliveryPolicy         string
@@ -280,11 +287,13 @@ type automationUpdateFlags struct {
 
 func newAutomationUpdateCmd(rt *clictx.Runtime) *cobra.Command {
 	f := &automationUpdateFlags{}
-	const hint = "ello automation update <automation_id> [--name '...'] [--trigger-kind ...] [--schedule-expr '...'] [--prompt '...'] [--enabled=true|false] [--dry-run]"
+	const hint = "ello automation update <automation_id> [--name '...'] [--trigger-kind ...] [--schedule-expr '...'] [--precheck-cmd '...'] [--skip-on-empty-stdout=true|false] [--prompt '...'] [--enabled=true|false] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "update <automation_id>",
 		Short: "Update an automation definition (auto-fetches expected_revision if omitted)",
-		Args:  cobra.ExactArgs(1),
+		Long: "Update an automation definition (auto-fetches expected_revision if omitted).\n" +
+			"By default precheck commands skip runs on non-zero exit code OR empty stdout; override with --skip-on-empty-stdout=false.",
+		Args: cobra.ExactArgs(1),
 		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
 			autoID := strings.TrimSpace(args[0])
 			if err := clictx.Check(
@@ -333,6 +342,7 @@ func newAutomationUpdateCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&f.precheckCmd, "precheck-cmd", "", "Updated precheck command")
 	cmd.Flags().BoolVar(&f.clearPrecheckCmd, "clear-precheck-cmd", false, "Clear precheck_cmd to null")
 	cmd.Flags().Int64Var(&f.precheckTimeoutS, "precheck-timeout", 0, "Updated precheck timeout in seconds (1-300)")
+	cmd.Flags().BoolVar(&f.skipOnEmptyStdout, "skip-on-empty-stdout", true, "Skip run when precheck exits non-zero or writes empty stdout (--skip-on-empty-stdout=true|false, default true)")
 	cmd.Flags().StringVar(&f.prompt, "prompt", "", "Updated prompt text")
 	cmd.Flags().StringVar(&f.promptFile, "prompt-file", "", "Path to file containing updated prompt")
 	cmd.Flags().StringVar(&f.deliveryPolicy, "delivery-policy", "", "Updated delivery policy: always|on_non_empty|on_alert|never")
@@ -748,6 +758,9 @@ func buildAutomationPatchBody(cmd *cobra.Command, f *automationUpdateFlags) (map
 	}
 	if cmd.Flags().Changed("precheck-timeout") {
 		patch["precheck_timeout_s"] = f.precheckTimeoutS
+	}
+	if cmd.Flags().Changed("skip-on-empty-stdout") {
+		patch["skip_on_empty_stdout"] = f.skipOnEmptyStdout
 	}
 	promptText, hasPrompt, err := clictx.ResolveTextOrFile(cmd, "prompt", f.prompt, "prompt-file", f.promptFile, clictx.MaxLocalFileBytes)
 	if err != nil {

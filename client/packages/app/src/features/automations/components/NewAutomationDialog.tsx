@@ -133,6 +133,7 @@ export function AutomationEditorDialog({
   const [customExpr, setCustomExpr] = useState('0 9 * * *');
   const [prompt, setPrompt] = useState('');
   const [precheckCmd, setPrecheckCmd] = useState('');
+  const [skipOnEmptyStdout, setSkipOnEmptyStdout] = useState(true);
   const [botId, setBotId] = useState('');
   const [toConnectorId, setToConnectorId] = useState<string>('__in_app__');
   const [targetPeerId, setTargetPeerId] = useState('');
@@ -160,6 +161,7 @@ export function AutomationEditorDialog({
       }
       setPrompt(automation.prompt);
       setPrecheckCmd(automation.precheck_cmd ?? '');
+      setSkipOnEmptyStdout(automation.skip_on_empty_stdout ?? true);
       setBotId(automation.bot_id);
       setToConnectorId(automation.target_connector_id ?? '__in_app__');
       setTargetPeerId(automation.target_peer_id ?? '');
@@ -171,6 +173,7 @@ export function AutomationEditorDialog({
       setCustomExpr('0 9 * * *');
       setPrompt('');
       setPrecheckCmd('');
+      setSkipOnEmptyStdout(true);
       setBotId('');
       setToConnectorId('__in_app__');
       setTargetPeerId('');
@@ -232,6 +235,7 @@ export function AutomationEditorDialog({
           schedule_expr: scheduleExpr,
           prompt: prompt.trim() || trimmed,
           precheck_cmd: precheckCmd.trim() || null,
+          skip_on_empty_stdout: skipOnEmptyStdout,
           target_connector_id: effectiveConnectorId || null,
           target_peer_id: normalizedPeerId,
           expected_revision: automation.revision,
@@ -252,6 +256,7 @@ export function AutomationEditorDialog({
           prompt: prompt.trim() || trimmed,
           precheck_cmd: precheckCmd.trim() || null,
           precheck_timeout_s: 30,
+          skip_on_empty_stdout: skipOnEmptyStdout,
           target_connector_id: effectiveConnectorId || null,
           target_peer_id: normalizedPeerId,
           delivery_policy: 'on_non_empty',
@@ -506,7 +511,7 @@ export function AutomationEditorDialog({
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <Label htmlFor="auto-precheck">
               {pick({
                 zh: '前置检查命令（可选）',
@@ -519,15 +524,30 @@ export function AutomationEditorDialog({
               onChange={(event) => {
                 setPrecheckCmd(event.target.value);
               }}
-              placeholder="git status --porcelain | grep ."
+              placeholder="git status --porcelain"
               className="font-mono text-xs"
             />
-            <p className="text-2xs text-muted-foreground">
-              {pick({
-                zh: '命令返回非零状态码时将自动跳过本次执行。',
-                en: 'Skips this run automatically when the command exits with a non-zero status.',
-              })}
-            </p>
+            <label
+              htmlFor="auto-skip-empty-stdout"
+              className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-paper-inset px-2.5 py-2 text-xs text-foreground select-none"
+            >
+              <input
+                id="auto-skip-empty-stdout"
+                data-testid="auto-skip-empty-stdout"
+                type="checkbox"
+                checked={skipOnEmptyStdout}
+                onChange={(event) => {
+                  setSkipOnEmptyStdout(event.target.checked);
+                }}
+                className="size-3.5 shrink-0 accent-primary"
+              />
+              <span>
+                {pick({
+                  zh: '退出码非零 或 标准输出为空时跳过',
+                  en: 'Skip on non-zero exit or empty stdout',
+                })}
+              </span>
+            </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -50,7 +50,11 @@ export function UsageTrendCard({
   );
 
   const geometry = useMemo(
-    () => buildDailyBarChartGeometry(daily, sortedProviders, metric),
+    () =>
+      buildDailyBarChartGeometry(daily, sortedProviders, metric, {
+        padLeft: 52,
+        padBottom: 26,
+      }),
     [daily, sortedProviders, metric],
   );
 
@@ -163,11 +167,11 @@ export function UsageTrendCard({
                 />
                 <text
                   data-testid={`usage-trend-y-tick-${idx}`}
-                  x={geometry.padLeft - 6}
-                  y={tick.y + 3}
+                  x={geometry.padLeft - 8}
+                  y={tick.y + 4}
                   textAnchor="end"
-                  fill="var(--muted-foreground)"
-                  fontSize={9.5}
+                  fill="var(--muted-faint)"
+                  fontSize={11}
                   fontFamily="var(--font-mono)"
                 >
                   {formatTrendAxisTick(tick.value, metric, geometry.maxVal)}
@@ -245,11 +249,12 @@ export function UsageTrendCard({
               return (
                 <text
                   key={`${col.date}-${idx}`}
+                  data-testid={`usage-trend-x-tick-${idx}`}
                   x={x}
-                  y={geometry.height - 5}
+                  y={geometry.height - 4}
                   textAnchor={anchor}
-                  fill="var(--muted-foreground)"
-                  fontSize={9.5}
+                  fill="var(--muted-faint)"
+                  fontSize={11}
                   fontFamily="var(--font-mono)"
                 >
                   {col.label}

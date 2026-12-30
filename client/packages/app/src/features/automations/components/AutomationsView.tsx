@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowRight,
@@ -20,11 +21,15 @@ import { toast } from 'sonner';
 import {
   formatAutomationDuration,
   formatAutomationSchedule,
+  formatEventWaitKind,
+  formatWaitRemaining,
   isOpaqueInternalPeerId,
+  type EventWaitKind,
 } from '../model/automation-formatters';
 
 import { AutomationEditorDialog } from './NewAutomationDialog';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -45,12 +50,43 @@ import {
   useWorkItems,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Automation, AutomationRun } from '@/lib/api';
+import {
+  ApiError,
+  isBotColorToken,
+  isBotIconName,
+  type Automation,
+  type AutomationRun,
+  type Bot,
+} from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 import { formatCompactAge, relativeAgo } from '@/utils/format';
+
+/** 持久化活跃事件等待投影（1:1 对齐 OpenAPI `EventWaitView`）。 */
+export interface ActiveEventWaitItem {
+  readonly id: string;
+  readonly wait_kind: EventWaitKind;
+  readonly match_ref_id: string;
+  readonly target_bot_id: string;
+  readonly target_session_id: string;
+  readonly prompt_note: string;
+  readonly state: 'active' | 'resolved_by_event' | 'timed_out' | 'cancelled';
+  readonly deadline_at?: string | null;
+  readonly work_item_id?: string | null;
+  readonly created_at: string;
+  readonly resolved_at?: string | null;
+}
+
+interface EventWaitListPayload {
+  readonly ok: boolean;
+  readonly items?: readonly ActiveEventWaitItem[];
+}
+
+function stripAtPrefix(raw: string | null | undefined): string {
+  return (raw ?? '').trim().replace(/^@+/, '');
+}
 
 /** 仅展示目标联系人的可读备注名或仓库短引用，彻底隐藏飞书等渠道内部主键（如 `ou_*` / `oc_*`）。 */
 function AutomationTargetPeerLabel({
@@ -173,7 +209,7 @@ function AutomationRunsDrawer({ automationId }: { automationId: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={cn(
-                  'inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                  'inline-flex items-center rounded-full px-1.5 py-0.5 text-2xs font-medium',
                   statusMeta.className,
                 )}
               >
@@ -245,6 +281,9 @@ export function AutomationsView() {
   const [cancellingWaitIds, setCancellingWaitIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [cancellingEventWaitIds, setCancellingEventWaitIds] = useState<
+    Set<string>
+  >(() => new Set());
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
   const [editingAutomation, setEditingAutomation] = useState<Automation | null>(
     null,
@@ -252,6 +291,34 @@ export function AutomationsView() {
   const [deleteTarget, setDeleteTarget] = useState<Automation | null>(null);
   const [deleting, setDeleting] = useState(false);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+
+  // 实时查询活跃持久化 event_waits（GET /v1/waits?state=active），查询键挂在 ['automations'] 下以承接 SSE event_wait 失效
+  const activeWaitsQuery = useQuery<readonly ActiveEventWaitItem[]>({
+    queryKey: ['automations', 'waits', 'active'],
+    queryFn: async ({ signal }) => {
+      if (!shell) return [];
+      try {
+        const res = await shell.api.requestJson<EventWaitListPayload>(
+          'GET',
+          '/v1/waits?state=active',
+          { signal },
+        );
+        return (res.items ?? []).filter((item) => item.state === 'active');
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return [];
+        }
+        throw error;
+      }
+    },
+    enabled: shell !== null,
+    refetchInterval: 15_000,
+  });
+
+  const activeEventWaits = useMemo(
+    () => activeWaitsQuery.data ?? [],
+    [activeWaitsQuery.data],
+  );
 
   const { recurringAutomations, onceWaits } = useMemo(() => {
     const recurring: Automation[] = [];
@@ -266,9 +333,11 @@ export function AutomationsView() {
     return { recurringAutomations: recurring, onceWaits: waits };
   }, [automations]);
 
-  const hasLinkedWorkItems = onceWaits.some((waitAuto) =>
-    Boolean(waitAuto.work_item_id),
-  );
+  const totalPendingWaitsCount = activeEventWaits.length + onceWaits.length;
+
+  const hasLinkedWorkItems =
+    onceWaits.some((waitAuto) => Boolean(waitAuto.work_item_id)) ||
+    activeEventWaits.some((wait) => Boolean(wait.work_item_id));
   const { items: workItems } = useWorkItems({}, hasLinkedWorkItems);
 
   const workItemTitleMap = useMemo(() => {
@@ -279,10 +348,18 @@ export function AutomationsView() {
     return map;
   }, [workItems]);
 
+  const botByIdMap = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
+
   const botHandleMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const bot of bots) {
-      map.set(bot.id, bot.name);
+      map.set(bot.id, stripAtPrefix(bot.name) || bot.id);
     }
     return map;
   }, [bots]);
@@ -297,8 +374,42 @@ export function AutomationsView() {
 
   const invalidateAutomations = async () => {
     if (!shell) return;
-    await shell.queryClient.invalidateQueries({ queryKey: ['automations'] });
+    await Promise.all([
+      shell.queryClient.invalidateQueries({ queryKey: ['automations'] }),
+      shell.queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+    ]);
     await refetch();
+  };
+
+  const handleCancelEventWait = async (wait: ActiveEventWaitItem) => {
+    if (!shell || cancellingEventWaitIds.has(wait.id)) return;
+    setCancellingEventWaitIds((prev) => new Set(prev).add(wait.id));
+    try {
+      await shell.api.requestJson(
+        'POST',
+        `/v1/waits/${encodeURIComponent(wait.id)}/cancel`,
+        { body: {} },
+      );
+      await invalidateAutomations();
+      await activeWaitsQuery.refetch();
+      const targetLabel = wait.match_ref_id.trim() || wait.prompt_note.trim();
+      toast.success(
+        pick({
+          zh: targetLabel ? `已取消等待「${targetLabel}」` : '已取消活跃等待',
+          en: targetLabel
+            ? `Cancelled wait "${targetLabel}"`
+            : 'Cancelled active wait',
+        }),
+      );
+    } catch (error) {
+      toast.error(describeError(error).text);
+    } finally {
+      setCancellingEventWaitIds((prev) => {
+        const next = new Set(prev);
+        next.delete(wait.id);
+        return next;
+      });
+    }
   };
 
   const handleRunNow = async (automation: Automation) => {
@@ -403,11 +514,39 @@ export function AutomationsView() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-5">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-6 py-5">
         <div
           data-testid="automations-action-bar"
-          className="flex items-center justify-end gap-2"
+          className="flex flex-wrap items-center justify-between gap-2"
         >
+          <div className="flex flex-wrap items-center gap-2">
+            {totalPendingWaitsCount > 0 ? (
+              <span
+                data-testid="automations-active-waits-summary"
+                className="inline-flex h-6 items-center gap-1.5 rounded-full bg-running-pill-bg px-2.5 text-2xs font-medium text-running tabular-nums"
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-running"
+                />
+                <span>
+                  {pick({
+                    zh: `${totalPendingWaitsCount} 项挂起等待中`,
+                    en: `${totalPendingWaitsCount} active waits`,
+                  })}
+                </span>
+              </span>
+            ) : null}
+            {recurringAutomations.length > 0 ? (
+              <span className="inline-flex h-6 items-center rounded-full border border-border bg-card px-2.5 text-2xs font-medium text-muted-foreground tabular-nums">
+                {pick({
+                  zh: `${recurringAutomations.length} 条周期规则`,
+                  en: `${recurringAutomations.length} recurring rules`,
+                })}
+              </span>
+            ) : null}
+          </div>
+
           <Button
             type="button"
             size="xs"
@@ -420,17 +559,19 @@ export function AutomationsView() {
           </Button>
         </div>
 
-        {(shell === null || isLoading) && automations.length === 0 && (
-          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
-            {pick({ zh: '正在加载自动化…', en: 'Loading automations…' })}
-          </div>
-        )}
+        {(shell === null || isLoading) &&
+          automations.length === 0 &&
+          activeEventWaits.length === 0 && (
+            <div className="rounded-[var(--radius-md)] border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+              {pick({ zh: '正在加载自动化…', en: 'Loading automations…' })}
+            </div>
+          )}
 
         {shell !== null &&
           !isLoading &&
           recurringAutomations.length === 0 &&
-          onceWaits.length === 0 && (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
+          totalPendingWaitsCount === 0 && (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-[var(--radius-md)] border border-dashed border-border bg-card/40 px-6 py-14 text-center">
               <Zap className="size-6 text-muted-foreground/70" />
               <p className="text-sm font-medium text-muted-foreground">
                 {t('auto.empty')}
@@ -438,32 +579,177 @@ export function AutomationsView() {
             </div>
           )}
 
-        {onceWaits.length > 0 && (
+        {totalPendingWaitsCount > 0 && (
           <section
             data-testid="automations-once-waits-section"
-            aria-label={pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
+            aria-label={pick({ zh: '挂起等待中', en: 'Active waits' })}
             className="flex flex-col gap-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Clock
+                <span
                   aria-hidden="true"
-                  className="size-3.5 text-muted-foreground"
+                  className="size-1.5 rounded-full bg-running"
                 />
-                <h2 className="text-xs font-medium text-foreground">
-                  {pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
+                <h2 className="text-xs font-semibold text-foreground">
+                  {pick({ zh: '挂起等待中', en: 'Active waits' })}
                 </h2>
-                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
-                  {onceWaits.length}
+                <span
+                  data-testid="automations-waits-count"
+                  className="rounded-full bg-muted px-2 py-0.5 font-mono text-2xs text-muted-foreground tabular-nums"
+                >
+                  {totalPendingWaitsCount}
                 </span>
               </div>
+              <span className="text-2xs text-muted-foreground">
+                {pick({
+                  zh: '事件与定时等待',
+                  en: 'Event & timer waits',
+                })}
+              </span>
             </div>
             <div
               role="list"
-              aria-label={pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
-              className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card"
+              aria-label={pick({ zh: '挂起等待中', en: 'Active waits' })}
+              className="divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-card"
             >
+              {activeEventWaits.map((wait) => {
+                const targetBot = botByIdMap.get(wait.target_bot_id);
+                const botHandle =
+                  botHandleMap.get(wait.target_bot_id) ?? wait.target_bot_id;
+                const kindLabel = formatEventWaitKind(wait.wait_kind, locale);
+                const matchRef = wait.match_ref_id.trim();
+                const promptNote = wait.prompt_note.trim();
+                const primaryLabel =
+                  matchRef ||
+                  promptNote ||
+                  pick({ zh: '活跃等待', en: 'Active wait' });
+                const linkedWorkItemTitle = wait.work_item_id
+                  ? (workItemTitleMap.get(wait.work_item_id) ??
+                    pick({ zh: '关联任务', en: 'Linked task' }))
+                  : null;
+                const remainingLabel = formatWaitRemaining(
+                  wait.deadline_at,
+                  locale,
+                );
+                const cancelling = cancellingEventWaitIds.has(wait.id);
+                const isTimerKind = wait.wait_kind === 'timer';
+                return (
+                  <div
+                    key={wait.id}
+                    role="listitem"
+                    data-testid={`event-wait-row-${wait.id}`}
+                    className="flex flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap"
+                  >
+                    <BotAvatar
+                      botId={targetBot?.id ?? wait.target_bot_id}
+                      icon={
+                        targetBot && isBotIconName(targetBot.icon)
+                          ? targetBot.icon
+                          : undefined
+                      }
+                      color={
+                        targetBot && isBotColorToken(targetBot.color)
+                          ? targetBot.color
+                          : 'indigo'
+                      }
+                      avatar={targetBot?.avatar_ref}
+                      name={botHandle}
+                      size="sm"
+                      className="size-7 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] px-1.5 text-2xs font-medium whitespace-nowrap',
+                            isTimerKind
+                              ? 'bg-muted text-foreground'
+                              : 'bg-running-pill-bg text-running',
+                          )}
+                        >
+                          {kindLabel}
+                        </span>
+                        <span
+                          data-testid={`event-wait-target-${wait.id}`}
+                          title={primaryLabel}
+                          className="min-w-0 truncate font-mono text-sm font-medium text-foreground"
+                        >
+                          {primaryLabel}
+                        </span>
+                        {wait.work_item_id && linkedWorkItemTitle && (
+                          <button
+                            type="button"
+                            data-testid={`event-wait-work-item-link-${wait.id}`}
+                            onClick={() => {
+                              if (!wait.work_item_id) return;
+                              overlaysActions.openDeckItem(wait.work_item_id);
+                            }}
+                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
+                          >
+                            <span className="truncate">
+                              {linkedWorkItemTitle}
+                            </span>
+                            <ArrowUpRight
+                              aria-hidden="true"
+                              className="size-3 shrink-0 text-muted-foreground"
+                            />
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>
+                          {pick({
+                            zh: `归属 ${botHandle}`,
+                            en: `Owner ${botHandle}`,
+                          })}
+                        </span>
+                        {promptNote && promptNote !== matchRef ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="min-w-0 truncate">
+                              {promptNote}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {remainingLabel ? (
+                        <span
+                          data-testid={`event-wait-remaining-${wait.id}`}
+                          className="font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums"
+                        >
+                          {remainingLabel}
+                        </span>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        data-testid={`cancel-event-wait-${wait.id}`}
+                        disabled={cancelling}
+                        onClick={() => {
+                          void handleCancelEventWait(wait);
+                        }}
+                        className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        {cancelling ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : (
+                          <X className="size-3" />
+                        )}
+                        <span>
+                          {pick({ zh: '取消等待', en: 'Cancel wait' })}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+
               {onceWaits.map((waitAuto) => {
+                const targetBot = botByIdMap.get(waitAuto.bot_id);
                 const botHandle =
                   botHandleMap.get(waitAuto.bot_id) ?? waitAuto.bot_id;
                 const conditionSummary = formatAutomationSchedule(
@@ -479,12 +765,10 @@ export function AutomationsView() {
                     pick({ zh: '关联任务', en: 'Linked task' }))
                   : null;
                 const cancelling = cancellingWaitIds.has(waitAuto.id);
-                const deadlineLabel = waitAuto.deadline_at
-                  ? pick({
-                      zh: `截止 ${new Date(waitAuto.deadline_at).toLocaleString()}`,
-                      en: `Until ${new Date(waitAuto.deadline_at).toLocaleString()}`,
-                    })
-                  : null;
+                const remainingLabel = formatWaitRemaining(
+                  waitAuto.deadline_at,
+                  locale,
+                );
                 return (
                   <div
                     key={waitAuto.id}
@@ -492,12 +776,29 @@ export function AutomationsView() {
                     data-testid={`once-wait-row-${waitAuto.id}`}
                     className="flex flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap"
                   >
+                    <BotAvatar
+                      botId={targetBot?.id ?? waitAuto.bot_id}
+                      icon={
+                        targetBot && isBotIconName(targetBot.icon)
+                          ? targetBot.icon
+                          : undefined
+                      }
+                      color={
+                        targetBot && isBotColorToken(targetBot.color)
+                          ? targetBot.color
+                          : 'indigo'
+                      }
+                      avatar={targetBot?.avatar_ref}
+                      name={botHandle}
+                      size="sm"
+                      className="size-7 shrink-0"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">
                           {waitAuto.name}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-secondary px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
+                        <span className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-secondary px-1.5 text-2xs font-medium text-muted-foreground">
                           <span
                             aria-hidden="true"
                             className={cn(
@@ -532,7 +833,7 @@ export function AutomationsView() {
                                 waitAuto.work_item_id,
                               );
                             }}
-                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
+                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
                           >
                             <span className="truncate">
                               {linkedWorkItemTitle}
@@ -545,6 +846,7 @@ export function AutomationsView() {
                         )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Clock aria-hidden="true" className="size-3 shrink-0" />
                         <span title={rawConditionTitle}>
                           {conditionSummary}
                         </span>
@@ -552,27 +854,24 @@ export function AutomationsView() {
                         <span className="font-sans font-medium text-foreground/85">
                           {botHandle}
                         </span>
-                        {deadlineLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-2xs tabular-nums">
-                              {deadlineLabel}
-                            </span>
-                          </>
-                        )}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-2">
+                      {remainingLabel ? (
+                        <span className="font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                          {remainingLabel}
+                        </span>
+                      ) : null}
                       <Button
                         type="button"
-                        variant="ghost"
+                        variant="outline"
                         size="xs"
                         data-testid={`cancel-once-wait-${waitAuto.id}`}
                         disabled={cancelling}
                         onClick={() => {
                           void handleCancelOnceWait(waitAuto);
                         }}
-                        className="text-muted-foreground hover:text-destructive"
+                        className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
                       >
                         {cancelling ? (
                           <Loader2 className="size-3 animate-spin" />
@@ -595,7 +894,7 @@ export function AutomationsView() {
           <div
             role="list"
             aria-label={t('nav.automations')}
-            className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card"
+            className="divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-card"
           >
             {recurringAutomations.map((automation) => {
               const botHandle =
@@ -630,18 +929,18 @@ export function AutomationsView() {
                     )}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">
                           {automation.name}
                         </span>
                         {automation.precheck_cmd && (
                           <span
                             title={automation.precheck_cmd}
-                            className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground"
+                            className="inline-flex h-5 max-w-[260px] items-center gap-1 truncate rounded-[var(--radius-sm)] bg-muted px-1.5 font-mono text-2xs text-muted-foreground"
                           >
-                            <Terminal className="size-2.5" />
-                            <span>
-                              {pick({ zh: '前置检查', en: 'Pre-check' })}
+                            <Terminal className="size-2.5 shrink-0" />
+                            <span className="truncate">
+                              {automation.precheck_cmd}
                             </span>
                           </span>
                         )}

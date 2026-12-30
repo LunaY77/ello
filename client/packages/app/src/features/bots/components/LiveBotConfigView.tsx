@@ -516,6 +516,7 @@ export function LiveBotConfigView({
         soulContent={live.soulContent}
         memoryFacts={live.memoryFacts}
         memoryLastTidiedLabel={live.memoryLastTidiedLabel}
+        memoryTidyReceipt={live.memoryTidyReceipt}
         memoryCandidates={live.memoryCandidates}
         topicNotes={live.topicNotes}
         projectMemories={live.projectMemories}
@@ -542,6 +543,7 @@ export function LiveBotConfigView({
         onForgetMemoryFact={live.forgetMemoryFact}
         onRestoreMemoryFact={live.restoreMemoryFact}
         onTidyMemory={live.tidyMemory}
+        onUndoTidyMemory={live.undoTidyMemory}
         onRebuildMemory={live.rebuildMemory}
         onCreateTopicNote={() => {
           setNewTopicOpen(true);

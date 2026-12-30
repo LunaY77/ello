@@ -351,8 +351,9 @@ describe('UsageSection (jsdom component tests)', () => {
     expect(within(breakdownCard).getByText('2026-12-23')).toBeInTheDocument();
 
     const tableScroll = screen.getByTestId('usage-breakdown-table-scroll');
-    expect(tableScroll.className).toContain('max-h-[280px]');
+    expect(tableScroll.className).toContain('max-h-[420px]');
     expect(tableScroll.className).toContain('overflow-y-auto');
+    expect(tableScroll.className).toContain('pb-3');
 
     const limitsCard = screen.getByTestId('usage-limits-card');
     expect(within(limitsCard).getByText('2 / 6 并发任务')).toBeInTheDocument();
@@ -575,5 +576,50 @@ describe('UsageSection (jsdom component tests)', () => {
     );
     expect(ticks).toEqual(['$0.15', '$0.10', '$0.05', '0']);
     expect(new Set(ticks).size).toBe(4);
+  });
+
+  it('renders all 9+ bots without max-h-[280px] avatar clipping and uses integer 11px chart axis ticks', () => {
+    const nineBots = Array.from({ length: 9 }, (_, i) => ({
+      botId: `bot-expert-${i + 1}`,
+      botName: `expert-${i + 1}`,
+      avatar: 'preset:lead',
+      sessions: 10 - i,
+      runs: 20 - i,
+      costUsd: Number((1.2 - i * 0.1).toFixed(2)),
+      cacheSavingsUsd: 0.2,
+      inputTokens: 100_000,
+      outputTokens: 20_000,
+      cacheReadTokens: 300_000,
+      cacheWriteTokens: 10_000,
+      totalTokens: 430_000 - i * 10_000,
+    }));
+
+    const report: UsageSectionReport = {
+      ...buildTestReport('30d'),
+      byBot: nineBots,
+    };
+
+    render(<UsageSection report={report} bots={TEST_BOTS} />);
+
+    // By Bot list renders all 9 bots cleanly without max-h-[280px] clipping and includes bottom safe padding
+    const botList = screen.getByTestId('usage-breakdown-bot-list');
+    expect(botList.className).not.toContain('max-h-[280px]');
+    expect(botList.className).toContain('pb-3');
+    expect(screen.getByTestId('usage-breakdown-bot-count')).toHaveTextContent(
+      '9 位',
+    );
+    for (const bot of nineBots) {
+      expect(
+        screen.getByTestId(`usage-bot-row-${bot.botId}`),
+      ).toBeInTheDocument();
+    }
+
+    // Daily trend chart Y-axis and X-axis ticks strictly use 11px integer font size (zero 9.5px/10px)
+    const trendCard = screen.getByTestId('usage-trend-card');
+    const axisTexts = trendCard.querySelectorAll('svg text');
+    expect(axisTexts.length).toBeGreaterThanOrEqual(4);
+    for (const textEl of axisTexts) {
+      expect(textEl.getAttribute('font-size')).toBe('11');
+    }
   });
 });

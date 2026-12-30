@@ -14,6 +14,8 @@ import {
   formatPureBotName,
   getModelsForHarness,
   getPrimaryPermissionSelection,
+  groupBotSkills,
+  hasMeaningfulFactDate,
   isImeComposingKeyEvent,
   normalizeEffortToStop,
   parseMarkdownDocument,
@@ -335,5 +337,32 @@ describe('bot-config-helpers (Node pure logic)', () => {
         ],
       },
     ]);
+  });
+
+  it('groups enabled skills separately from source-bucketed global skill library and detects empty MEMORY.md dates', () => {
+    const grouped = groupBotSkills(STORY_SKILLS, '');
+    expect(grouped.totalCount).toBe(STORY_SKILLS.length);
+    expect(grouped.enabled.every((s) => s.enabled)).toBe(true);
+    expect(
+      grouped.libraryGroups.every((g) => g.items.every((s) => !s.enabled)),
+    ).toBe(true);
+    expect(grouped.libraryGroups.map((g) => g.id)).toEqual([
+      'builtin',
+      'workspace',
+      'personal',
+      'plugin',
+    ]);
+
+    const filtered = groupBotSkills(STORY_SKILLS, 'sharp-edges');
+    expect(filtered.enabled).toHaveLength(0);
+    expect(filtered.libraryGroups).toHaveLength(1);
+    expect(filtered.libraryGroups[0]?.id).toBe('personal');
+
+    expect(hasMeaningfulFactDate('2026-12-30')).toBe(true);
+    expect(hasMeaningfulFactDate('')).toBe(false);
+    expect(hasMeaningfulFactDate('   ')).toBe(false);
+    expect(hasMeaningfulFactDate('—')).toBe(false);
+    expect(hasMeaningfulFactDate('-')).toBe(false);
+    expect(hasMeaningfulFactDate(null)).toBe(false);
   });
 });

@@ -91,6 +91,7 @@ export function ConnectorCard({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+  const syncedGithubConnectedRef = useRef(false);
 
   const { members: whitelistMembers, refetch: refetchWhitelist } =
     useConnectorWhitelist(connector.id, cfgOpen);
@@ -118,6 +119,20 @@ export function ConnectorCard({
     !githubStatusQuery.data?.error &&
     (githubStatusQuery.data?.auth_mode === 'gh_cli' ||
       Boolean(githubStatusQuery.data?.active_user));
+
+  // 当 GitHub CLI 状态探测就绪且后端已同步写入 connection_state="connected" 时，刷新一次连接器缓存保持一致
+  useEffect(() => {
+    if (
+      shell &&
+      connector.kind === 'github' &&
+      githubAuthReady &&
+      connector.connection_state !== 'connected' &&
+      !syncedGithubConnectedRef.current
+    ) {
+      syncedGithubConnectedRef.current = true;
+      void shell.queryClient.invalidateQueries({ queryKey: ['connectors'] });
+    }
+  }, [connector.connection_state, connector.kind, githubAuthReady, shell]);
   const isAdapterRunning = connector.connection_state === 'connected';
   const isConnected =
     isAdapterRunning ||
@@ -707,7 +722,7 @@ export function ConnectorCard({
                     key={member.peer_id}
                     className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-2xs"
                   >
-                    <span className="rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                    <span className="rounded-[var(--radius-sm)] bg-muted px-1 py-px text-2xs font-medium text-muted-foreground">
                       {member.peer_kind === 'group'
                         ? pick({ zh: '群聊', en: 'Group' })
                         : pick({ zh: '单聊', en: 'DM' })}

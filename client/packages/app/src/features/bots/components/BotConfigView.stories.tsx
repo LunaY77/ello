@@ -28,8 +28,10 @@ import type {
   BotConfigProjectItem,
   BotConfigSectionId,
   BotConfigSkillItem,
+  BotConfigTidyReceipt,
   BotConfigTopicNote,
   BotConfigWorkspaceView,
+  BotProfileTabId,
 } from './bot-config-types';
 import { BotConfigView } from './BotConfigView';
 
@@ -94,6 +96,9 @@ interface BotConfigStoryHarnessProps {
   readonly initialDeleteConfirmOpen?: boolean;
   readonly initialSoulMode?: BotConfigDocMode;
   readonly initialMemoryTab?: BotConfigMemoryTab;
+  readonly skillsOverride?: readonly BotConfigSkillItem[];
+  readonly memoryFactsOverride?: readonly BotConfigMemoryFact[];
+  readonly tidyReceiptOverride?: BotConfigTidyReceipt | null;
   readonly showDesktopShell?: boolean;
   readonly localeOverride?: Locale;
   readonly narrowWidth?: number;
@@ -113,6 +118,9 @@ function BotConfigStoryInner({
   initialDeleteConfirmOpen = false,
   initialSoulMode = 'preview',
   initialMemoryTab = 'topics',
+  skillsOverride,
+  memoryFactsOverride,
+  tidyReceiptOverride = null,
   showDesktopShell = true,
   narrowWidth,
   onUpdateProfile,
@@ -123,18 +131,20 @@ function BotConfigStoryInner({
 }: Omit<BotConfigStoryHarnessProps, 'localeOverride'>) {
   const { locale, pick } = useChromeI18n();
 
-  const initialView: BotConfigWorkspaceView =
-    view ??
-    (defaultSection === 'soul' || defaultSection === 'memory'
+  const initialTab: BotProfileTabId =
+    view === 'memory' ||
+    defaultSection === 'soul' ||
+    defaultSection === 'memory'
       ? 'memory'
-      : 'config');
-  const [trackedViewArg, setTrackedViewArg] =
-    useState<BotConfigWorkspaceView>(initialView);
-  const [activeView, setActiveView] =
-    useState<BotConfigWorkspaceView>(initialView);
-  if (initialView !== trackedViewArg) {
-    setTrackedViewArg(initialView);
-    setActiveView(initialView);
+      : defaultSection === 'permissions' || defaultSection === 'connectors'
+        ? 'permissions'
+        : 'overview';
+  const [trackedTabArg, setTrackedTabArg] =
+    useState<BotProfileTabId>(initialTab);
+  const [activeTab, setActiveTab] = useState<BotProfileTabId>(initialTab);
+  if (initialTab !== trackedTabArg) {
+    setTrackedTabArg(initialTab);
+    setActiveTab(initialTab);
   }
 
   const [sidebarVisualState, setSidebarVisualState] =
@@ -151,14 +161,17 @@ function BotConfigStoryInner({
     readonly BotConfigConnectorItem[]
   >(() => STORY_CONNECTORS);
   const [skills, setSkills] = useState<readonly BotConfigSkillItem[]>(
-    () => STORY_SKILLS,
+    () => skillsOverride ?? STORY_SKILLS,
   );
   const [soulContent, setSoulContent] = useState<string>(() =>
     pick(STORY_SOUL_DOCUMENT),
   );
   const [memoryFacts, setMemoryFacts] = useState<
     readonly BotConfigMemoryFact[]
-  >(() => STORY_MEMORY_FACTS);
+  >(() => memoryFactsOverride ?? STORY_MEMORY_FACTS);
+  const [tidyReceipt, setTidyReceipt] = useState<BotConfigTidyReceipt | null>(
+    () => tidyReceiptOverride,
+  );
   const [topicNotes, setTopicNotes] = useState<readonly BotConfigTopicNote[]>(
     () => STORY_TOPIC_NOTES,
   );
@@ -266,16 +279,18 @@ function BotConfigStoryInner({
       skills={skills}
       soulContent={soulContent}
       memoryFacts={memoryFacts}
+      memoryTidyReceipt={tidyReceipt}
       topicNotes={topicNotes}
       projectMemories={STORY_PROJECT_MEMORIES}
       transferTargets={STORY_TRANSFER_TARGETS}
-      view={activeView}
-      activeHeaderTab={activeView === 'memory' ? 'memory' : 'config'}
+      activeHeaderTab={activeTab}
       onHeaderTabChange={(tabId) => {
-        if (tabId === 'memory') {
-          setActiveView('memory');
-        } else if (tabId === 'config') {
-          setActiveView('config');
+        if (
+          tabId === 'overview' ||
+          tabId === 'memory' ||
+          tabId === 'permissions'
+        ) {
+          setActiveTab(tabId);
         }
       }}
       defaultSection={defaultSection}
@@ -296,6 +311,9 @@ function BotConfigStoryInner({
       onSaveSoul={handleSaveSoul}
       onForgetMemoryFact={handleForgetFact}
       onRestoreMemoryFact={handleRestoreFact}
+      onUndoTidyMemory={() => {
+        setTidyReceipt(null);
+      }}
       onCreateTopicNote={handleCreateTopic}
       onSaveTopicNote={handleSaveTopic}
       onToggleTopicLock={handleToggleTopicLock}
@@ -467,11 +485,57 @@ export const SoulLongMarkdownDocument: Story = {
   },
 };
 
-/** 8. 人设与记忆（记忆库）：统一左侧分组文件清单涵盖 SOUL.md / MEMORY.md / 主题笔记 / 项目记忆，右侧专注编辑与遗忘撤销。 */
+/** 8. 记忆与技能（42 项技能搜索折叠 + 无空日期列 MEMORY.md + 可撤销整理回执）。 */
 export const MemoryDualLayerWorkspace: Story = {
   args: {
     view: 'memory',
     initialMemoryItem: 'index',
+    skillsOverride: [
+      ...STORY_SKILLS.slice(0, 4).map((s) => ({ ...s, enabled: true })),
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: `story-bi-${idx}`,
+        name: `builtin-skill-${idx + 1}`,
+        slashCommand: `/bi-${idx + 1}`,
+        source: 'builtin' as const,
+        enabled: false,
+      })),
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: `story-ws-${idx}`,
+        name: `workspace-skill-${idx + 1}`,
+        slashCommand: `/ws-${idx + 1}`,
+        source: 'project' as const,
+        enabled: false,
+      })),
+      ...Array.from({ length: 18 }, (_, idx) => ({
+        id: `story-ps-${idx}`,
+        name: `personal-skill-${idx + 1}`,
+        slashCommand: `/ps-${idx + 1}`,
+        source: 'personal' as const,
+        enabled: false,
+      })),
+    ],
+    memoryFactsOverride: [
+      {
+        id: 'compact-01',
+        date: '',
+        text: 'architecture-redlines.md — 核心发布流程与权限隔离边界',
+        source: { zh: '反馈', en: 'Feedback' },
+      },
+      {
+        id: 'compact-02',
+        date: '—',
+        text: 'release-convention.md — 每次发版前执行 verify.sh 并确认 VERIFY_OK',
+        source: { zh: '项目', en: 'Project' },
+      },
+    ],
+    tidyReceiptOverride: {
+      runId: 'mtr_story_1',
+      addedCount: 1,
+      updatedCount: 2,
+      deletedCount: 0,
+      skippedCount: 1,
+      sessionsScanned: 4,
+    },
   },
 };
 

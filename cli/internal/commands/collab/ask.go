@@ -16,20 +16,21 @@ import (
 const askWaitTimeoutBuffer = 120 * time.Second
 
 type askCmdOpts struct {
-	itemID          string
-	question        string
-	options         []string
-	recommended     string
-	note            string
-	multi           bool
-	wait            bool
-	timeoutSeconds  float64
-	cancelOnTimeout bool
+	itemID             string
+	question           string
+	options            []string
+	recommended        string
+	note               string
+	replaceInboxItemID string
+	multi              bool
+	wait               bool
+	timeoutSeconds     float64
+	cancelOnTimeout    bool
 }
 
 func newAskCmd(rt *clictx.Runtime) *cobra.Command {
 	opts := &askCmdOpts{timeoutSeconds: 300}
-	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--wait] [--timeout 300] [--cancel-on-timeout] [--dry-run]"
+	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--replace <inbox_item_id>] [--wait] [--timeout 300] [--cancel-on-timeout] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "ask",
 		Short: "Send a Needs You decision card bound to a work item (Agent Run)",
@@ -43,6 +44,7 @@ func newAskCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "Candidate choice option, optionally 'label | description' (repeatable)")
 	cmd.Flags().StringVar(&opts.recommended, "recommended", "", "Recommended option label or 1-based option number")
 	cmd.Flags().StringVar(&opts.note, "note", "", "Additional background context note")
+	cmd.Flags().StringVar(&opts.replaceInboxItemID, "replace", "", "Existing pending inbox_item_id to replace atomically (omitted by default to queue concurrently)")
 	cmd.Flags().BoolVar(&opts.multi, "multi", false, "Allow selecting multiple options (requires at least 2 --option values)")
 	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution with real-time inline wakeup")
 	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only takes effect when --wait is set")
@@ -54,6 +56,7 @@ func runAskCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *askCmdOpts, hint st
 	timeoutChanged := cmd.Flags().Changed("timeout")
 	if err := clictx.Check(
 		clictx.OptionalResourceID("--item", opts.itemID),
+		clictx.OptionalResourceID("--replace", opts.replaceInboxItemID),
 		clictx.Required("--question", opts.question),
 		clictx.TextInput("--question", opts.question),
 		clictx.TextInput("--note", opts.note),
@@ -64,13 +67,14 @@ func runAskCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *askCmdOpts, hint st
 	}
 
 	req := &api.AskUserRequest{
-		ItemId:      api.NonEmptyPtr(opts.itemID),
-		Question:    strings.TrimSpace(opts.question),
-		Options:     opts.options,
-		Recommended: api.NonEmptyPtr(opts.recommended),
-		Note:        api.NonEmptyPtr(opts.note),
-		MultiSelect: opts.multi,
-		Wait:        opts.wait,
+		ItemId:             api.NonEmptyPtr(opts.itemID),
+		Question:           strings.TrimSpace(opts.question),
+		Options:            opts.options,
+		Recommended:        api.NonEmptyPtr(opts.recommended),
+		Note:               api.NonEmptyPtr(opts.note),
+		ReplaceInboxItemId: api.NonEmptyPtr(opts.replaceInboxItemID),
+		MultiSelect:        opts.multi,
+		Wait:               opts.wait,
 	}
 	if opts.cancelOnTimeout {
 		req.CancelOnTimeout = api.Ptr(true)

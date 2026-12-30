@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
   filterProjectMemories,
   filterTopicNotes,
   forgetMemoryFactById,
+  hasMeaningfulFactDate,
   isImeComposingKeyEvent,
   restoreForgottenMemoryFact,
   type ForgottenFactSnapshot,
@@ -35,6 +37,7 @@ import type {
   BotConfigMemoryItemKey,
   BotConfigMemoryTab,
   BotConfigProjectMemory,
+  BotConfigTidyReceipt,
   BotConfigTopicMode,
   BotConfigTopicNote,
 } from './bot-config-types';
@@ -98,6 +101,7 @@ export interface BotConfigMemorySectionProps {
   readonly onSoulLineCountChange?: (lines: number) => void;
   readonly facts: readonly BotConfigMemoryFact[];
   readonly lastTidiedLabel?: string | LocalizedText;
+  readonly tidyReceipt?: BotConfigTidyReceipt | null;
   readonly memoryCandidates?: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
@@ -111,6 +115,7 @@ export interface BotConfigMemorySectionProps {
     index: number,
   ) => void | Promise<void>;
   readonly onTidyMemory?: () => void | Promise<void>;
+  readonly onUndoTidyMemory?: (runId: string) => void | Promise<void>;
   readonly onRebuildMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (
@@ -148,6 +153,7 @@ export function BotConfigMemorySection({
   onSoulLineCountChange,
   facts,
   lastTidiedLabel,
+  tidyReceipt = null,
   memoryCandidates = [],
   topicNotes,
   projectMemories,
@@ -156,6 +162,7 @@ export function BotConfigMemorySection({
   onForgetFact,
   onRestoreFact,
   onTidyMemory,
+  onUndoTidyMemory,
   onRebuildMemory,
   onCreateTopicNote,
   onSaveTopicNote,
@@ -196,6 +203,7 @@ export function BotConfigMemorySection({
   const [projectDraft, setProjectDraft] = useState('');
   const [projectBaseline, setProjectBaseline] = useState('');
   const [isSavingProject, setIsSavingProject] = useState(false);
+  const [isUndoingTidy, setIsUndoingTidy] = useState(false);
 
   const mountedRef = useRef(true);
   const topicGutterRef = useRef<HTMLDivElement>(null);
@@ -1059,7 +1067,56 @@ export function BotConfigMemorySection({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-14 @[840px]:px-8">
-              <div className="mx-auto max-w-[820px]">
+              <div className="mx-auto flex max-w-[820px] flex-col gap-2">
+                {tidyReceipt ? (
+                  <div
+                    role="status"
+                    data-testid="memory-tidy-receipt"
+                    className="mb-1 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border bg-paper-inset px-3 py-2 text-xs text-foreground"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <Sparkles
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">
+                        {pick({
+                          zh: `本次整理新增 ${tidyReceipt.addedCount} 条、更新 ${tidyReceipt.updatedCount} 条、清理 ${tidyReceipt.deletedCount} 条${tidyReceipt.skippedCount > 0 ? ` · 拦截 ${tidyReceipt.skippedCount} 条` : ''}`,
+                          en: `Tidy added ${tidyReceipt.addedCount}, updated ${tidyReceipt.updatedCount}, removed ${tidyReceipt.deletedCount}${tidyReceipt.skippedCount > 0 ? ` · skipped ${tidyReceipt.skippedCount}` : ''}`,
+                        })}
+                      </span>
+                    </span>
+                    {onUndoTidyMemory ? (
+                      <button
+                        type="button"
+                        data-testid="memory-tidy-undo-btn"
+                        disabled={isUndoingTidy}
+                        onClick={() => {
+                          if (isUndoingTidy) return;
+                          setIsUndoingTidy(true);
+                          void Promise.resolve(
+                            onUndoTidyMemory(tidyReceipt.runId),
+                          )
+                            .catch(() => undefined)
+                            .finally(() => {
+                              if (mountedRef.current) {
+                                setIsUndoingTidy(false);
+                              }
+                            });
+                        }}
+                        className="ello-press inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-2xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-hover:hover:bg-foreground/[0.05]"
+                      >
+                        <RotateCcw aria-hidden="true" className="size-3" />
+                        <span>
+                          {pick({
+                            zh: '撤销本次整理',
+                            en: 'Undo tidy',
+                          })}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {filteredFacts.length === 0 ? (
                   <div className="py-10 text-center text-xs text-muted-foreground">
                     {pick({
@@ -1068,33 +1125,41 @@ export function BotConfigMemorySection({
                     })}
                   </div>
                 ) : (
-                  filteredFacts.map((fact) => (
-                    <div
-                      key={fact.id}
-                      data-testid={`memory-fact-${fact.id}`}
-                      className="group flex flex-wrap items-baseline gap-x-3.5 gap-y-1 rounded-[var(--radius-sm)] border-b border-border-subtle px-2 py-2.5 transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] pointer-hover:hover:bg-foreground/[0.04]"
-                    >
-                      <span className="w-[82px] flex-none font-mono text-2xs text-muted-foreground">
-                        {fact.date}
-                      </span>
-                      <span className="min-w-0 flex-1 text-sm leading-[1.55] text-foreground">
-                        {pick(fact.text)}
-                      </span>
-                      <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-px text-2xs text-muted-foreground">
-                        {pick(fact.source)}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`memory-forget-${fact.id}`}
-                        onClick={() => {
-                          handleForget(fact.id);
-                        }}
-                        className="ello-press shrink-0 cursor-pointer rounded-[var(--radius-xs)] px-[7px] py-0.5 text-2xs text-muted-foreground opacity-100 transition-[opacity,background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring @[720px]:opacity-0 @[720px]:group-focus-within:opacity-100 @[720px]:group-hover:opacity-100 pointer-hover:hover:bg-destructive/10 pointer-hover:hover:text-destructive"
+                  filteredFacts.map((fact) => {
+                    const showFactDate = hasMeaningfulFactDate(fact.date);
+                    return (
+                      <div
+                        key={fact.id}
+                        data-testid={`memory-fact-${fact.id}`}
+                        className="group flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-[var(--radius-sm)] border-b border-border-subtle px-2 py-2.5 transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] pointer-hover:hover:bg-foreground/[0.04]"
                       >
-                        {pick({ zh: '遗忘', en: 'Forget' })}
-                      </button>
-                    </div>
-                  ))
+                        {showFactDate ? (
+                          <span
+                            data-testid={`memory-fact-date-${fact.id}`}
+                            className="w-[82px] flex-none font-mono text-2xs text-muted-foreground tabular-nums"
+                          >
+                            {fact.date}
+                          </span>
+                        ) : null}
+                        <span className="min-w-0 flex-1 text-sm leading-[1.55] text-foreground">
+                          {pick(fact.text)}
+                        </span>
+                        <span className="shrink-0 rounded-[var(--radius-sm)] bg-paper-inset px-1.5 py-px text-2xs text-muted-foreground">
+                          {pick(fact.source)}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`memory-forget-${fact.id}`}
+                          onClick={() => {
+                            handleForget(fact.id);
+                          }}
+                          className="ello-press shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-2 py-0.5 text-2xs text-muted-foreground opacity-100 transition-[opacity,background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring @[720px]:opacity-0 @[720px]:group-focus-within:opacity-100 @[720px]:group-hover:opacity-100 pointer-hover:hover:bg-destructive/10 pointer-hover:hover:text-destructive"
+                        >
+                          {pick({ zh: '遗忘', en: 'Forget' })}
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>

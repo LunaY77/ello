@@ -12,6 +12,8 @@ export {
   formatPureBotName,
   getModelsForHarness,
   getPrimaryPermissionSelection,
+  groupBotSkills,
+  hasMeaningfulFactDate,
   isImeComposingKeyEvent,
   normalizeEffortToStop,
   parseMarkdownDocument,
@@ -22,6 +24,8 @@ export {
   type GroupedHarnessesResult,
   type GroupedModelSection,
   type GroupedModelsResult,
+  type GroupedSkillLibraryBucket,
+  type GroupedSkillsResult,
   type MarkdownBlockNode,
   type MarkdownInlineToken,
   type MarkdownTocItem,
@@ -50,14 +54,17 @@ export type {
   BotConfigProjectItem,
   BotConfigProjectMemory,
   BotConfigSectionId,
+  BotConfigSkillGroupId,
   BotConfigSkillItem,
   BotConfigSkillSource,
   BotConfigSkillSourceFilter,
+  BotConfigTidyReceipt,
   BotConfigTopicMode,
   BotConfigTopicNote,
   BotConfigTransferOption,
   BotConfigViewProps,
   BotConfigWhoCanAsk,
+  BotProfileTabId,
 } from './components/bot-config-types';
 export {
   BotConfigBrandIcon,
@@ -93,6 +100,10 @@ export {
   BotConfigPermissionsSection,
   type BotConfigPermissionsSectionProps,
 } from './components/BotConfigPermissionsSection';
+export {
+  BotConfigSkillsPanel,
+  type BotConfigSkillsPanelProps,
+} from './components/BotConfigSkillsPanel';
 export {
   BotConfigSoulSection,
   type BotConfigSoulSectionProps,

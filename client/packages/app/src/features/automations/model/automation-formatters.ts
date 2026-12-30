@@ -273,3 +273,57 @@ export function isOpaqueInternalPeerId(
   if (!trimmed) return true;
   return /^(?:ou|oc|on)_[a-zA-Z0-9_-]+$/.test(trimmed);
 }
+
+/** `event_waits.wait_kind` 枚举类型（对齐 OpenAPI `EventWaitKind`）。 */
+export type EventWaitKind =
+  'delegate_settled' | 'mail_reply' | 'timer' | 'external_event';
+
+/** 将 `event_waits.wait_kind` 格式化为自然双语短标签。 */
+export function formatEventWaitKind(waitKind: string, locale: Locale): string {
+  const isEn = locale === 'en';
+  switch (waitKind) {
+    case 'external_event':
+      return isEn ? 'Event wait' : '事件等待';
+    case 'timer':
+      return isEn ? 'Timer wake' : '定时唤醒';
+    case 'delegate_settled':
+      return isEn ? 'Delegation wait' : '委派等待';
+    case 'mail_reply':
+      return isEn ? 'Mail reply' : '邮件回复';
+    default:
+      return isEn ? 'Active wait' : '活跃等待';
+  }
+}
+
+/**
+ * 将截止时间戳格式化为紧凑剩余倒计时（如 `剩余 1h 48m`、`剩余 06:42`、`Left 1h 48m`）。
+ * 无效时间戳返回 `null`，已过截止时间返回自然到期提示。
+ */
+export function formatWaitRemaining(
+  deadlineAt: string | null | undefined,
+  locale: Locale,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!deadlineAt) return null;
+  const targetMs = Date.parse(deadlineAt);
+  if (!Number.isFinite(targetMs)) return null;
+  const isEn = locale === 'en';
+  const diffSec = Math.floor((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) {
+    return isEn ? 'Due now' : '已到期';
+  }
+  const prefix = isEn ? 'Left' : '剩余';
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${prefix} ${padTwo(mins)}:${padTwo(secs)}`;
+  }
+  if (diffSec < 86_400) {
+    const hours = Math.floor(diffSec / 3600);
+    const mins = Math.floor((diffSec % 3600) / 60);
+    return mins > 0 ? `${prefix} ${hours}h ${mins}m` : `${prefix} ${hours}h`;
+  }
+  const days = Math.floor(diffSec / 86_400);
+  const hours = Math.floor((diffSec % 86_400) / 3600);
+  return hours > 0 ? `${prefix} ${days}d ${hours}h` : `${prefix} ${days}d`;
+}

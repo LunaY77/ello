@@ -5,11 +5,15 @@ import type { LocalizedText } from '@/lib/i18n';
 export type BotConfigSectionId =
   'general' | 'engine' | 'permissions' | 'connectors' | 'soul' | 'memory';
 
-/** Bot 配置工作区顶层视图模式：`config`（单栏 4 组配置）或 `memory`（扁平 2 栏人设与记忆）。 */
+/** Bot 配置工作区顶层视图模式：`config`（配置视图）或 `memory`（记忆与技能视图）。 */
 export type BotConfigWorkspaceView = 'config' | 'memory';
 
-/** 顶栏 4 Tab 极简切换标识（`会话 | 任务 | 人设与记忆 | 配置`）。 */
-export type BotConfigHeaderTabId = 'chats' | 'items' | 'memory' | 'config';
+/** 单层 Bot 档案页分段导航标识（`概览与人设 | 记忆与技能 | 权限与绑定`）。 */
+export type BotProfileTabId = 'overview' | 'memory' | 'permissions';
+
+/** 顶栏分段标识（支持单层 3 分段与兼容旧路由参数）。 */
+export type BotConfigHeaderTabId =
+  BotProfileTabId | 'chats' | 'items' | 'config';
 
 /** 人设与记忆统一文件清单中的选中条目键。 */
 export type BotConfigMemoryItemKey =
@@ -55,9 +59,23 @@ export type BotConfigProjectAccessRole = 'member' | 'readonly';
 export type BotConfigSkillSource =
   'builtin' | 'project' | 'personal' | 'bot' | 'plugin';
 
+/** 技能库折叠分组来源标识（官方内建 / 工作区 / 个人 / 插件 / 专属）。 */
+export type BotConfigSkillGroupId =
+  'builtin' | 'workspace' | 'personal' | 'plugin' | 'bot';
+
 /** 技能栏来源筛选选项。 */
 export type BotConfigSkillSourceFilter =
   'all' | 'project' | 'personal' | 'builtin';
+
+/** 最近一次记忆整理回执摘要（用于顶部可撤销提示条）。 */
+export interface BotConfigTidyReceipt {
+  readonly runId: string;
+  readonly addedCount: number;
+  readonly updatedCount: number;
+  readonly deletedCount: number;
+  readonly skippedCount: number;
+  readonly sessionsScanned: number;
+}
 
 /** 记忆库顶部三视图切换标识。 */
 export type BotConfigMemoryTab = 'index' | 'topics' | 'project';
@@ -237,6 +255,7 @@ export interface BotConfigViewProps {
   readonly soulContent: string;
   readonly memoryFacts: readonly BotConfigMemoryFact[];
   readonly memoryLastTidiedLabel?: string | LocalizedText;
+  readonly memoryTidyReceipt?: BotConfigTidyReceipt | null;
   readonly memoryCandidates?: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
@@ -294,6 +313,7 @@ export interface BotConfigViewProps {
     index: number,
   ) => void | Promise<void>;
   readonly onTidyMemory?: () => void | Promise<void>;
+  readonly onUndoTidyMemory?: (runId: string) => void | Promise<void>;
   readonly onRebuildMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (

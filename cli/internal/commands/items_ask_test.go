@@ -240,3 +240,70 @@ func TestItemsComment16000RuneValidationWithBodyAndBodyFile(t *testing.T) {
 		t.Fatalf("expected untruncated 16000 and 16001 counts for --body-file:\n%s", fileErrOut)
 	}
 }
+
+func TestCLIAskReplaceFlagConcurrentDefaultAndReplacedEcho(t *testing.T) {
+	var captured []recordedRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		captured = append(captured, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Query:  r.URL.RawQuery,
+			Body:   string(raw),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/ask" {
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			resp := map[string]any{
+				"ok":            true,
+				"inbox_item_id": "inb_new_901",
+				"work_item_id":  "witem_901",
+				"comment_id":    "wicmt_901",
+				"status":        "pending",
+			}
+			if rep, ok := body["replace_inbox_item_id"].(string); ok && rep != "" {
+				resp["replaced_inbox_item_id"] = rep
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. Omitting --replace keeps replace_inbox_item_id absent (concurrent queueing by default).
+	out, stderr, err := runCLI([]string{"ask", "--item", "witem_901", "--question", "First concurrent ask"}, nil)
+	if err != nil {
+		t.Fatalf("ello ask without --replace failed: %v (stderr=%s stdout=%s)", err, stderr, out)
+	}
+	if strings.Contains(captured[0].Body, "replace_inbox_item_id") {
+		t.Fatalf("expected omitted replace_inbox_item_id by default, got: %s", captured[0].Body)
+	}
+	if strings.Contains(out, "replaced_inbox_item_id") {
+		t.Fatalf("expected no replaced_inbox_item_id when --replace omitted, got: %s", out)
+	}
+
+	// 2. Providing --replace sends replace_inbox_item_id and echoes replaced_inbox_item_id.
+	out, stderr, err = runCLI([]string{"ask", "--item", "witem_901", "--question", "Updated ask", "--replace", "inb_prev_888"}, nil)
+	if err != nil {
+		t.Fatalf("ello ask --replace failed: %v (stderr=%s stdout=%s)", err, stderr, out)
+	}
+	if !strings.Contains(captured[1].Body, `"replace_inbox_item_id":"inb_prev_888"`) {
+		t.Fatalf("expected replace_inbox_item_id on wire, got: %s", captured[1].Body)
+	}
+	if !strings.Contains(out, `"replaced_inbox_item_id":"inb_prev_888"`) {
+		t.Fatalf("expected replaced_inbox_item_id echoed in output, got: %s", out)
+	}
+
+	// 3. Invalid --replace fails locally without HTTP request.
+	before := len(captured)
+	if _, _, err := runCLI([]string{"ask", "--question", "Bad replace", "--replace", "../bad"}, nil); err == nil {
+		t.Fatal("expected local validation failure for invalid --replace")
+	}
+	if len(captured) != before {
+		t.Fatalf("expected zero HTTP calls for invalid --replace, got %d extra", len(captured)-before)
+	}
+}

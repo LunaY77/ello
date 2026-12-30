@@ -96,9 +96,22 @@ export function UsageBreakdownTable({
       className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="truncate text-sm font-semibold text-foreground">
-          {cardTitle}
-        </h2>
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-semibold text-foreground">
+            {cardTitle}
+          </h2>
+          {activeTab === 'bot' && sortedBots.length > 0 ? (
+            <span
+              data-testid="usage-breakdown-bot-count"
+              className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper px-1.5 font-mono text-2xs text-muted-foreground tabular-nums"
+            >
+              {pick({
+                zh: `${sortedBots.length} 位`,
+                en: `${sortedBots.length}`,
+              })}
+            </span>
+          ) : null}
+        </div>
         <div
           role="group"
           aria-label={t('usage.breakdown')}
@@ -164,9 +177,8 @@ export function UsageBreakdownTable({
           </p>
         ) : (
           <div
-            tabIndex={0}
-            data-testid="usage-breakdown-table-scroll"
-            className="flex max-h-[280px] min-w-0 flex-col gap-[9px] overflow-y-auto overscroll-contain focus-visible:rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-ring"
+            data-testid="usage-breakdown-bot-list"
+            className="flex min-w-0 flex-col gap-2.5 pb-3"
           >
             {sortedBots.map((bot, idx) => {
               const pureName = sanitizeBotDisplayName(bot.botName, bot.botId);
@@ -242,7 +254,7 @@ export function UsageBreakdownTable({
         <div
           tabIndex={0}
           data-testid="usage-breakdown-table-scroll"
-          className="max-h-[280px] min-w-0 overflow-x-auto overflow-y-auto overscroll-contain focus-visible:rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-ring"
+          className="max-h-[420px] min-w-0 overflow-x-auto overflow-y-auto overscroll-contain pb-3 focus-visible:rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-ring"
         >
           <table className="w-full table-fixed border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 bg-paper-inset">

@@ -14,6 +14,7 @@ import type {
   BotConfigProjectItem,
   BotConfigProjectMemory,
   BotConfigSkillItem,
+  BotConfigTidyReceipt,
   BotConfigTopicNote,
   BotConfigTransferOption,
 } from '../components/bot-config-types';
@@ -114,6 +115,7 @@ export interface LiveBotConfigState {
   readonly soulContent: string;
   readonly memoryFacts: readonly BotConfigMemoryFact[];
   readonly memoryLastTidiedLabel: LocalizedText;
+  readonly memoryTidyReceipt: BotConfigTidyReceipt | null;
   readonly memoryCandidates: readonly MemoryCandidateData[];
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
@@ -141,6 +143,7 @@ export interface LiveBotConfigState {
     index: number,
   ) => Promise<void>;
   readonly tidyMemory: () => Promise<void>;
+  readonly undoTidyMemory: (runId: string) => Promise<void>;
   readonly rebuildMemory: () => Promise<void>;
   readonly createTopicNote: (input: CreateTopicNoteInput) => Promise<void>;
   readonly saveTopicNote: (slug: string, nextContent: string) => Promise<void>;
@@ -1393,6 +1396,30 @@ export function useLiveBotConfig(
     }
   }, [botId, invalidateMemoryQueriesFor, pick, shell]);
 
+  const undoTidyMemory = useCallback(
+    async (runId: string) => {
+      const targetBotId = botId;
+      if (!shell || !runId.trim()) return;
+      try {
+        await shell.api.undoBotMemoryTidy(targetBotId, runId, 'full');
+        await invalidateMemoryQueriesFor(targetBotId);
+        if (mountedRef.current && trackedBotIdRef.current === targetBotId) {
+          toast.success(
+            pick({
+              zh: '已撤销本次记忆整理',
+              en: 'Reverted memory tidy run',
+            }),
+          );
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(describeError(err).text);
+        }
+      }
+    },
+    [botId, invalidateMemoryQueriesFor, pick, shell],
+  );
+
   const createTopicNote = useCallback(
     async (input: CreateTopicNoteInput) => {
       const targetBotId = botId;
@@ -1829,6 +1856,37 @@ export function useLiveBotConfig(
     botMemoryQuery.data?.latest_tidy_run ??
     null;
 
+  const memoryTidyReceipt = useMemo<BotConfigTidyReceipt | null>(() => {
+    if (
+      !latestTidyRun ||
+      latestTidyRun.status !== 'completed' ||
+      Boolean(latestTidyRun.undone_at)
+    ) {
+      return null;
+    }
+    const addedCount = latestTidyRun.diff_summary.adds.length;
+    const updatedCount = latestTidyRun.diff_summary.updates.length;
+    const deletedCount = latestTidyRun.diff_summary.deletes.length;
+    const skippedCount = latestTidyRun.diff_summary.skipped.length;
+    if (
+      latestTidyRun.changes_count <= 0 &&
+      addedCount === 0 &&
+      updatedCount === 0 &&
+      deletedCount === 0 &&
+      skippedCount === 0
+    ) {
+      return null;
+    }
+    return {
+      runId: latestTidyRun.id,
+      addedCount,
+      updatedCount,
+      deletedCount,
+      skippedCount,
+      sessionsScanned: latestTidyRun.sessions_scanned,
+    };
+  }, [latestTidyRun]);
+
   const memoryLastTidiedLabel = useMemo<LocalizedText>(() => {
     if (latestTidyRun) {
       return {
@@ -1924,6 +1982,7 @@ export function useLiveBotConfig(
     soulContent: soulQuery.data?.content ?? '',
     memoryFacts,
     memoryLastTidiedLabel,
+    memoryTidyReceipt,
     memoryCandidates,
     topicNotes,
     projectMemories,
@@ -1939,6 +1998,7 @@ export function useLiveBotConfig(
     forgetMemoryFact,
     restoreMemoryFact,
     tidyMemory,
+    undoTidyMemory,
     rebuildMemory,
     createTopicNote,
     saveTopicNote,
