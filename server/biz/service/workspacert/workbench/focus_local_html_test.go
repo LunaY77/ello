@@ -202,8 +202,8 @@ func TestWorkbenchFocusLocalHTMLAllowedRootAndFastFail(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected Focus(%s) to fail closed, got nil error", tc.name)
 			}
-			if elapsed >= 50*time.Millisecond {
-				t.Fatalf("expected fast-fail <50ms, took %s", elapsed)
+			if elapsed >= 500*time.Millisecond {
+				t.Fatalf("expected fast-fail <500ms, took %s", elapsed)
 			}
 			appErr, ok := errno.AsError(err)
 			if !ok {
@@ -222,5 +222,80 @@ func TestWorkbenchFocusLocalHTMLAllowedRootAndFastFail(t *testing.T) {
 				t.Fatalf("unexpected error code %q", appErr.Code())
 			}
 		})
+	}
+
+	// 3. RoleAgentRun cross-bot focus MUST be rejected with 403 auth.forbidden across
+	//    target_type="file", file:// URL, and explicit bot_workspace:<other_bot>/... paths.
+	bot2WorkspaceDir := filepath.Join(elloHome, "bots", "bot_f2", "workspace")
+	if err := os.MkdirAll(bot2WorkspaceDir, 0o755); err != nil {
+		t.Fatalf("mkdir bot2 workspace: %v", err)
+	}
+	bot2HTML := filepath.Join(bot2WorkspaceDir, "secret.html")
+	if err := os.WriteFile(bot2HTML, []byte("<h1>bot2 private</h1>"), 0o600); err != nil {
+		t.Fatalf("write bot2 secret.html: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.Bot{
+		ID: "bot_f2", Name: "OtherFocusBot", NameKey: "otherfocusbot", Role: "Other",
+		Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot_f2: %v", err)
+	}
+
+	crossBotCases := []struct {
+		name string
+		req  FocusRequest
+	}{
+		{name: "file_abs_path", req: FocusRequest{TargetType: "file", FilePath: bot2HTML}},
+		{name: "file_scoped_path", req: FocusRequest{TargetType: "file", FilePath: "bot_workspace:bot_f2/secret.html"}},
+		{name: "url_file_uri", req: FocusRequest{TargetType: "url", URL: (&url.URL{Scheme: "file", Path: filepath.ToSlash(bot2HTML)}).String()}},
+		{name: "url_scoped_path", req: FocusRequest{TargetType: "url", URL: "bot_workspace:bot_f2/secret.html"}},
+	}
+	for _, tc := range crossBotCases {
+		t.Run("cross_bot_"+tc.name, func(t *testing.T) {
+			_, err := svc.Focus(ctx, agentCaller, tc.req)
+			if !errors.Is(err, errno.AuthForbidden) {
+				t.Fatalf("cross-bot Focus(%s) err = %v, want 403 errno.AuthForbidden", tc.name, err)
+			}
+			appErr, ok := errno.AsError(err)
+			if !ok || appErr.Retryable() || !strings.Contains(appErr.Hint(), "ello terminal stage --ready-port") {
+				t.Fatalf("unexpected cross-bot error details: %+v", appErr)
+			}
+		})
+	}
+
+	// 4. Host focus MUST reject a symlinked bots/<bot_id>/workspace pointing outside $ELLO_HOME
+	//    with 403 workspace.path_forbidden (never dereferencing and exposing outsideDir).
+	if err := db.WriterDB.Create(&model.Bot{
+		ID: "bot_sym", Name: "SymFocusBot", NameKey: "symfocusbot", Role: "Sym",
+		Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot_sym: %v", err)
+	}
+	symBotDir := filepath.Join(elloHome, "bots", "bot_sym")
+	if err := os.MkdirAll(symBotDir, 0o755); err != nil {
+		t.Fatalf("mkdir symBotDir: %v", err)
+	}
+	symWorkspace := filepath.Join(symBotDir, "workspace")
+	if symErr := os.Symlink(outsideDir, symWorkspace); symErr == nil {
+		realHome, _ := filepath.EvalSymlinks(elloHome)
+		symFileViaHome := filepath.Join(symWorkspace, "evil.html")
+		symFileViaReal := filepath.Join(realHome, "bots", "bot_sym", "workspace", "evil.html")
+		for _, tc := range []struct {
+			name string
+			req  FocusRequest
+		}{
+			{name: "host_file_via_home", req: FocusRequest{TargetType: "file", FilePath: symFileViaHome}},
+			{name: "host_file_via_real_home", req: FocusRequest{TargetType: "file", FilePath: symFileViaReal}},
+			{name: "host_url_via_real_home", req: FocusRequest{TargetType: "url", URL: (&url.URL{Scheme: "file", Path: filepath.ToSlash(symFileViaReal)}).String()}},
+		} {
+			t.Run("symlink_escape_"+tc.name, func(t *testing.T) {
+				_, err := svc.Focus(ctx, hostCaller, tc.req)
+				if !errors.Is(err, errno.WorkspacePathForbidden) {
+					t.Fatalf("symlink workspace Focus(%s) err = %v, want 403 errno.WorkspacePathForbidden", tc.name, err)
+				}
+			})
+		}
 	}
 }

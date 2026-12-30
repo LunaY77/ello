@@ -2,6 +2,7 @@ package workitem_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type captureWakePort struct {
@@ -88,6 +90,120 @@ func TestParallelAsksCoexistByDefaultAndExplicitReplace(t *testing.T) {
 	}
 	if inb2After.State != inbox.StatePending || inb3After.State != inbox.StatePending {
 		t.Fatalf("expected ask2 and ask3 pending, got ask2=%q ask3=%q", inb2After.State, inb3After.State)
+	}
+
+	// 3. Resolving ONE of two coexisting pending asks keeps the work item in needs_you;
+	//    resolving the final pending ask transitions the work item back to in_progress.
+	if _, err := fx.svc.ResolveChoiceInbox(ctx, fx.inbSvc, ask2.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{SelectedOptionIDs: []string{"yes"}},
+	}, nil); err != nil {
+		t.Fatalf("resolve ask2: %v", err)
+	}
+	midItem, err := fx.svc.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem after resolving ask2: %v", err)
+	}
+	if midItem.Status != workitem.StatusNeedsYou {
+		t.Fatalf("expected work item to stay needs_you while ask3 is still pending, got %q", midItem.Status)
+	}
+	if _, err := fx.svc.ResolveChoiceInbox(ctx, fx.inbSvc, ask3.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{SelectedOptionIDs: []string{"c"}},
+	}, nil); err != nil {
+		t.Fatalf("resolve ask3: %v", err)
+	}
+	doneAskItem, err := fx.svc.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem after resolving final ask3: %v", err)
+	}
+	if doneAskItem.Status != workitem.StatusInProgress {
+		t.Fatalf("expected work item in_progress after resolving all asks, got %q", doneAskItem.Status)
+	}
+}
+
+func TestReplaceInboxItemIDCrossBotForbiddenAndOmittedItemID(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+	scopeA := workitem.InternalCallerScope{RunID: "run_a", SessionID: fx.sessA, BotID: fx.botA}
+	scopeB := workitem.InternalCallerScope{RunID: "run_b", SessionID: fx.sessB, BotID: fx.botB}
+
+	// Create shared work item with write access for botB.
+	item, err := fx.svc.InternalCreateItem(ctx, scopeA, workitem.CreateInput{
+		OwnerBotID: fx.botA,
+		Title:      "Shared Ask Ownership Guard",
+		SessionID:  &fx.sessA,
+	})
+	if err != nil {
+		t.Fatalf("create shared item: %v", err)
+	}
+	if _, err := fx.svc.InternalShareItem(ctx, scopeA, item.ID, fx.botB, workitem.ShareAccessWrite); err != nil {
+		t.Fatalf("share item with botB: %v", err)
+	}
+
+	// Bot A raises askA.
+	askA, err := fx.svc.AskOnWorkItem(ctx, scopeA, workitem.AskOnWorkItemInput{
+		ItemID:   &item.ID,
+		Question: "Bot A 的待拍板问题",
+		Options:  []workitem.AskOption{{ID: "ok", Label: "确认"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("askA: %v", err)
+	}
+
+	// 1. Bot B MUST NOT supersede Bot A's inbox item (with item_id OR without item_id) -> 403 auth.forbidden.
+	if _, err := fx.svc.AskOnWorkItem(ctx, scopeB, workitem.AskOnWorkItemInput{
+		ItemID:             &item.ID,
+		Question:           "Bot B 越权覆盖",
+		Options:            []workitem.AskOption{{ID: "x", Label: "X"}},
+		ReplaceInboxItemID: &askA.InboxItem.ID,
+	}, nil); !errors.Is(err, errno.AuthForbidden) {
+		t.Fatalf("cross-bot replace with item_id err = %v, want 403 errno.AuthForbidden", err)
+	}
+	if _, err := fx.svc.AskOnWorkItem(ctx, scopeB, workitem.AskOnWorkItemInput{
+		Question:           "Bot B 省略 item_id 越权覆盖",
+		Options:            []workitem.AskOption{{ID: "x", Label: "X"}},
+		ReplaceInboxItemID: &askA.InboxItem.ID,
+	}, nil); !errors.Is(err, errno.AuthForbidden) {
+		t.Fatalf("cross-bot replace without item_id err = %v, want 403 errno.AuthForbidden", err)
+	}
+	askAAfterAttack, err := fx.inbSvc.GetItem(ctx, askA.InboxItem.ID)
+	if err != nil || askAAfterAttack.State != inbox.StatePending {
+		t.Fatalf("askA must remain pending after cross-bot attack, got %+v err=%v", askAAfterAttack, err)
+	}
+
+	// 2. Omitting item_id with a nonexistent replace_inbox_item_id returns 404 (never creates a duplicate work item).
+	missingID := "inb_missing_target"
+	itemsBefore, err := fx.db.ReaderQuery.WorkItem.WithContext(ctx).Count()
+	if err != nil {
+		t.Fatalf("count items before: %v", err)
+	}
+	if _, err := fx.svc.AskOnWorkItem(ctx, scopeA, workitem.AskOnWorkItemInput{
+		Question:           "替换不存在的卡片",
+		Options:            []workitem.AskOption{{ID: "ok", Label: "确认"}},
+		ReplaceInboxItemID: &missingID,
+	}, nil); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("replace nonexistent without item_id err = %v, want 404 errno.NotFound", err)
+	}
+	itemsAfterMissing, _ := fx.db.ReaderQuery.WorkItem.WithContext(ctx).Count()
+	if itemsAfterMissing != itemsBefore {
+		t.Fatalf("failed replace created orphan work item: before=%d after=%d", itemsBefore, itemsAfterMissing)
+	}
+
+	// 3. Omitting item_id with Bot A's own bound replace_inbox_item_id auto-resolves the existing work item
+	//    and replaces askA cleanly without creating a duplicate work item.
+	replaced, err := fx.svc.AskOnWorkItem(ctx, scopeA, workitem.AskOnWorkItemInput{
+		Question:           "Bot A 更新自己的问题",
+		Options:            []workitem.AskOption{{ID: "updated", Label: "更新版"}},
+		ReplaceInboxItemID: &askA.InboxItem.ID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("own replace without item_id failed: %v", err)
+	}
+	if replaced.Item.ID != item.ID || replaced.ReplacedInboxItemID == nil || *replaced.ReplacedInboxItemID != askA.InboxItem.ID {
+		t.Fatalf("unexpected auto-bound replace result: item=%q replaced=%v", replaced.Item.ID, replaced.ReplacedInboxItemID)
+	}
+	itemsAfterOwn, _ := fx.db.ReaderQuery.WorkItem.WithContext(ctx).Count()
+	if itemsAfterOwn != itemsBefore {
+		t.Fatalf("auto-bound replace created duplicate work item: before=%d after=%d", itemsBefore, itemsAfterOwn)
 	}
 }
 
@@ -256,5 +372,69 @@ func TestInboxChineseTitleFormattersAndSourceNodeSeq(t *testing.T) {
 	listed, err := fx.inbSvc.ListItems(ctx, inbox.ListOptions{BotID: &fx.botA, Limit: 10})
 	if err != nil || len(listed.Items) != 1 || listed.Items[0].SourceNodeSeq == nil || *listed.Items[0].SourceNodeSeq != 7 {
 		t.Fatalf("ListItems source_node_seq mismatch: %+v err=%v", listed, err)
+	}
+
+	// Verify step 1 never leaks a source_node_seq from another session or an inactive/rewound branch.
+	otherNodeID := "node_other_sess_99"
+	if err := fx.db.WriterQuery.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+		NodeID:           otherNodeID,
+		SessionID:        fx.sessA,
+		Seq:              99,
+		Kind:             "system_notice",
+		IsOnActiveBranch: 1,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatalf("seed other session node: %v", err)
+	}
+	if err := fx.db.WriterQuery.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+		NodeID:           "node_sessb_inactive_88",
+		SessionID:        fx.sessB,
+		Seq:              88,
+		Kind:             "system_notice",
+		IsOnActiveBranch: 0,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatalf("seed inactive sessB node: %v", err)
+	}
+	if err := fx.db.WriterQuery.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+		NodeID:           "node_sessb_active_4",
+		SessionID:        fx.sessB,
+		Seq:              4,
+		Kind:             "system_notice",
+		IsOnActiveBranch: 1,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatalf("seed active sessB node: %v", err)
+	}
+
+	scopeB := workitem.InternalCallerScope{RunID: "run_seq_b", SessionID: fx.sessB, BotID: fx.botB}
+	wiB, err := fx.svc.InternalCreateItem(ctx, scopeB, workitem.CreateInput{
+		OwnerBotID: fx.botB,
+		Title:      "跨会话锚点隔离验证",
+		SessionID:  &fx.sessB,
+	})
+	if err != nil {
+		t.Fatalf("create wiB: %v", err)
+	}
+	askB, err := fx.svc.AskOnWorkItem(ctx, scopeB, workitem.AskOnWorkItemInput{
+		ItemID:   &wiB.ID,
+		Question: "校验仅采用本会话活跃分支序号",
+		Options:  []workitem.AskOption{{ID: "ok", Label: "确认"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("askB: %v", err)
+	}
+	// Point the ask comment's source_node_id at sessA's node (seq=99).
+	if _, err := fx.db.WriterQuery.WorkItemComment.WithContext(ctx).
+		Where(fx.db.WriterQuery.WorkItemComment.ID.Eq(askB.Comment.ID)).
+		Update(fx.db.WriterQuery.WorkItemComment.SourceNodeID, otherNodeID); err != nil {
+		t.Fatalf("update comment source_node_id to cross-session node: %v", err)
+	}
+	gotB, err := fx.inbSvc.GetItem(ctx, askB.InboxItem.ID)
+	if err != nil {
+		t.Fatalf("GetItem askB: %v", err)
+	}
+	if gotB.SourceNodeSeq == nil || *gotB.SourceNodeSeq != 4 {
+		t.Fatalf("expected source_node_seq=4 from sessB active branch (not 99 from sessA or 88 from inactive branch), got %v", gotB.SourceNodeSeq)
 	}
 }

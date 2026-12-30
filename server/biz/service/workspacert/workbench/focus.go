@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -761,6 +763,11 @@ func (s *Service) resolveAgentFocusFile(
 	if err != nil {
 		return resolvedFocusTarget{}, attachLocalPreviewStageHint(err)
 	}
+	if target.Root.Kind == wsfiles.FileScopeRootBotWorkspace && target.Root.ID != caller.BotID {
+		return resolvedFocusTarget{}, errno.AuthForbidden.
+			WithMessage(fmt.Sprintf("Agent run caller %q cannot focus another bot's workspace (%q).", caller.BotID, target.Root.ID)).
+			WithHint(localFileHTTPAlternativeHint)
+	}
 	displayPath := target.RelPosix
 	resolvedWTID := wtID
 	if target.Root.Kind == wsfiles.FileScopeRootWorktree {
@@ -1051,6 +1058,11 @@ func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req F
 		if vErr != nil {
 			return resolvedFocusTarget{}, attachLocalPreviewStageHint(vErr)
 		}
+		if validated.RootKind == wsfiles.FileScopeRootBotWorkspace && validated.RootID != caller.BotID {
+			return resolvedFocusTarget{}, errno.AuthForbidden.
+				WithMessage(fmt.Sprintf("Agent run caller %q cannot focus another bot's workspace (%q).", caller.BotID, validated.RootID)).
+				WithHint(localFileHTTPAlternativeHint)
+		}
 		return resolvedFocusTarget{
 			targetID:         validated.URL,
 			botID:            caller.BotID,
@@ -1252,6 +1264,14 @@ func (s *Service) matchManagedElloRootForHostFile(
 		return resolvedWorkbenchFile{}, false, nil
 	}
 	cleanAbs := filepath.Clean(cleanedAbs)
+	cleanHome := filepath.Clean(s.elloHome)
+	if !wsgit.IsWithinRoot(realHome, cleanAbs) {
+		if wsgit.IsWithinRoot(cleanHome, cleanAbs) {
+			if relClean, rErr := filepath.Rel(cleanHome, cleanAbs); rErr == nil && relClean != "" && relClean != "." && !strings.HasPrefix(relClean, "..") {
+				cleanAbs = filepath.Join(realHome, relClean)
+			}
+		}
+	}
 	if !wsgit.IsWithinRoot(realHome, cleanAbs) {
 		parentDir := filepath.Dir(cleanAbs)
 		leaf := filepath.Base(cleanAbs)
@@ -1275,7 +1295,7 @@ func (s *Service) matchManagedElloRootForHostFile(
 	var root workbenchFileRoot
 	var relPosix string
 	switch {
-	case segs[0] == "bots" && segs[2] == "workspace":
+	case managedSegEqual(segs[0], "bots") && managedSegEqual(segs[2], "workspace"):
 		botID, idErr := wsfiles.ValidateSafeScopeID(segs[1], "bot_id")
 		if idErr != nil {
 			return resolvedWorkbenchFile{}, false, nil
@@ -1283,9 +1303,15 @@ func (s *Service) matchManagedElloRootForHostFile(
 		if vErr := s.verifyManagedBotExists(ctx, botID); vErr != nil {
 			return resolvedWorkbenchFile{}, true, vErr
 		}
-		dir, dErr := wsfiles.ResolveRootReal(filepath.Join(realHome, "bots", botID, "workspace"))
+		dir, dErr := s.resolveManagedElloSubdir("bots", botID, "workspace", false)
 		if dErr != nil {
-			return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Bot workspace directory not found.")
+			return resolvedWorkbenchFile{}, true, dErr
+		}
+		if _, stErr := os.Stat(dir); stErr != nil {
+			if errors.Is(stErr, os.ErrNotExist) {
+				return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Bot workspace directory not found.")
+			}
+			return resolvedWorkbenchFile{}, true, errno.WorkspacePathForbidden.WithMessage("Failed to access bot workspace directory.")
 		}
 		root = workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootBotWorkspace,
@@ -1294,7 +1320,7 @@ func (s *Service) matchManagedElloRootForHostFile(
 			AllowLocalHTML: true,
 		}
 		relPosix = strings.Join(segs[3:], "/")
-	case segs[0] == "items" && segs[2] == "artifacts":
+	case managedSegEqual(segs[0], "items") && managedSegEqual(segs[2], "artifacts"):
 		itemID, idErr := wsfiles.ValidateSafeScopeID(segs[1], "item_id")
 		if idErr != nil {
 			return resolvedWorkbenchFile{}, false, nil
@@ -1302,9 +1328,15 @@ func (s *Service) matchManagedElloRootForHostFile(
 		if vErr := s.verifyManagedWorkItemExists(ctx, itemID); vErr != nil {
 			return resolvedWorkbenchFile{}, true, vErr
 		}
-		dir, dErr := wsfiles.ResolveRootReal(filepath.Join(realHome, "items", itemID, "artifacts"))
+		dir, dErr := s.resolveManagedElloSubdir("items", itemID, "artifacts", false)
 		if dErr != nil {
-			return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Work item artifacts directory not found.")
+			return resolvedWorkbenchFile{}, true, dErr
+		}
+		if _, stErr := os.Stat(dir); stErr != nil {
+			if errors.Is(stErr, os.ErrNotExist) {
+				return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Work item artifacts directory not found.")
+			}
+			return resolvedWorkbenchFile{}, true, errno.WorkspacePathForbidden.WithMessage("Failed to access work item artifacts directory.")
 		}
 		root = workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootItemArtifacts,
@@ -1322,6 +1354,13 @@ func (s *Service) matchManagedElloRootForHostFile(
 		return resolvedWorkbenchFile{}, true, fErr
 	}
 	return target, true, nil
+}
+
+func managedSegEqual(seg, literal string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.EqualFold(seg, literal)
+	}
+	return seg == literal
 }
 
 func attachLocalPreviewStageHint(err error) error {

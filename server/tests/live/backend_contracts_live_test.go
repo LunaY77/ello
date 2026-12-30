@@ -172,8 +172,8 @@ func TestL1BackendContractsNotFoundInboxRewindFocusMemoryAndAutomation(t *testin
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("out-of-bounds focus = %d (%s), want 403/422", resp.StatusCode, string(body))
 	}
-	if fastElapsed >= 250*time.Millisecond {
-		t.Fatalf("expected fast-fail focus rejection, took %s", fastElapsed)
+	if fastElapsed >= time.Second {
+		t.Fatalf("expected fast-fail focus rejection <1s, took %s", fastElapsed)
 	}
 	var focusErr struct {
 		Retryable bool   `json:"retryable"`

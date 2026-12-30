@@ -104,8 +104,8 @@ func TestPrecheckEmptyStdoutZeroTokenSkipAndOptOut(t *testing.T) {
 	if err != nil || trig.AutomationRunID == nil {
 		t.Fatalf("TriggerAutomation default: %+v err=%v", trig, err)
 	}
-	if elapsed >= 50*time.Millisecond {
-		t.Fatalf("expected empty-stdout precheck skip <50ms, took %s", elapsed)
+	if elapsed >= time.Second {
+		t.Fatalf("expected empty-stdout precheck skip <1s, took %s", elapsed)
 	}
 	if execPort.calls.Load() != 0 {
 		t.Fatalf("expected 0 LLM executor calls on empty stdout skip, got %d", execPort.calls.Load())

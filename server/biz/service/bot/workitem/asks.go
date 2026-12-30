@@ -144,6 +144,7 @@ type askPersistParams struct {
 	inboxTitle             string
 	inboxSumm              string
 	replaceInboxItemID     *string
+	enforceCallerBotID     string
 	preserveTerminalStatus bool
 }
 
@@ -186,9 +187,14 @@ func persistAskAndChoiceCardInTx(
 		res    askPersistResult
 		events []dal.OutboxEvent
 	)
-	if !p.isNewItem && p.replaceInboxItemID != nil && strings.TrimSpace(*p.replaceInboxItemID) != "" {
+	if p.replaceInboxItemID != nil && strings.TrimSpace(*p.replaceInboxItemID) != "" {
+		if p.isNewItem {
+			return res, nil, errno.ValidationError.WithMessage(
+				"item_id is required when replace_inbox_item_id is provided.",
+			)
+		}
 		repEvs, repID, sErr := supersedeSpecificAskInTx(
-			ctx, tx, p.itemRow.ID, strings.TrimSpace(*p.replaceInboxItemID), now,
+			ctx, tx, p.itemRow.ID, strings.TrimSpace(*p.replaceInboxItemID), p.enforceCallerBotID, now,
 		)
 		if sErr != nil {
 			return res, nil, sErr
@@ -384,8 +390,9 @@ func persistAskAndChoiceCardInTx(
 //     to that work item.
 //   - When in.ItemID is omitted, it atomically creates a new work item bound to
 //     the caller's Bot and Session in the same write transaction.
-//   - Any pre-existing open ask on the target work item is superseded (its
-//     inbox card is marked ignored and its inline waiter is woken).
+//   - Multiple pending asks on the same work item coexist in the queue by
+//     default; an existing pending ask is superseded only when
+//     in.ReplaceInboxItemID is explicitly specified and owned by caller.BotID.
 //   - A kind="ask" comment, choice inbox_items row, and work_item_links row are
 //     persisted together with work_items.status="needs_you" and Outbox events.
 func (s *Service) AskOnWorkItem(
@@ -418,6 +425,15 @@ func (s *Service) AskOnWorkItem(
 	var targetID string
 	if in.ItemID != nil && strings.TrimSpace(*in.ItemID) != "" {
 		targetID = strings.TrimSpace(*in.ItemID)
+	}
+	if targetID == "" && in.ReplaceInboxItemID != nil && strings.TrimSpace(*in.ReplaceInboxItemID) != "" {
+		resolvedID, rErr := s.resolveReplaceTargetWorkItem(ctx, strings.TrimSpace(*in.ReplaceInboxItemID), caller.BotID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		targetID = resolvedID
+	}
+	if targetID != "" {
 		existing, err := s.loadReadRow(ctx, targetID)
 		if err != nil {
 			return nil, err
@@ -585,6 +601,7 @@ func (s *Service) AskOnWorkItem(
 			inboxTitle:             inbox.FormatChoiceTitle(question),
 			inboxSumm:              summary,
 			replaceInboxItemID:     in.ReplaceInboxItemID,
+			enforceCallerBotID:     caller.BotID,
 			preserveTerminalStatus: preserveTerminal,
 		}, now)
 		if pErr != nil {
@@ -868,10 +885,49 @@ func (s *Service) CancelAsk(
 	}, nil
 }
 
+func (s *Service) resolveReplaceTargetWorkItem(ctx context.Context, replaceInboxItemID, callerBotID string) (string, error) {
+	inb, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+		Where(s.db.ReaderQuery.InboxItem.ID.Eq(replaceInboxItemID)).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", errno.NotFound.WithMessage(
+				fmt.Sprintf("Target replace_inbox_item_id %q was not found.", replaceInboxItemID),
+			).WithDetails(map[string]string{"entity": "inbox_item", "entity_id": replaceInboxItemID})
+		}
+		return "", err
+	}
+	if inb.Kind != string(inbox.KindChoice) {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q has kind %q, expected %q.", replaceInboxItemID, inb.Kind, inbox.KindChoice),
+		)
+	}
+	if callerBotID != "" && inb.BotID != callerBotID {
+		return "", errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q belongs to another bot and cannot be superseded by %q.", replaceInboxItemID, callerBotID),
+		)
+	}
+	boundItemID := strings.TrimSpace(inbox.ExtractChoiceWorkItemID(parseRawJSONObject(inb.PayloadJSON)))
+	if boundItemID == "" {
+		link, lErr := s.db.ReaderQuery.WorkItemLink.WithContext(ctx).
+			Where(s.db.ReaderQuery.WorkItemLink.InboxItemID.Eq(replaceInboxItemID)).
+			First()
+		if lErr == nil && link != nil {
+			boundItemID = strings.TrimSpace(link.ItemID)
+		}
+	}
+	if boundItemID == "" {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("item_id is required because replace_inbox_item_id %q is not linked to a work item.", replaceInboxItemID),
+		)
+	}
+	return boundItemID, nil
+}
+
 func supersedeSpecificAskInTx(
 	ctx context.Context,
 	tx *query.Query,
-	itemID, replaceInboxItemID, now string,
+	itemID, replaceInboxItemID, enforceCallerBotID, now string,
 ) ([]dal.OutboxEvent, string, error) {
 	inb, err := tx.InboxItem.WithContext(ctx).
 		Where(tx.InboxItem.ID.Eq(replaceInboxItemID)).
@@ -887,6 +943,11 @@ func supersedeSpecificAskInTx(
 	if inb.Kind != string(inbox.KindChoice) {
 		return nil, "", errno.ValidationError.WithMessage(
 			fmt.Sprintf("replace_inbox_item_id %q has kind %q, expected %q.", replaceInboxItemID, inb.Kind, inbox.KindChoice),
+		)
+	}
+	if enforceCallerBotID != "" && inb.BotID != enforceCallerBotID {
+		return nil, "", errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("replace_inbox_item_id %q belongs to another bot and cannot be superseded by %q.", replaceInboxItemID, enforceCallerBotID),
 		)
 	}
 	boundItemID := inbox.ExtractChoiceWorkItemID(parseRawJSONObject(inb.PayloadJSON))

@@ -575,49 +575,53 @@ func (s *Service) countPendingChildAsksByRootSession(ctx context.Context, rootSe
 		visited[sid] = struct{}{}
 		frontier = append(frontier, sid)
 	}
+	const batchSize = 500
 	for depth := 0; depth < NestedWorkerMaxDepth && len(frontier) > 0; depth++ {
 		nextSet := make(map[string]struct{})
-		var childSessions []struct {
-			ID              string  `gorm:"column:id"`
-			ParentSessionID *string `gorm:"column:parent_session_id"`
-		}
-		if err := s.db.ReaderDB.WithContext(ctx).Table("sessions").
-			Select("id, parent_session_id").
-			Where("parent_session_id IN ? AND archived_at IS NULL", frontier).
-			Find(&childSessions).Error; err != nil {
-			return nil, err
-		}
-		for _, cs := range childSessions {
-			if cs.ParentSessionID == nil || *cs.ParentSessionID == "" {
-				continue
+		for start := 0; start < len(frontier); start += batchSize {
+			batch := frontier[start:min(start+batchSize, len(frontier))]
+			var childSessions []struct {
+				ID              string  `gorm:"column:id"`
+				ParentSessionID *string `gorm:"column:parent_session_id"`
 			}
-			childrenByParent[*cs.ParentSessionID] = append(childrenByParent[*cs.ParentSessionID], cs.ID)
-			allDescendants[cs.ID] = struct{}{}
-			if _, seen := visited[cs.ID]; !seen {
-				visited[cs.ID] = struct{}{}
-				nextSet[cs.ID] = struct{}{}
+			if err := s.db.ReaderDB.WithContext(ctx).Table("sessions").
+				Select("id, parent_session_id").
+				Where("parent_session_id IN ? AND archived_at IS NULL", batch).
+				Find(&childSessions).Error; err != nil {
+				return nil, err
 			}
-		}
-		var childTasks []struct {
-			CoordinatorSessionID string  `gorm:"column:coordinator_session_id"`
-			AssignedSessionID    *string `gorm:"column:assigned_session_id"`
-		}
-		if err := s.db.ReaderDB.WithContext(ctx).Table("delegation_tasks").
-			Select("coordinator_session_id, assigned_session_id").
-			Where("coordinator_session_id IN ? AND assigned_session_id IS NOT NULL", frontier).
-			Find(&childTasks).Error; err != nil {
-			return nil, err
-		}
-		for _, ct := range childTasks {
-			if ct.AssignedSessionID == nil || strings.TrimSpace(*ct.AssignedSessionID) == "" {
-				continue
+			for _, cs := range childSessions {
+				if cs.ParentSessionID == nil || *cs.ParentSessionID == "" {
+					continue
+				}
+				childrenByParent[*cs.ParentSessionID] = append(childrenByParent[*cs.ParentSessionID], cs.ID)
+				allDescendants[cs.ID] = struct{}{}
+				if _, seen := visited[cs.ID]; !seen {
+					visited[cs.ID] = struct{}{}
+					nextSet[cs.ID] = struct{}{}
+				}
 			}
-			csid := strings.TrimSpace(*ct.AssignedSessionID)
-			childrenByParent[ct.CoordinatorSessionID] = append(childrenByParent[ct.CoordinatorSessionID], csid)
-			allDescendants[csid] = struct{}{}
-			if _, seen := visited[csid]; !seen {
-				visited[csid] = struct{}{}
-				nextSet[csid] = struct{}{}
+			var childTasks []struct {
+				CoordinatorSessionID string  `gorm:"column:coordinator_session_id"`
+				AssignedSessionID    *string `gorm:"column:assigned_session_id"`
+			}
+			if err := s.db.ReaderDB.WithContext(ctx).Table("delegation_tasks").
+				Select("coordinator_session_id, assigned_session_id").
+				Where("coordinator_session_id IN ? AND assigned_session_id IS NOT NULL", batch).
+				Find(&childTasks).Error; err != nil {
+				return nil, err
+			}
+			for _, ct := range childTasks {
+				if ct.AssignedSessionID == nil || strings.TrimSpace(*ct.AssignedSessionID) == "" {
+					continue
+				}
+				csid := strings.TrimSpace(*ct.AssignedSessionID)
+				childrenByParent[ct.CoordinatorSessionID] = append(childrenByParent[ct.CoordinatorSessionID], csid)
+				allDescendants[csid] = struct{}{}
+				if _, seen := visited[csid]; !seen {
+					visited[csid] = struct{}{}
+					nextSet[csid] = struct{}{}
+				}
 			}
 		}
 		frontier = mapKeys(nextSet)
@@ -625,22 +629,26 @@ func (s *Service) countPendingChildAsksByRootSession(ctx context.Context, rootSe
 	if len(allDescendants) == 0 {
 		return out, nil
 	}
-	var askRows []struct {
-		ID        string  `gorm:"column:id"`
-		SessionID *string `gorm:"column:session_id"`
-	}
-	if err := s.db.ReaderDB.WithContext(ctx).Table("inbox_items").
-		Select("id, session_id").
-		Where("session_id IN ? AND kind = ? AND state = ?", mapKeys(allDescendants), "choice", "pending").
-		Find(&askRows).Error; err != nil {
-		return nil, err
-	}
+	descendantIDs := mapKeys(allDescendants)
 	asksBySession := make(map[string][]string)
-	for _, ar := range askRows {
-		if ar.SessionID == nil || *ar.SessionID == "" {
-			continue
+	for start := 0; start < len(descendantIDs); start += batchSize {
+		batch := descendantIDs[start:min(start+batchSize, len(descendantIDs))]
+		var askRows []struct {
+			ID        string  `gorm:"column:id"`
+			SessionID *string `gorm:"column:session_id"`
 		}
-		asksBySession[*ar.SessionID] = append(asksBySession[*ar.SessionID], ar.ID)
+		if err := s.db.ReaderDB.WithContext(ctx).Table("inbox_items").
+			Select("id, session_id").
+			Where("session_id IN ? AND kind = ? AND state = ?", batch, "choice", "pending").
+			Find(&askRows).Error; err != nil {
+			return nil, err
+		}
+		for _, ar := range askRows {
+			if ar.SessionID == nil || *ar.SessionID == "" {
+				continue
+			}
+			asksBySession[*ar.SessionID] = append(asksBySession[*ar.SessionID], ar.ID)
+		}
 	}
 	for _, root := range rootSessionIDs {
 		seenSess := map[string]struct{}{root: {}}

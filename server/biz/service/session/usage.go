@@ -345,21 +345,30 @@ func (u *UsageService) resolveAgyQuotaSnapshot(ctx context.Context) *QuotaSnapsh
 		u.quotaDoneCh = doneCh
 		provider := u.agyQuotaProvider
 		gopool.CtxGo(context.WithoutCancel(ctx), func() {
-			fresh := provider()
-			refreshedAt := u.clock()
-			u.quotaMu.Lock()
-			if fresh != nil || !u.quotaHasCache {
-				u.quotaCached = fresh
-			}
-			u.quotaHasCache = true
-			u.quotaCachedAt = refreshedAt
-			u.quotaRefreshing = false
-			ch := u.quotaDoneCh
-			u.quotaDoneCh = nil
-			u.quotaMu.Unlock()
-			if ch != nil {
-				close(ch)
-			}
+			var (
+				fresh     *QuotaSnapshotForUsage
+				completed bool
+			)
+			defer func() {
+				refreshedAt := u.clock()
+				u.quotaMu.Lock()
+				if completed {
+					if fresh != nil || !u.quotaHasCache {
+						u.quotaCached = fresh
+					}
+					u.quotaHasCache = true
+					u.quotaCachedAt = refreshedAt
+				}
+				u.quotaRefreshing = false
+				ch := u.quotaDoneCh
+				u.quotaDoneCh = nil
+				u.quotaMu.Unlock()
+				if ch != nil {
+					close(ch)
+				}
+			}()
+			fresh = provider()
+			completed = true
 		})
 	}
 	u.quotaMu.Unlock()

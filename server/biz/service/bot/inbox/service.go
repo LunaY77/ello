@@ -524,23 +524,30 @@ func (s *Service) hydrateSourceNodeSeqs(ctx context.Context, items []ItemView) {
 			}
 			if len(nodeIDs) > 0 {
 				type nodeSeqRow struct {
-					NodeID string `gorm:"column:node_id"`
-					Seq    int64  `gorm:"column:seq"`
+					NodeID    string `gorm:"column:node_id"`
+					SessionID string `gorm:"column:session_id"`
+					Seq       int64  `gorm:"column:seq"`
 				}
 				var nRows []nodeSeqRow
 				if err := s.db.ReaderDB.WithContext(ctx).
 					Model(&model.SessionNode{}).
-					Select("node_id, seq").
-					Where("node_id IN ?", nodeIDs).
+					Select("node_id, session_id, seq").
+					Where("node_id IN ? AND is_on_active_branch = 1", nodeIDs).
 					Find(&nRows).Error; err == nil {
-					seqByNode := make(map[string]int64, len(nRows))
+					nodeByID := make(map[string]nodeSeqRow, len(nRows))
 					for _, nr := range nRows {
-						seqByNode[nr.NodeID] = nr.Seq
+						nodeByID[nr.NodeID] = nr
 					}
 					for cid, nid := range nodeByComment {
-						if seq, ok := seqByNode[nid]; ok {
+						if nr, ok := nodeByID[nid]; ok {
 							for _, idx := range commentIdxByID[cid] {
-								v := seq
+								if items[idx].SessionID != nil {
+									wantSID := strings.TrimSpace(*items[idx].SessionID)
+									if wantSID != "" && nr.SessionID != wantSID {
+										continue
+									}
+								}
+								v := nr.Seq
 								items[idx].SourceNodeSeq = &v
 							}
 						}
