@@ -1,8 +1,8 @@
 # 在 Linux 上用 Docker 常驻 Ello
 
-需要 Docker Engine（支持 `host-gateway`）和 Compose v2。一个控制面容器、一个命名卷，不需要在服务器上安装桌面 App。以下命令均在仓库的 `deploy/docker/` 目录执行。
+需要 Docker Engine（支持 `host-gateway`）和 Docker Compose（`2.24.4+`）。单控制面容器配合单个命名数据卷即可独立运行，无需在服务器上安装桌面客户端。以下命令均在仓库的 `deploy/docker/` 目录执行。
 
-镜像采用 Go 1.25 多阶段静态构建（`CGO_ENABLED=0`、`-trimpath`、`-ldflags="-s -w"`，不使用 UPX），运行阶段基于 `debian:bookworm-slim`，仅包含编译好的 `ello-server` 与 `ello` 两个原生二进制，以及 `bash`、`ca-certificates`、`curl`、`git`、`ripgrep`、`tzdata`，以非 root 用户 `ello:ello`（`10001:10001`）运行。
+镜像采用 Go 1.25 多阶段静态构建（`CGO_ENABLED=0`、`-trimpath`、`-ldflags="-s -w"`，不使用 UPX），运行阶段基于 `debian:bookworm-slim`，仅打包编译好的 `ello-server` 与 `ello` 两个原生二进制，以及 `bash`、`ca-certificates`、`curl`、`git`、`ripgrep`、`tzdata`，以非 root 用户 `ello:ello`（`10001:10001`）运行。
 
 ## 首次启动
 
@@ -12,13 +12,13 @@ cp ello.env.example ello.env
 cp config.example.yaml config.yaml
 ```
 
-在编辑器中填写 `ello.env`：`ELLO_API_TOKEN` 使用密码管理器生成的长随机串，并按实际使用的模型服务填写对应密钥（如 `KIMI_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`）。不要把密钥粘贴到命令行，也不要分享展开后的 `compose config`、`docker inspect` 或 env 文件；能访问 Docker 套接字的用户可读到容器凭据。`config.yaml` 只保留非敏感配置，两个本机文件都不应提交进 Git 或进入构建上下文。
+在编辑器中填写 `ello.env`：`ELLO_API_TOKEN` 使用密码管理器生成的长随机串，并按实际使用的模型服务填写对应密钥（如 `KIMI_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`）。不要把密钥粘贴到命令行，也不要分享展开后的 `compose config`、`docker inspect` 或 env 文件；能访问 Docker 套接字的用户可读到容器凭据。`config.yaml` 只保留非敏感结构配置（所有 API Key、Langfuse 密钥与 OTLP 远端日志凭据只走 `ello.env` 环境变量），两个本机文件都不应提交进 Git 或进入构建上下文。
 
-- **时区**：在 `ello.env` 中设置 `TZ=Asia/Shanghai`（或主人的 IANA 时区）。
-- **宿主机或容器内网关**：如果通过 OpenAI 兼容网关访问模型，网关在 Linux 宿主机时可将 `OPENAI_BASE_URL` 指向 `http://host.docker.internal:3425/v1`（样例已映射 `host-gateway`）。注意只监听 `127.0.0.1` 的宿主机网关无法从 Docker bridge 到达，应监听容器网桥地址并仅放行受信容器，切勿改成公网监听；网关在另一容器时让两个服务加入同一受信网络并使用网关服务名与容器端口。
-- **外部渠道连接器（飞书等）**：不在 `config.yaml` 中静态声明渠道。服务启动后，通过桌面端「连接器」页面或 `POST /v1/connectors` 热创建与管理（飞书应用权限要求见 [Mac 部署](../launchd/README.md)）。
-- **外部 CLI Harness 说明**：默认镜像不预装 Claude Code / Codex / Agy 等外部 CLI。原生引擎（`native`）与 `ello-server serve` 控制面开箱即用；如需在容器内调用外部 CLI，请基于本镜像构建包含对应二进制的派生镜像。
-- **数据库与自动迁移**：控制面使用 SQLite WAL（39 张表），启动时自动执行内置 `goose` 迁移，并强制单写连接池（`writer_max_open_conns: 1`）与多读连接池（`reader_max_open_conns: 4`）。升级前请先备份数据卷。
+- **时区**：在 `ello.env` 中设置 `TZ=Asia/Shanghai`（或对应 IANA 时区名称）。
+- **宿主机或容器内网关**：如果通过 OpenAI 兼容网关访问模型，网关在 Linux 宿主机时可将 `OPENAI_BASE_URL` 指向 `http://host.docker.internal:3425/v1`（样例已映射 `host-gateway`）。只监听 `127.0.0.1` 的宿主机网关无法从 Docker 网桥到达，应监听容器网桥地址并仅放行受信容器，切勿改成公网监听；网关在另一容器时让两个服务加入同一受信网络并使用网关服务名与容器端口。
+- **外部渠道连接器（飞书与 GitHub 等）**：不在 `config.yaml` 中静态声明渠道。服务启动后，通过桌面端「连接器」页面或 `POST /v1/connectors` 热创建与管理（飞书应用权限要求见 [Mac 部署](../launchd/README.md)）。
+- **外部 CLI Harness 说明**：默认镜像不预装 Claude Code / Codex / Antigravity 等外部 CLI。进程内原生引擎（`native`）与 `ello-server serve` 控制面开箱即用；如需在容器内调用外部 CLI，请基于本镜像构建包含对应二进制的派生镜像。
+- **数据库与自动迁移**：控制面使用 SQLite WAL（内嵌 `goose/v3` 迁移，共 **43 张表 + 2 张 FTS5 虚表**），启动时自动执行内置迁移与外键完整性校验，并强制单写连接池（`writer_max_open_conns: 1`）与多读连接池（`reader_max_open_conns: 4`）。升级前请先备份数据卷。
 
 ```sh
 docker compose build
@@ -30,7 +30,9 @@ docker compose ps
 docker compose logs -f --tail=50 ello
 ```
 
-`ello-server serve` 前台运行；compose 的 `init: true` 负责转发 `SIGTERM` 并回收孤儿进程。命名卷持久化 `/data`（含 SQLite 数据库 `/data/ello.db`、`api.token`、`server_identity.json`、`sessions/`、`bots/` 等），业务日志以结构化形式输出到容器标准输出/错误。应用在容器内监听 `0.0.0.0:18421`，但宿主机只发布 `127.0.0.1:18421`，请勿把宿主机端口改为公网映射，也不要把不受信服务加入同一网络。健康探针通过 `curl` 读取卷内 `0600` 的 `/data/api.token` 请求 `/v1/health`，探活成功只代表控制面 API 与本地 SQLite 正常，不代表上游模型服务可用。
+`ello-server serve` 前台运行；Compose 的 `init: true` 负责转发 `SIGTERM` 并回收孤儿进程。命名卷持久化 `/data`（含 SQLite 数据库 `/data/ello.db`、`api.token`、`connector.key`、`server_identity.json`、轮转结构化日志 `/data/logs/ello-server.jsonl` 与 `/data/logs/ello-error.jsonl`、`sessions/`、`bots/`、`items/` 等）：
+- **日志轮转与检索**：服务端默认以 `0600` 权限在 `/data/logs/ello-server.jsonl`（`20 MiB × 5` gzip）与 `/data/logs/ello-error.jsonl`（仅 `ERROR+`，`10 MiB × 3` gzip）落盘脱敏 JSONL 日志，同时镜像到容器 `stderr`（可通过 `ello.env` 中的 `ELLO_LOG_LEVEL`、`ELLO_LOG_CONSOLE`、`ELLO_LOG_CONSOLE_FORMAT` 调整，或设置 `ELLO_OTLP_LOGS_ENDPOINT` / `ELLO_OTLP_BEARER_TOKEN` 启用异步 OTLP/HTTP 日志上报）；在容器内可直接执行 `docker compose exec ello ello logs --errors --tail 50` 离线检索错误日志。
+- **网络与健康探针**：应用在容器内监听 `0.0.0.0:18421`，但宿主机只发布 `127.0.0.1:18421`，请勿把宿主机端口改为公网映射，也不要把不受信服务加入同一网络。健康探针通过 `curl` 读取卷内 `0600` 的 `/data/api.token` 请求 `/v1/health`，探活成功代表控制面 API 与本地 SQLite 正常，不代表上游模型服务可用。
 
 镜像 UID:GID 为 `10001:10001`。空命名卷会自动继承 `/data` 权限；若更换宿主用户、恢复旧卷或改为 bind mount，须先核对目录属主与权限，切勿使用 `chmod 777`。同一数据卷同一时刻只运行一个 `ello-server` 实例。
 
@@ -45,10 +47,10 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:28421:127.0.0.1:18421 user@serve
 保持隧道打开。在桌面端连接页填入 `http://127.0.0.1:28421`（不加 `/v1`），Token 填写服务器 `ello.env` 中的 `ELLO_API_TOKEN`。也可以在本地使用独立 `ello` CLI：
 
 ```sh
-ello --base-url http://127.0.0.1:28421 --token "<你的 ELLO_API_TOKEN>" doctor
+ello --base-url http://127.0.0.1:28421 --token "<你的 ELLO_API_TOKEN>" doctor --ping
 ```
 
-如需域名访问，请在宿主机反向代理处终止 TLS，App 改填 `https://ello.example.com`。下面是 nginx `http` 块内的最小示例（同时支持 SSE 实时流与 WebSocket 终端/宿主桥接）：
+如需域名访问，请在宿主机反向代理处终止 TLS，客户端改填 `https://ello.example.com`。下面是 nginx `http` 块内的最小示例（同时支持 SSE 实时流与 WebSocket 终端/宿主桥接）：
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -61,7 +63,7 @@ server {
     server_name ello.example.com;
     ssl_certificate /etc/nginx/tls/fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/privkey.pem;
-    client_max_body_size 25m;
+    client_max_body_size 50m;
     location / {
         proxy_pass http://127.0.0.1:18421;
         proxy_http_version 1.1;
@@ -79,9 +81,9 @@ Bearer 鉴权始终必需。必须关闭代理缓冲以保证全局/会话 SSE�
 
 ## 升级和备份
 
-先做一致备份，再拉取新代码并执行 `docker compose build --pull && docker compose up -d --wait`。保持 compose 项目名和卷不变，切勿执行 `down -v`。
+先做一致备份，再拉取最新代码并执行 `docker compose build --pull && docker compose up -d --wait`。保持 Compose 项目名和卷不变，切勿执行 `down -v`。
 
-完整备份建议停机执行，把归档保存到权限受限的加密备份位置（`ello.db`、会话 JSONL、Bot `SOUL.md`/记忆、配置文件和 `server_identity.json` 需一并备份；`ello.env` 应保存在密码库中）。恢复时解包到**空卷**并保持 `10001:10001` 属主，不要直接覆盖运行中的卷：
+完整备份建议停机执行，把归档保存到权限受限的加密备份位置（`ello.db`、会话 `.v4.jsonl`、Bot `SOUL.md`/记忆、工作项产物、日志、配置文件和 `server_identity.json` 需一并备份；`ello.env` 应保存在密码库中）。恢复时解包到**空卷**并保持 `10001:10001` 属主，不要直接覆盖运行中的卷：
 
 ```sh
 umask 077
@@ -104,15 +106,15 @@ docker compose start ello
 docker compose run --rm --no-deps -T --entrypoint ello-server ello --config /data/config.yaml --data-dir /data telemetry export --format json
 ```
 
-## 本地 Langfuse v4 追踪一键部署（3 步接入）
+## 本地 Langfuse 追踪一键部署（3 步接入）
 
-`compose.langfuse.yaml` 提供面向本地开发调试的 Langfuse v4 环境（`langfuse-web` v4、`langfuse-worker` v4、`postgres:17`、`clickhouse`、`redis:7`、`minio`），内置三项本地安全与资源约束：
+`compose.langfuse.yaml` 提供面向本地开发调试的 Langfuse OTLP 观测栈（`langfuse-web`、`langfuse-worker`、`postgres:17`、`clickhouse`、`redis:7`、`minio`），内置三项本地安全与资源约束：
 
 - **仅回环暴露**：仅 `langfuse-web` 绑定 `127.0.0.1:3000`，其余组件不向宿主机暴露端口。
 - **限制开发机内存**：ClickHouse 默认 `mem_limit: 2g`，所有服务开启 `json-file` 日志轮转（`max-size: 10m`、`max-file: 3`）。
 - **免向导初始化**：首次启动自动创建组织 `ello-local`、项目 `ello-dev` 与本地开发 Key（`pk-lf-ello-local-dev` / `sk-lf-ello-local-dev`，**仅限 `127.0.0.1` 本地调试**，严禁用于生产或公网环境）。
 
-### 第 1 步：启动本地 Langfuse v4
+### 第 1 步：启动本地 Langfuse
 
 在仓库根目录执行：
 
@@ -129,7 +131,7 @@ make langfuse-down
 
 ### 第 2 步：通过环境变量注入 Langfuse 凭据
 
-Go 版 `ello-server` 已内置 OpenTelemetry OTLP 与 Langfuse v4 导出支持，无需额外安装依赖。在启动环境或 `ello.env` 中配置：
+`ello-server` 已原生内置 OpenTelemetry OTLP 与 Langfuse 导出支持。在启动环境或 `ello.env` 中配置：
 
 ```sh
 export LANGFUSE_BASE_URL="http://127.0.0.1:3000"
@@ -141,7 +143,7 @@ Secret Key 只通过环境变量注入，切勿写入 `config.yaml`。如果 `el
 
 ### 第 3 步：核对 `config.yaml` 并验证
 
-在 `config.yaml` 中保留 `telemetry` 段（如需直连自定义 OTLP/HTTP 端点，可填写 `otlp_endpoint`）：
+在 `config.yaml` 中保留 `telemetry` 段（如需直连自定义 OTLP/HTTP Trace 端点，可填写 `otlp_endpoint`）：
 
 ```yaml
 telemetry:
