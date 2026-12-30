@@ -394,7 +394,8 @@ func initPublicListenerAndHub(
 	opts Options,
 	pair *dal.DBPair,
 ) (net.Listener, string, string, string, *realtime.Hub, error) {
-	ln, err := net.Listen("tcp", opts.Config.Server.Addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", opts.Config.Server.Addr)
 	if err != nil {
 		return nil, "", "", "", nil, fmt.Errorf("listen %q: %w", opts.Config.Server.Addr, err)
 	}

@@ -16,6 +16,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 const (
@@ -350,23 +351,19 @@ type HTTPClient struct {
 	apiBaseFn  func(host string) (string, error)
 }
 
+// newNoRedirectHTTPClient builds an SSRF- and redirect-hardened GitHub API
+// client. Production callers pass base == nil (or *http.Transport), both of
+// which are strictly hardened via netguard.WrapRoundTripperWithPolicy with
+// AllowLoopback disabled. PreserveCustomRoundTripper is retained solely so
+// offline unit-test RoundTripper doubles can intercept synthetic GitHub URLs
+// without live DNS lookups; never pass an untrusted custom RoundTripper here.
 func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
-	if base == nil {
-		return &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-	cloned := *base
-	if cloned.Timeout <= 0 {
-		cloned.Timeout = timeout
-	}
-	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return &cloned
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:                       base,
+		Policy:                     netguard.DialPolicy{AllowLoopback: base != nil, AllowPrivate: true},
+		Timeout:                    timeout,
+		PreserveCustomRoundTripper: true,
+	})
 }
 
 // NewGitHubHTTPClient constructs a HTTPClient with optional custom transport.

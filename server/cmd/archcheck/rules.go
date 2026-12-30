@@ -102,6 +102,11 @@ func Scan(serverRoot string) ([]Finding, error) {
 	}
 	st.appendMissingBindFindings()
 	st.appendOrphanErrnoFindings()
+	parallelFindings, err := scanParallelWithSetenv(serverRoot, "")
+	if err != nil {
+		return nil, err
+	}
+	st.findings = append(st.findings, parallelFindings...)
 	sortFindings(st.findings)
 	return st.findings, nil
 }
@@ -196,6 +201,15 @@ func scanFile(rel, pkgDir string, raw []byte, f *ast.File) []Finding {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkInternalCodeIDsRule(rel, raw); ok {
+		out = append(out, fnd)
+	}
+	if fnd, ok := checkForbiddenTermsInGoFile(rel, raw); ok {
+		out = append(out, fnd)
+	}
+	if fnd, ok := checkNoRawHTTPClientRule(rel, f); ok {
+		out = append(out, fnd)
+	}
+	if fnd, ok := checkNoRawGoInHandlerRule(rel, f); ok {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkUnregisteredErrnoRule(rel, f); ok {
@@ -299,7 +313,7 @@ func checkHandlerMapAnyRule(rel string, f *ast.File) (Finding, bool) {
 }
 
 func checkInternalCodeIDsRule(rel string, raw []byte) (Finding, bool) {
-	if strings.HasPrefix(rel, "cmd/archcheck/") {
+	if strings.HasPrefix(rel, "cmd/archcheck/") || isExemptTestOrStoryFile(rel) {
 		return Finding{}, false
 	}
 	if matches := internalCodeIDPattern.FindAll(raw, -1); len(matches) > 0 {

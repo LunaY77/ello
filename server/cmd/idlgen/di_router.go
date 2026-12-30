@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"go/format"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/descriptorpb"
 
@@ -154,7 +156,9 @@ func runHzModel(serverDir, relIDLR, relIDLDir, relThirdParty string) error {
 		"--model_dir", "biz/model",
 		"--snake_tag",
 	}
-	cmd := exec.Command("hz", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "hz", args...)
 	cmd.Dir = serverDir
 	out, err := cmd.CombinedOutput()
 	text := string(out)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/pairing"
 )
 
@@ -206,10 +207,11 @@ func executePairingExchange(
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
-	}
+	client := netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:    opts.HTTPClient,
+		Policy:  netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Timeout: timeout,
+	})
 	reqURL := strings.TrimRight(parsed.Endpoint, "/") + "/v1/pairing/exchange"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(encoded))
 	if err != nil {

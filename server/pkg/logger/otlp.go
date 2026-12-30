@@ -3,7 +3,6 @@ package logger
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -175,23 +174,11 @@ func preflightOTLPDialTarget(target *url.URL, policy netguard.DialPolicy) error 
 }
 
 func newHardenedOTLPHTTPClient(base *http.Client, policy netguard.DialPolicy, timeout time.Duration) *http.Client {
-	noRedirect := func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	if base == nil {
-		return &http.Client{
-			Transport:     netguard.NewSafeHTTPTransport(min(timeout, 10*time.Second), policy),
-			Timeout:       timeout,
-			CheckRedirect: noRedirect,
-		}
-	}
-	cloned := *base
-	if cloned.Timeout <= 0 {
-		cloned.Timeout = timeout
-	}
-	cloned.Transport = netguard.WrapRoundTripperWithPolicy(cloned.Transport, net.DefaultResolver, policy)
-	cloned.CheckRedirect = noRedirect
-	return &cloned
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:    base,
+		Policy:  policy,
+		Timeout: timeout,
+	})
 }
 
 // prepareOTLPHeaders clones caller headers without mutating the input map,

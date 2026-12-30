@@ -742,38 +742,30 @@ func collectGatewayTargets(mf *ModelsFile, lookupEnv func(string) string) []nati
 
 var gatewayDialPolicy = netguard.DialPolicy{AllowLoopback: true}
 
+func disallowGatewayRedirect(_ *http.Request, _ []*http.Request) error {
+	return errGatewayRedirectDisallowed
+}
+
 func buildGatewayDiscoveryClient(base *http.Client) *http.Client {
-	var baseRT http.RoundTripper
 	timeout := nativeGatewayTimeout
-	if base != nil {
-		baseRT = base.Transport
-		if base.Timeout > 0 && base.Timeout < nativeGatewayTimeout {
-			timeout = base.Timeout
-		}
+	if base != nil && base.Timeout > 0 && base.Timeout < nativeGatewayTimeout {
+		timeout = base.Timeout
 	}
-	return &http.Client{
-		Transport: netguard.WrapRoundTripperWithPolicy(baseRT, nil, gatewayDialPolicy),
-		Timeout:   timeout,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errGatewayRedirectDisallowed
-		},
-	}
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:                base,
+		Policy:              gatewayDialPolicy,
+		Timeout:             timeout,
+		OverrideBaseTimeout: true,
+		CheckRedirect:       disallowGatewayRedirect,
+	})
 }
 
 func buildGatewayRuntimeClient(base *http.Client) *http.Client {
-	var baseRT http.RoundTripper
-	var timeout time.Duration
-	if base != nil {
-		baseRT = base.Transport
-		timeout = base.Timeout
-	}
-	return &http.Client{
-		Transport: netguard.WrapRoundTripperWithPolicy(baseRT, nil, gatewayDialPolicy),
-		Timeout:   timeout,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errGatewayRedirectDisallowed
-		},
-	}
+	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
+		Base:          base,
+		Policy:        gatewayDialPolicy,
+		CheckRedirect: disallowGatewayRedirect,
+	})
 }
 
 func fetchGatewayModels(

@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -468,42 +467,7 @@ func NewService(cfg ServiceConfig) *Service {
 }
 
 func newLoopbackProbeHTTPClient() *http.Client {
-	dialer := &net.Dialer{Timeout: time.Second, KeepAlive: 10 * time.Second}
-	return &http.Client{
-		Timeout: time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-		Transport: &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, fmt.Errorf("%w: invalid probe address %q", netguard.ErrSSRFBlocked, addr)
-				}
-				if !netguard.IsLoopbackHost(host) {
-					return nil, fmt.Errorf("%w: readiness probe host %q must be loopback", netguard.ErrSSRFBlocked, host)
-				}
-				ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-				if err != nil || len(ips) == 0 {
-					return nil, fmt.Errorf("%w: failed to resolve loopback host %q", netguard.ErrSSRFBlocked, host)
-				}
-				var lastErr error
-				for _, ip := range ips {
-					u := ip.Unmap()
-					if !netguard.IsLoopback(u) {
-						return nil, fmt.Errorf("%w: probe host %q resolved to non-loopback IP %s", netguard.ErrSSRFBlocked, host, u)
-					}
-					conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
-					if dErr == nil {
-						return conn, nil
-					}
-					lastErr = dErr
-				}
-				return nil, lastErr
-			},
-		},
-	}
+	return netguard.NewLoopbackHTTPClient(time.Second)
 }
 
 // LeaseManager returns the underlying 4-level proc.LeaseManager.
