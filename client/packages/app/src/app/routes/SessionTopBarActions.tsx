@@ -143,14 +143,14 @@ export interface SessionTopBarActionsProps {
   isSplit?: boolean;
   /** 可选工作台空间键（用于默认 `toggleSplit` 动作）。 */
   spaceKey?: SpaceKey | null;
-  /** 是否显示语义化 `◫ 分屏` 入口按钮（默认 `true`）。 */
+  /** 是否显示语义化 `◫ 分屏` 入口按钮（默认 `false`，避免与顶栏常驻分屏按钮重复；独立挂载时可显式开启）。 */
   showSplitButton?: boolean;
 }
 
 /**
- * `/s/:sessionId` 顶栏右侧状态与语义化分屏入口区（注入 `LiveTopBar.actionsSlot`）：
- * - 始终提供清晰语义的 `◫ 分屏` 按钮替代裸 `+`，一键开启/切换分屏工作台；
- * - 存在活跃后台进程时并列展示后台进程计数胶囊与巡检浮层（打开/聚焦/停止/全部停止）。
+ * `/s/:sessionId` 顶栏右侧状态与可选分屏入口区（注入 `LiveTopBar.actionsSlot`）：
+ * - 存在活跃后台进程时展示后台进程计数胶囊与巡检浮层（打开/聚焦/停止/全部停止）；
+ * - 可通过 `showSplitButton` 在独立宿主中按需展示语义化 `◫ 分屏` 按钮。
  */
 export function SessionTopBarActions({
   backgroundProcesses,
@@ -160,7 +160,7 @@ export function SessionTopBarActions({
   onToggleSplit,
   isSplit = false,
   spaceKey = null,
-  showSplitButton = true,
+  showSplitButton = false,
 }: SessionTopBarActionsProps) {
   const { pick } = useI18n();
   const [bgProcessesOpen, setBgProcessesOpen] = useState(false);

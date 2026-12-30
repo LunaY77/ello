@@ -96,6 +96,8 @@ function normalizeComparableUrl(raw: string): string {
 }
 
 const OVERLAY_ROLE_SET = new Set(['dialog', 'alertdialog', 'menu', 'listbox']);
+const SONNER_CONTAINER_SELECTOR =
+  '[data-sonner-toaster], section[data-react-aria-top-layer][aria-live]';
 const PORTAL_OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-sonner-toast], [data-sonner-toaster]';
 const NON_PORTAL_BODY_TAGS = new Set([
@@ -746,7 +748,7 @@ export function BrowserTab({
 
       const syncSonnerObservers = () => {
         const activeToasters = new Set<Element>(
-          document.querySelectorAll('[data-sonner-toaster]'),
+          document.querySelectorAll(SONNER_CONTAINER_SELECTOR),
         );
         for (const [toasterEl, observer] of sonnerObservers.entries()) {
           if (!activeToasters.has(toasterEl) || !toasterEl.isConnected) {
@@ -836,7 +838,8 @@ export function BrowserTab({
             if (node instanceof Element) {
               if (
                 node.id === 'root' ||
-                node.querySelector('[data-sonner-toaster]')
+                node.matches(SONNER_CONTAINER_SELECTOR) ||
+                Boolean(node.querySelector(SONNER_CONTAINER_SELECTOR))
               ) {
                 checkRootOrSonner = true;
               }

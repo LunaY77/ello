@@ -1898,14 +1898,14 @@ describe('BrowserTab', () => {
       toJSON: () => ({ x: left, y: top, left, top, width, height }),
     });
 
-    // 还原真实生产 DOM 结构：AppProvider 将 <Toaster /> 挂载在 #root 内部
+    // 还原 sonner@2.0.8 真实冷启动空态 DOM：#root 内初始仅存在空 <section aria-live="polite" data-react-aria-top-layer="true">，
+    // 直到首次 toast() 才动态插入 <ol data-sonner-toaster="true"><li data-sonner-toast="true">...</li></ol>
     const appRoot = document.createElement('div');
     appRoot.id = 'root';
-    const toaster = document.createElement('section');
-    toaster.setAttribute('data-sonner-toaster', 'true');
-    const toastList = document.createElement('ol');
-    toaster.appendChild(toastList);
-    appRoot.appendChild(toaster);
+    const sonnerSection = document.createElement('section');
+    sonnerSection.setAttribute('aria-live', 'polite');
+    sonnerSection.setAttribute('data-react-aria-top-layer', 'true');
+    appRoot.appendChild(sonnerSection);
     document.body.appendChild(appRoot);
 
     try {
@@ -1930,6 +1930,11 @@ describe('BrowserTab', () => {
           expect.objectContaining({ visible: true }),
         );
       });
+
+      // Dynamically mount <ol data-sonner-toaster="true"> inside the empty <section> after BrowserTab mounted
+      const toastList = document.createElement('ol');
+      toastList.setAttribute('data-sonner-toaster', 'true');
+      sonnerSection.appendChild(toastList);
 
       // 1. Non-overlapping toast (top-left safe area, x: 20..320 vs host x: 520..1120) must NOT hide native view
       vi.mocked(bridge.setBrowserTabBounds).mockClear();

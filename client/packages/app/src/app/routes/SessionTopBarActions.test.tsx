@@ -18,7 +18,21 @@ describe('SessionTopBarActions (semantic split button)', () => {
     cleanup();
   });
 
-  it('renders semantic ◫ 分屏 button even when no background processes are running and invokes onToggleSplit', async () => {
+  it('defaults showSplitButton to false to avoid duplicating the persistent TopBar split button', () => {
+    renderWithProviders(
+      <SessionTopBarActions
+        backgroundProcesses={[]}
+        onFocusBackgroundProcess={() => undefined}
+        onStopBackgroundProcess={() => undefined}
+        onStopAllBackgroundProcesses={() => undefined}
+        isSplit={false}
+      />,
+    );
+
+    expect(screen.queryByTestId('session-topbar-split-btn')).toBeNull();
+  });
+
+  it('renders semantic ◫ 分屏 button when showSplitButton is enabled and invokes onToggleSplit', async () => {
     const user = userEvent.setup();
     const onToggleSplit = vi.fn();
 
@@ -30,6 +44,7 @@ describe('SessionTopBarActions (semantic split button)', () => {
         onStopAllBackgroundProcesses={() => undefined}
         onToggleSplit={onToggleSplit}
         isSplit={false}
+        showSplitButton
       />,
     );
 
