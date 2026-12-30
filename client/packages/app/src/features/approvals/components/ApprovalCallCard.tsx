@@ -439,7 +439,7 @@ function Card({
           {titleText}
         </span>
         {commandChip && (
-          <span className="hidden max-w-[200px] truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground @[460px]:inline-block">
+          <span className="hidden max-w-[200px] truncate rounded-sm bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground @[460px]:inline-block">
             {commandChip}
           </span>
         )}
@@ -462,7 +462,7 @@ function Card({
         </span>
       </button>
       <CollapsibleRegion id={id} open={open} slot="approval-resolved-details">
-        <div className="ml-6 flex flex-col gap-2.5 rounded-[7px] bg-foreground/[0.032] px-3 py-2 dark:bg-foreground/[0.04]">
+        <div className="ml-6 flex flex-col gap-2.5 rounded-sm bg-foreground/[0.032] px-3 py-2 dark:bg-foreground/[0.04]">
           <ActionDetail view={view} />
           <ResultBlock approval={approval} />
         </div>

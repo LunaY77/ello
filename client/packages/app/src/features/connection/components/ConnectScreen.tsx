@@ -385,7 +385,7 @@ export function ConnectScreen({
       )}
 
       <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
-        <div className="app-no-drag flex w-full max-w-[420px] flex-col gap-5 rounded-[14px] border border-border bg-card p-6 shadow-sm">
+        <div className="app-no-drag flex w-full max-w-[420px] flex-col gap-5 rounded-lg border border-border bg-card p-6 shadow-sm">
           {/* 头部：几何品牌标 + 单行标题（零副标题灰字） */}
           <div className="flex items-center gap-3">
             <ElloBrandMark />
@@ -401,7 +401,7 @@ export function ConnectScreen({
               data-testid="connect-local-btn"
               onClick={() => void connectLocal()}
               disabled={busy !== null}
-              className="ello-press group flex h-10 w-full items-center justify-between gap-2.5 rounded-[9px] border border-border bg-background px-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+              className="ello-press group flex h-10 w-full items-center justify-between gap-2.5 rounded-lg border border-border bg-background px-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span
@@ -458,7 +458,7 @@ export function ConnectScreen({
               spellCheck={false}
               aria-invalid={Boolean(pairPrecheckError) || undefined}
               aria-describedby={error ? errorId : undefined}
-              className="h-[34px] rounded-[7px] font-mono text-[12px]"
+              className="h-[34px] rounded-sm font-mono text-[12px]"
             />
 
             {pairPrecheckError && (
@@ -474,7 +474,7 @@ export function ConnectScreen({
             {parsedPair?.ok && (
               <div
                 data-testid="connect-pair-preview"
-                className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-background px-2.5 py-[7px] text-[12px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-[7px] text-[12px]"
               >
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <span
@@ -497,7 +497,7 @@ export function ConnectScreen({
                 variant={parsedPair?.ok ? 'default' : 'outline'}
                 data-testid="connect-pair-submit"
                 disabled={busy !== null || !parsedPair?.ok}
-                className="mt-1 h-[34px] w-full rounded-[7px]"
+                className="mt-1 h-[34px] w-full rounded-sm"
               >
                 {busy === 'pair' && <Loader2 className="animate-spin" />}
                 {pick({ zh: '连接', en: 'Connect' })}
@@ -575,7 +575,7 @@ export function ConnectScreen({
                     autoComplete="url"
                     spellCheck={false}
                     aria-invalid={baseUrl !== '' && !validAddress}
-                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                    className="h-[34px] rounded-sm font-mono text-[12px]"
                   />
                 </div>
 
@@ -595,7 +595,7 @@ export function ConnectScreen({
                     autoComplete="off"
                     spellCheck={false}
                     aria-describedby={error ? errorId : undefined}
-                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                    className="h-[34px] rounded-sm font-mono text-[12px]"
                   />
                 </div>
 
@@ -603,7 +603,7 @@ export function ConnectScreen({
                   type="submit"
                   data-testid="connect-manual-submit"
                   disabled={busy !== null || !validAddress || !token.trim()}
-                  className="h-[34px] w-full rounded-[7px]"
+                  className="h-[34px] w-full rounded-sm"
                 >
                   {busy === 'manual' && <Loader2 className="animate-spin" />}
                   {pick({ zh: '测试并连接', en: 'Test & connect' })}

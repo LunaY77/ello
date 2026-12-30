@@ -165,7 +165,7 @@ export function CreateWorktreeDialog({
                   >
                     <span
                       className={cn(
-                        'grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors',
+                        'grid size-4 shrink-0 place-items-center rounded-sm border transition-colors',
                         checked
                           ? 'border-transparent bg-primary text-primary-foreground'
                           : 'border-muted-foreground/60 bg-transparent text-transparent',

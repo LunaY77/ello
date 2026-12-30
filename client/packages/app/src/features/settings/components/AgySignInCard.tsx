@@ -428,7 +428,7 @@ export function AgySignInCard({
       data-testid="agy-sign-in-card"
       data-phase={phase}
       className={cn(
-        'rounded-[8px] border border-border bg-card text-xs text-foreground',
+        'rounded-lg border border-border bg-card text-xs text-foreground',
         compact ? 'p-3' : 'p-3.5',
         className,
       )}
@@ -441,7 +441,7 @@ export function AgySignInCard({
             {heading}
           </span>
           {phase === 'waiting' && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] bg-muted/70 px-1.5 text-[11px] font-medium text-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm bg-muted/70 px-1.5 text-[11px] font-medium text-foreground">
               <span
                 aria-hidden="true"
                 className="size-1.5 shrink-0 rounded-full bg-[var(--running)]"
@@ -453,19 +453,19 @@ export function AgySignInCard({
             </span>
           )}
           {phase === 'starting' && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-muted/70 px-1.5 text-[11px] text-muted-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-muted/70 px-1.5 text-[11px] text-muted-foreground">
               <Loader2 aria-hidden="true" className="size-3 animate-spin" />
               <span>{pick({ zh: '启动中', en: 'Starting' })}</span>
             </span>
           )}
           {phase === 'verifying' && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-muted/70 px-1.5 text-[11px] text-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-muted/70 px-1.5 text-[11px] text-foreground">
               <Loader2 aria-hidden="true" className="size-3 animate-spin" />
               <span>{pick({ zh: '验证中', en: 'Verifying' })}</span>
             </span>
           )}
           {phase === 'signedIn' && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] bg-muted/70 px-1.5 text-[11px] font-medium text-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-muted/70 px-1.5 text-[11px] font-medium text-foreground">
               <CheckCircle2
                 aria-hidden="true"
                 className="size-3 text-[var(--success)]"
@@ -474,7 +474,7 @@ export function AgySignInCard({
             </span>
           )}
           {(phase === 'failed' || phase === 'expired') && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] bg-muted/70 px-1.5 text-[11px] font-medium text-[var(--destructive)]">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm bg-muted/70 px-1.5 text-[11px] font-medium text-[var(--destructive)]">
               <span
                 aria-hidden="true"
                 className="size-1.5 shrink-0 rounded-full bg-[var(--destructive)]"
@@ -487,7 +487,7 @@ export function AgySignInCard({
             </span>
           )}
           {phase === 'cancelled' && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] bg-muted/70 px-1.5 text-[11px] text-muted-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm bg-muted/70 px-1.5 text-[11px] text-muted-foreground">
               <span>{pick({ zh: '已取消', en: 'Cancelled' })}</span>
             </span>
           )}

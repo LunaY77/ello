@@ -36,8 +36,8 @@
   min-height: 28px;
   margin-left: -6px;
   padding: 4px 8px 4px 6px;
-  border-radius: 7px;
-  font-size: 12.5px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
   line-height: 18px;
   color: var(--muted-foreground);
   text-align: left;
@@ -98,8 +98,8 @@
   gap: 4px;
   height: 24px;
   padding: 0 7px;
-  border-radius: 5px;
-  font-size: 11.5px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
   color: var(--muted-foreground);
   transition-property: background-color, color, scale;
   transition-duration: var(--duration-micro);
@@ -177,7 +177,7 @@
   top: 8px;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   background-color: var(--background);
   border: 1.5px solid var(--tl-decor);
 }
@@ -223,7 +223,7 @@
   min-height: 24px;
   margin-left: -4px;
   padding: 2px 6px 2px 4px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   line-height: 18px;
   color: var(--muted-foreground);
@@ -255,9 +255,9 @@
 }
 
 .ello-tl-commentary .ello-markdown :not(pre) > code {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 
 /* 思考节点 */
@@ -270,7 +270,7 @@
   min-height: 22px;
   margin-left: -4px;
   padding: 2px 6px 2px 4px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   line-height: 18px;
   color: var(--muted-foreground);
@@ -306,7 +306,7 @@
 }
 
 .ello-tl-thought-body {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.65;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
@@ -341,7 +341,7 @@
 
 .ello-tl-thought-code {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--tl-fg-process);
   overflow-wrap: anywhere;
 }
@@ -374,12 +374,12 @@
 }
 
 .ello-tl-thought-expand-btn {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--muted-foreground);
   padding: 2px 6px;
   margin-left: -6px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   transition-property: background-color, color, scale;
   transition-duration: var(--duration-micro);
   transition-timing-function: var(--ease-out);
@@ -397,7 +397,7 @@
   margin-left: 2px;
   padding-left: 12px;
   border-left: 1px solid var(--tl-border-subtle);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.62;
   color: var(--muted-foreground);
   overflow: hidden;
@@ -431,7 +431,7 @@
   height: 12px;
   margin-left: 3px;
   vertical-align: -1px;
-  border-radius: 1px;
+  border-radius: var(--r-0);
   background-color: var(--muted-foreground);
   animation: breathe 1.4s ease-in-out infinite;
 }
@@ -441,7 +441,7 @@
   display: inline-block;
   width: 11px;
   height: 11px;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   border: 1.5px solid color-mix(in srgb, var(--running) 25%, transparent);
   border-top-color: var(--running);
   flex-shrink: 0;
@@ -468,7 +468,7 @@
   height: 24px;
   margin-left: -4px;
   padding: 0 6px 0 4px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   color: var(--muted-foreground);
   text-align: left;
@@ -496,7 +496,7 @@
   white-space: nowrap;
   color: var(--tl-muted-quiet);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .ello-tl-group-children {
@@ -523,7 +523,7 @@
   height: 24px;
   padding: 0 6px 0 2px;
   margin-left: -2px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   text-align: left;
   overflow: hidden;
@@ -559,7 +559,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--muted-foreground);
 }
 
@@ -576,8 +576,8 @@
   height: 22px;
   margin-left: -4px;
   padding: 0 6px 0 4px;
-  border-radius: 5px;
-  font-size: 11.5px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
   color: var(--tl-muted-quiet);
   transition-property: background-color, color, scale;
   transition-duration: var(--duration-micro);

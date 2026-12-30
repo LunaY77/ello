@@ -70,6 +70,7 @@ import {
   HOST_HEALTHZ_TIMEOUT_MS,
   probeHostHealthz,
 } from '@/lib/api/domains/system';
+import { describeError } from '@/lib/errors';
 import { navigateTo, useRoute } from '@/lib/navigation';
 import { useConnectionPhase } from '@/store/connection';
 import {
@@ -330,6 +331,7 @@ function LiveAppSidebarInner({
 
   const hostSwitchInFlightRef = useRef(false);
   const hostSwitchReqSeqRef = useRef(0);
+  const creatingFolderRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -337,6 +339,7 @@ function LiveAppSidebarInner({
     return () => {
       mountedRef.current = false;
       hostSwitchInFlightRef.current = false;
+      creatingFolderRef.current = false;
       setChromeHoverPeek(false);
     };
   }, []);
@@ -666,6 +669,14 @@ function LiveAppSidebarInner({
     setCreateFolderOpen(true);
   }, []);
 
+  const handleCreateFolderOpenChange = useCallback((nextOpen: boolean) => {
+    if (!nextOpen && creatingFolderRef.current) return;
+    setCreateFolderOpen(nextOpen);
+    if (!nextOpen) {
+      setFolderError(null);
+    }
+  }, []);
+
   const handleSubmitCreateFolder = useCallback(
     async (event: SyntheticEvent<HTMLFormElement>) => {
       event.preventDefault();
@@ -676,25 +687,41 @@ function LiveAppSidebarInner({
         );
         return;
       }
-      if (!api || creatingFolder) return;
+      const duplicate = foldersData.folders.some(
+        (folder) => folder.name.trim().toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (duplicate) {
+        setFolderError(
+          pick({
+            zh: '已存在同名分组',
+            en: 'A folder with this name already exists',
+          }),
+        );
+        return;
+      }
+      if (!api || creatingFolderRef.current) return;
+      creatingFolderRef.current = true;
       setCreatingFolder(true);
       setFolderError(null);
       try {
         await api.createBotFolder({ name: trimmed });
         await queryClient.invalidateQueries({ queryKey: ['bot-folders'] });
-        setCreateFolderOpen(false);
-        setFolderDraft('');
+        if (mountedRef.current) {
+          setCreateFolderOpen(false);
+          setFolderDraft('');
+        }
       } catch (err: unknown) {
-        setFolderError(
-          err instanceof Error
-            ? err.message
-            : pick({ zh: '创建分组失败', en: 'Failed to create folder' }),
-        );
+        if (mountedRef.current) {
+          setFolderError(describeError(err, locale).text);
+        }
       } finally {
-        setCreatingFolder(false);
+        creatingFolderRef.current = false;
+        if (mountedRef.current) {
+          setCreatingFolder(false);
+        }
       }
     },
-    [api, creatingFolder, folderDraft, pick, queryClient],
+    [api, folderDraft, foldersData.folders, locale, pick, queryClient],
   );
 
   const handleHostMenuOpenChange = useCallback((nextOpen: boolean) => {
@@ -1011,7 +1038,10 @@ function LiveAppSidebarInner({
         testIdPrefix={testIdPrefix}
         className={className}
       />
-      <Dialog open={createFolderOpen} onOpenChange={setCreateFolderOpen}>
+      <Dialog
+        open={createFolderOpen}
+        onOpenChange={handleCreateFolderOpenChange}
+      >
         <DialogContent
           data-testid={`${testIdPrefix}-create-folder-dialog`}
           className="sm:max-w-[380px]"
@@ -1061,7 +1091,9 @@ function LiveAppSidebarInner({
                 type="button"
                 variant="ghost"
                 size="sm"
+                disabled={creatingFolder}
                 onClick={() => {
+                  if (creatingFolderRef.current) return;
                   setCreateFolderOpen(false);
                 }}
               >

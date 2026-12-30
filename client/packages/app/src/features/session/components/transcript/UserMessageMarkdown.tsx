@@ -100,7 +100,7 @@ export function renderCompactUserMarkdown(
       nodes.push(
         <pre
           key={`${keyPrefix}:pre:${i}`}
-          className="my-1.5 overflow-x-auto rounded-[8px] border border-border/70 bg-card px-3 py-2 font-mono text-xs leading-[1.55] text-foreground"
+          className="my-1.5 overflow-x-auto rounded-lg border border-border/70 bg-card px-3 py-2 font-mono text-xs leading-[1.55] text-foreground"
         >
           <code className="bg-transparent p-0 font-mono text-xs text-foreground">
             {codeLines.join('\n')}

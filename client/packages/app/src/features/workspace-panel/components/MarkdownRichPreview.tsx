@@ -691,7 +691,7 @@ export function MarkdownRichPreview({
                     onViewModeChange(id);
                   }}
                   className={cn(
-                    'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[4px] px-2 font-medium transition-colors',
+                    'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 font-medium transition-colors',
                     active
                       ? 'bg-background text-foreground'
                       : 'text-muted-foreground hover:text-foreground',

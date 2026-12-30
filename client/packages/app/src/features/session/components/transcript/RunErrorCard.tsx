@@ -157,7 +157,7 @@ export const RunErrorCard = memo(function RunErrorCard({
           {normalizedCode && (
             <code
               data-testid="run-error-code"
-              className="rounded-[4px] border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+              className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
             >
               {normalizedCode}
             </code>

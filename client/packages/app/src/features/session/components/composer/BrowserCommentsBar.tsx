@@ -105,7 +105,7 @@ export function BrowserCommentsBar({
   return (
     <div
       data-testid="composer-browser-comments-bar"
-      className="flex min-h-8 items-center rounded-t-[11px] border-b border-border bg-primary/10 px-3 py-1"
+      className="flex min-h-8 items-center rounded-t-lg border-b border-border bg-primary/10 px-3 py-1"
     >
       <BrowserCommentsPopover
         items={cardItems}

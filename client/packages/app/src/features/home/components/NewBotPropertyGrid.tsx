@@ -172,7 +172,7 @@ export function NewBotPropertyGrid({
                 data-testid="new-bot-model-trigger"
                 aria-expanded={enginePopoverOpen}
                 className={cn(
-                  'inline-flex h-[30px] w-full items-center justify-between gap-2 rounded-[7px] border border-border bg-popover px-2.5 text-sm font-medium whitespace-nowrap text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.98] pointer-hover:border-foreground/20 pointer-hover:bg-accent/60',
+                  'inline-flex h-[30px] w-full items-center justify-between gap-2 rounded-sm border border-border bg-popover px-2.5 text-sm font-medium whitespace-nowrap text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.98] pointer-hover:border-foreground/20 pointer-hover:bg-accent/60',
                   enginePopoverOpen && 'border-foreground/20 bg-accent/80',
                 )}
               >
@@ -191,7 +191,7 @@ export function NewBotPropertyGrid({
                     {model || pick(NEW_BOT_COPY.modelDefault)}
                   </span>
                   {fast && (
-                    <span className="inline-flex h-[18px] shrink-0 items-center rounded-[4px] bg-secondary px-[5px] text-2xs font-medium text-muted-foreground">
+                    <span className="inline-flex h-[18px] shrink-0 items-center rounded-sm bg-secondary px-[5px] text-2xs font-medium text-muted-foreground">
                       {pick(NEW_BOT_COPY.fastBadge)}
                     </span>
                   )}
@@ -227,7 +227,7 @@ export function NewBotPropertyGrid({
                         setModelSearch('');
                       }}
                       className={cn(
-                        'inline-flex h-[27px] items-center justify-center gap-1 rounded-[5px] px-1 text-xs font-medium transition-[background-color,color] duration-[90ms] outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                        'inline-flex h-[27px] items-center justify-center gap-1 rounded-sm px-1 text-xs font-medium transition-[background-color,color] duration-[90ms] outline-none focus-visible:ring-1 focus-visible:ring-ring',
                         active
                           ? 'bg-popover text-foreground shadow-xs ring-1 ring-foreground/[0.06] dark:bg-accent'
                           : 'text-muted-foreground pointer-hover:text-foreground',
@@ -340,7 +340,7 @@ export function NewBotPropertyGrid({
             role="radiogroup"
             aria-label={pick(NEW_BOT_COPY.keyEffort)}
             data-testid="new-bot-effort-segmented"
-            className="inline-flex h-[30px] items-center gap-0.5 rounded-[7px] border border-border/75 bg-muted p-0.5"
+            className="inline-flex h-[30px] items-center gap-0.5 rounded-sm border border-border/75 bg-muted p-0.5"
           >
             {NEW_BOT_EFFORT_OPTIONS.map((opt) => {
               const active = activeEffort === opt.id;
@@ -355,7 +355,7 @@ export function NewBotPropertyGrid({
                     onSelectEffort(opt.id);
                   }}
                   className={cn(
-                    'h-6 min-w-[42px] cursor-pointer rounded-[5px] px-2 text-xs font-medium whitespace-nowrap transition-[color,background-color] duration-[90ms] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'h-6 min-w-[42px] cursor-pointer rounded-sm px-2 text-xs font-medium whitespace-nowrap transition-[color,background-color] duration-[90ms] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     active
                       ? 'bg-popover text-foreground shadow-xs ring-1 ring-foreground/[0.06] dark:bg-accent'
                       : 'text-muted-foreground pointer-hover:text-foreground',
@@ -385,7 +385,7 @@ export function NewBotPropertyGrid({
                 aria-haspopup="listbox"
                 aria-expanded={permPopoverOpen}
                 className={cn(
-                  'inline-flex h-[30px] items-center gap-[7px] rounded-[7px] border border-border bg-popover px-2.5 text-sm font-medium whitespace-nowrap text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.98] pointer-hover:border-foreground/20 pointer-hover:bg-accent/60',
+                  'inline-flex h-[30px] items-center gap-[7px] rounded-sm border border-border bg-popover px-2.5 text-sm font-medium whitespace-nowrap text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.98] pointer-hover:border-foreground/20 pointer-hover:bg-accent/60',
                   permPopoverOpen && 'border-foreground/20 bg-accent/80',
                 )}
               >
@@ -579,7 +579,7 @@ export function NewBotPropertyGrid({
                 data-testid="new-bot-projects-trigger"
                 aria-expanded={projectsPopoverOpen}
                 className={cn(
-                  'inline-flex h-[29px] items-center gap-1.5 rounded-[7px] border border-border px-[9px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.975]',
+                  'inline-flex h-[29px] items-center gap-1.5 rounded-sm border border-border px-[9px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.975]',
                   projectIds.length > 0 || projectsPopoverOpen
                     ? 'border-foreground/20 bg-accent/80 text-foreground'
                     : 'bg-transparent text-muted-foreground pointer-hover:bg-accent/60 pointer-hover:text-foreground',
@@ -633,7 +633,7 @@ export function NewBotPropertyGrid({
                         <span
                           aria-hidden="true"
                           className={cn(
-                            'grid size-[15px] shrink-0 place-items-center rounded-[4px] border transition-colors duration-[110ms]',
+                            'grid size-[15px] shrink-0 place-items-center rounded-sm border transition-colors duration-[110ms]',
                             checked
                               ? 'border-primary bg-primary text-primary-foreground'
                               : 'border-foreground/25 bg-transparent',
@@ -665,7 +665,7 @@ export function NewBotPropertyGrid({
                   data-testid="new-bot-connectors-trigger"
                   aria-expanded={connectorsPopoverOpen}
                   className={cn(
-                    'inline-flex h-[29px] items-center gap-1.5 rounded-[7px] border border-border px-[9px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.975]',
+                    'inline-flex h-[29px] items-center gap-1.5 rounded-sm border border-border px-[9px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.975]',
                     connectorIds.length > 0 || connectorsPopoverOpen
                       ? 'border-foreground/20 bg-accent/80 text-foreground'
                       : 'bg-transparent text-muted-foreground pointer-hover:bg-accent/60 pointer-hover:text-foreground',
@@ -717,7 +717,7 @@ export function NewBotPropertyGrid({
                         <span
                           aria-hidden="true"
                           className={cn(
-                            'grid size-[15px] shrink-0 place-items-center rounded-[4px] border transition-colors duration-[110ms]',
+                            'grid size-[15px] shrink-0 place-items-center rounded-sm border transition-colors duration-[110ms]',
                             checked
                               ? 'border-primary bg-primary text-primary-foreground'
                               : 'border-foreground/25 bg-transparent',

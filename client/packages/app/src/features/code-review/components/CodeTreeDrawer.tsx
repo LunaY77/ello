@@ -560,7 +560,7 @@ export function CodeTreeDrawer({
                               onSelectFile(match.file, opts);
                             }
                           }}
-                          className="flex h-6 w-full items-center gap-1.5 rounded-[5px] px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                          className="flex h-6 w-full items-center gap-1.5 rounded-sm px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <span className="w-6 shrink-0 text-right text-muted-foreground tabular-nums">
                             {match.line}
@@ -568,7 +568,7 @@ export function CodeTreeDrawer({
                           <span className="min-w-0 flex-1 truncate">
                             {before.trimStart()}
                             {hit ? (
-                              <mark className="rounded-[2px] bg-primary/20 px-0.5 text-foreground">
+                              <mark className="rounded-none bg-primary/20 px-0.5 text-foreground">
                                 {hit}
                               </mark>
                             ) : null}

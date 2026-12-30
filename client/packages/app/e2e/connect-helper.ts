@@ -114,19 +114,17 @@ export async function openBotHomeSession(
   const input = palette.getByRole('combobox');
   await input.fill(botName);
 
-  const homeOption = palette
+  const sessionOptions = palette
     .locator('[data-palette-group="sessions"]')
-    .filter({ hasText: botName })
+    .filter({ hasText: botName });
+  await expect(sessionOptions.first()).toBeVisible();
+  const homeOption = sessionOptions
     .filter({ has: page.locator('svg.lucide-house, svg.lucide-home') })
     .first();
   if ((await homeOption.count()) > 0) {
     await homeOption.click();
   } else {
-    await palette
-      .locator('[data-palette-group="sessions"]')
-      .filter({ hasText: botName })
-      .first()
-      .click();
+    await sessionOptions.first().click();
   }
   await expect(palette).toBeHidden();
   await expect(page.getByTestId('session-workbench')).toBeVisible();

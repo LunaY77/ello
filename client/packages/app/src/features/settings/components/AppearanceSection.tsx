@@ -125,7 +125,7 @@ export function AppearanceSection() {
                       setTheme(item.value);
                     }}
                     className={cn(
-                      'flex flex-col items-center gap-2 rounded-[8px] border p-2.5 text-[12px] font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                      'flex flex-col items-center gap-2 rounded-lg border p-2.5 text-[12px] font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
                       active
                         ? 'border-foreground bg-accent/40 text-foreground'
                         : 'border-border bg-background text-muted-foreground hover:bg-accent/30 hover:text-foreground',
@@ -178,7 +178,7 @@ export function AppearanceSection() {
                   setLocale('zh-CN');
                 }}
                 className={cn(
-                  'h-6 rounded-[4px] px-3 text-[12px] font-medium transition-colors',
+                  'h-6 rounded-sm px-3 text-[12px] font-medium transition-colors',
                   locale === 'zh-CN'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground',
@@ -193,7 +193,7 @@ export function AppearanceSection() {
                   setLocale('en');
                 }}
                 className={cn(
-                  'h-6 rounded-[4px] px-3 text-[12px] font-medium transition-colors',
+                  'h-6 rounded-sm px-3 text-[12px] font-medium transition-colors',
                   locale === 'en'
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground',

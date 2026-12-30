@@ -62,7 +62,7 @@ export function Attachments({
                       onClick={() => {
                         setLightbox({ src: item.url, name: item.name });
                       }}
-                      className="ello-press relative block size-14 overflow-hidden rounded-[8px] border border-border bg-background hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                      className="ello-press relative block size-14 overflow-hidden rounded-lg border border-border bg-background hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <img
                         src={item.url}
@@ -73,7 +73,7 @@ export function Attachments({
                         <span
                           aria-hidden="true"
                           data-testid="composer-attachment-image-index"
-                          className="pointer-events-none absolute bottom-1 left-1 inline-flex h-4 items-center rounded-[4px] bg-background/85 px-1 font-mono text-2xs leading-none font-medium text-foreground tabular-nums backdrop-blur-xs"
+                          className="pointer-events-none absolute bottom-1 left-1 inline-flex h-4 items-center rounded-sm bg-background/85 px-1 font-mono text-2xs leading-none font-medium text-foreground tabular-nums backdrop-blur-xs"
                         >
                           #{imageIdx}
                         </span>
@@ -83,7 +83,7 @@ export function Attachments({
                     <div
                       data-testid="composer-attachment-file-card"
                       data-attachment-id={item.id}
-                      className="flex h-14 max-w-[180px] items-center gap-2 rounded-[8px] border border-border bg-secondary/50 px-2.5 text-xs text-muted-foreground"
+                      className="flex h-14 max-w-[180px] items-center gap-2 rounded-lg border border-border bg-secondary/50 px-2.5 text-xs text-muted-foreground"
                     >
                       <FileText aria-hidden className="size-4 shrink-0" />
                       <span className="truncate">{item.name}</span>

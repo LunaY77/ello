@@ -101,9 +101,9 @@ export function NewBotIdentityStage({
             aria-label={pick(NEW_BOT_COPY.changeAvatar)}
             aria-expanded={avatarOpen}
             data-testid="new-bot-avatar-trigger"
-            className="group relative size-14 shrink-0 cursor-pointer rounded-[14px] bg-muted p-0 transition-transform duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 active:scale-[0.96]"
+            className="group relative size-14 shrink-0 cursor-pointer rounded-lg bg-muted p-0 transition-transform duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 active:scale-[0.96]"
           >
-            <span className="relative block size-14 overflow-hidden rounded-[14px]">
+            <span className="relative block size-14 overflow-hidden rounded-lg">
               <img
                 src={resolvedSrc}
                 alt=""
@@ -140,7 +140,7 @@ export function NewBotIdentityStage({
             <button
               type="button"
               onClick={handleShuffle}
-              className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-[100ms] ease-[var(--ease-out)] outline-none focus-visible:ring-1 focus-visible:ring-ring active:scale-[0.96] pointer-hover:bg-accent pointer-hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-[background-color,color,transform] duration-[100ms] ease-[var(--ease-out)] outline-none focus-visible:ring-1 focus-visible:ring-ring active:scale-[0.96] pointer-hover:bg-accent pointer-hover:text-foreground"
             >
               <Shuffle aria-hidden="true" className="size-3" />
               <span>{pick(NEW_BOT_COPY.shuffle)}</span>
@@ -165,7 +165,7 @@ export function NewBotIdentityStage({
                     onAvatarChange(preset.key);
                   }}
                   className={cn(
-                    'grid size-14 place-items-center rounded-[12px] border bg-muted/55 p-0 transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.96] dark:bg-background/60 pointer-hover:bg-accent',
+                    'grid size-14 place-items-center rounded-lg border bg-muted/55 p-0 transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.96] dark:bg-background/60 pointer-hover:bg-accent',
                     active
                       ? 'border-transparent ring-2 ring-foreground ring-offset-2 ring-offset-popover'
                       : 'border-border',
@@ -175,7 +175,7 @@ export function NewBotIdentityStage({
                     src={preset.src}
                     alt=""
                     draggable={false}
-                    className="size-[42px] rounded-[9px] object-cover ring-1 ring-foreground/10 ring-inset"
+                    className="size-[42px] rounded-lg object-cover ring-1 ring-foreground/10 ring-inset"
                   />
                 </button>
               );
@@ -198,7 +198,7 @@ export function NewBotIdentityStage({
               onClick={() => {
                 fileRef.current?.click();
               }}
-              className="inline-flex h-[29px] w-full items-center justify-center gap-1.5 rounded-[7px] border border-border bg-popover text-xs font-medium text-foreground transition-[background-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:bg-accent/70"
+              className="inline-flex h-[29px] w-full items-center justify-center gap-1.5 rounded-sm border border-border bg-popover text-xs font-medium text-foreground transition-[background-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:bg-accent/70"
             >
               <Upload aria-hidden="true" className="size-[13px]" />
               <span>{pick(NEW_BOT_COPY.uploadAvatar)}</span>
@@ -227,7 +227,7 @@ export function NewBotIdentityStage({
             'w-full min-w-0 border-0 bg-transparent px-0 py-0.5 text-[18px] leading-[26px] font-semibold tracking-[-0.02em] text-foreground outline-none placeholder:font-medium placeholder:text-muted-foreground/75',
             nameError
               ? 'rounded-none border-b-[1.5px] border-destructive'
-              : 'rounded-[5px]',
+              : 'rounded-sm',
           )}
         />
         <input

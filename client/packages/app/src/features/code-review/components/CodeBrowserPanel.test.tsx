@@ -913,4 +913,168 @@ describe('CodeBrowserPanel', () => {
       preserveDiff: true,
     });
   });
+
+  it('auto-selects first branch changed file in diff mode, never hijacks unchanged file in code mode, and formats 40-char SHA vs slash branch base_ref cleanly', async () => {
+    const mockGitFetch = (baseRef: string, branchFilePath: string) => {
+      const backend = new FakeBackend();
+      const shell = createTestShell(backend);
+      const origFetch = shell.shellOptions.fetch;
+      shell.shellOptions.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.includes('/git/status')) {
+          return new Response(
+            JSON.stringify({
+              worktree_id: SEED_WORKTREE_IDS.elloMain,
+              branch: 'feat/demo',
+              ahead: 1,
+              behind: 0,
+              staged: [],
+              unstaged: [],
+              untracked: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/git/diff')) {
+          const parsed = new URL(url, 'http://127.0.0.1');
+          const scope = parsed.searchParams.get('scope') ?? 'uncommitted';
+          if (scope === 'branch') {
+            return new Response(
+              JSON.stringify({
+                worktree_id: SEED_WORKTREE_IDS.elloMain,
+                scope: 'branch',
+                base_ref: baseRef,
+                files: [
+                  {
+                    path: branchFilePath,
+                    status: 'modified',
+                    added: 1,
+                    deleted: 1,
+                    is_binary: false,
+                    hunks: [
+                      {
+                        old_start: 1,
+                        old_count: 1,
+                        new_start: 1,
+                        new_count: 1,
+                        header: '@@ -1,1 +1,1 @@',
+                        lines: [
+                          { kind: 'del', old_line: 1, text: 'old = 1' },
+                          { kind: 'add', new_line: 1, text: 'new = 2' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                total_added: 1,
+                total_deleted: 1,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              worktree_id: SEED_WORKTREE_IDS.elloMain,
+              scope,
+              base_ref: baseRef,
+              files: [],
+              total_added: 0,
+              total_deleted: 0,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (!origFetch) throw new Error('missing origFetch');
+        return origFetch(input, init);
+      };
+      return shell;
+    };
+
+    // 1. defaultViewMode="diff" auto-switches to branch and navigates to first branch changed file with preserveDiff=true,
+    //    shortening 40-char hex SHA in button text while keeping full 40-char SHA in title.
+    const fullSha = '1224078666a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5';
+    const onNavigateDiff = vi.fn();
+    const { unmount: unmountDiff } = renderWithProviders(
+      <CodeBrowserPanel
+        file="README.md"
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="diff"
+        panelWidthOverride={900}
+        onNavigateFile={onNavigateDiff}
+      />,
+      { shell: mockGitFetch(fullSha, SAMPLE_FILE) },
+    );
+
+    const diffPanel = await screen.findByTestId('code-browser-panel');
+    await waitFor(() => {
+      expect(diffPanel).toHaveAttribute('data-diff-scope', 'branch');
+    });
+    expect(onNavigateDiff).toHaveBeenCalledWith(SAMPLE_FILE, {
+      preserveDiff: true,
+    });
+    const shaBranchBtn = screen.getByTestId('diff-scope-branch');
+    expect(shaBranchBtn).toHaveTextContent('分支累计 (1224078...HEAD)');
+    expect(shaBranchBtn).toHaveAttribute(
+      'title',
+      `分支累计变更 (${fullSha}...HEAD)`,
+    );
+    unmountDiff();
+
+    // 2. defaultViewMode="code" opening an unchanged file MUST NOT hijack navigation
+    const onNavigateCode = vi.fn();
+    const { unmount: unmountCode } = renderWithProviders(
+      <CodeBrowserPanel
+        file="README.md"
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="code"
+        panelWidthOverride={900}
+        onNavigateFile={onNavigateCode}
+      />,
+      { shell: mockGitFetch(fullSha, SAMPLE_FILE) },
+    );
+
+    const codePanel = await screen.findByTestId('code-browser-panel');
+    await waitFor(() => {
+      expect(codePanel).toHaveAttribute('data-diff-scope', 'branch');
+    });
+    expect(onNavigateCode).not.toHaveBeenCalled();
+    unmountCode();
+
+    // 3. Long slash-containing branch ref stays untruncated in label text and title, clipped only via CSS truncate class
+    const slashRef = 'origin/feat/ux-ax-denoise';
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="diff"
+        panelWidthOverride={900}
+      />,
+      { shell: mockGitFetch(slashRef, SAMPLE_FILE) },
+    );
+
+    const slashPanel = await screen.findByTestId('code-browser-panel');
+    await waitFor(() => {
+      expect(slashPanel).toHaveAttribute('data-diff-scope', 'branch');
+    });
+    const slashBranchBtn = screen.getByTestId('diff-scope-branch');
+    expect(slashBranchBtn).toHaveTextContent(`分支累计 (${slashRef}...HEAD)`);
+    expect(slashBranchBtn).toHaveAttribute(
+      'title',
+      `分支累计变更 (${slashRef}...HEAD)`,
+    );
+    expect(slashBranchBtn.querySelector('span')?.className).toContain(
+      'max-w-[140px]',
+    );
+    expect(slashBranchBtn.querySelector('span')?.className).toContain(
+      'truncate',
+    );
+  });
 });

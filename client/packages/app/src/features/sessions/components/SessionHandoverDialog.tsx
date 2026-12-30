@@ -197,7 +197,7 @@ export function SessionHandoverDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         data-testid="session-handover-dialog"
-        className="gap-0 overflow-hidden rounded-[12px] border border-border bg-popover p-0 text-popover-foreground shadow-lg sm:max-w-[460px]"
+        className="gap-0 overflow-hidden rounded-lg border border-border bg-popover p-0 text-popover-foreground shadow-lg sm:max-w-[460px]"
       >
         <DialogHeader className="gap-0 px-5 pt-5 pb-3.5 text-left">
           <DialogTitle className="flex items-center gap-2 pr-6 text-base font-semibold text-foreground">
@@ -233,13 +233,13 @@ export function SessionHandoverDialog({
                   setFilterQuery(event.target.value);
                 }}
                 placeholder={t('bot.handToBotFilterPh')}
-                className="h-8 rounded-[7px] border-border bg-background pr-2.5 pl-7 text-xs"
+                className="h-8 rounded-sm border-border bg-background pr-2.5 pl-7 text-xs"
               />
             </div>
           ) : null}
 
           {allEligibleBots.length === 0 ? (
-            <div className="rounded-[9px] border border-border bg-card px-4 py-7 text-center text-xs text-muted-foreground">
+            <div className="rounded-lg border border-border bg-card px-4 py-7 text-center text-xs text-muted-foreground">
               {t('bot.handToBotNoTarget')}
             </div>
           ) : (
@@ -247,7 +247,7 @@ export function SessionHandoverDialog({
               role="radiogroup"
               aria-label={t('bot.handToBotToLabel')}
               onKeyDown={handleListKeyDown}
-              className="flex max-h-[232px] flex-col gap-0.5 overflow-y-auto rounded-[9px] border border-border bg-card p-1"
+              className="flex max-h-[232px] flex-col gap-0.5 overflow-y-auto rounded-lg border border-border bg-card p-1"
             >
               {visibleBots.map((bot) => {
                 const isCurrent = bot.id === currentBotId;
@@ -274,7 +274,7 @@ export function SessionHandoverDialog({
                       setSelectedBotId(bot.id);
                     }}
                     className={cn(
-                      'flex h-[52px] w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left transition-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+                      'flex h-[52px] w-full items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-left transition-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
                       disabled
                         ? 'cursor-not-allowed opacity-50'
                         : selected
@@ -336,7 +336,7 @@ export function SessionHandoverDialog({
           <div
             role="radiogroup"
             aria-label={t('handoff.strategyLabel')}
-            className="grid grid-cols-3 gap-1 rounded-[8px] border border-border bg-card p-1"
+            className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-card p-1"
           >
             {STRATEGY_OPTIONS.map((option) => {
               const active = strategy === option.id;
@@ -394,14 +394,14 @@ export function SessionHandoverDialog({
               }
             }}
             placeholder={t('bot.handToBotInstructionPh')}
-            className="max-h-[132px] min-h-[64px] resize-none rounded-[8px] border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring"
+            className="max-h-[132px] min-h-[64px] resize-none rounded-lg border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring"
           />
         </div>
 
         {effectiveError ? (
           <div
             role="alert"
-            className="mx-5 mb-3 flex items-start gap-2 rounded-[8px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            className="mx-5 mb-3 flex items-start gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
             <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{effectiveError}</span>

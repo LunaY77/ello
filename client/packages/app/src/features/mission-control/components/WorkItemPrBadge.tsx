@@ -114,7 +114,7 @@ export function WorkItemPrBadge({
       data-ci-status={snapshot.ci_status}
       data-mergeable={snapshot.mergeable}
       className={cn(
-        'inline-flex h-[18px] max-w-[220px] shrink-0 items-center gap-1 rounded-[4px] border px-1.5 font-mono text-2xs leading-none tabular-nums',
+        'inline-flex h-[18px] max-w-[220px] shrink-0 items-center gap-1 rounded-sm border px-1.5 font-mono text-2xs leading-none tabular-nums',
         stateTone,
         className,
       )}

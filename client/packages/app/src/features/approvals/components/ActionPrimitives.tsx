@@ -44,7 +44,7 @@ export function Folded({
           id={id}
           tabIndex={0}
           className={cn(
-            'w-full overflow-x-auto rounded-[7px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-code-bg,var(--muted))] px-3 py-2.5 font-mono text-sm leading-[1.55] whitespace-pre text-[var(--sec-fg,var(--foreground))]',
+            'w-full overflow-x-auto rounded-sm border border-[var(--sec-border,var(--border))] bg-[var(--sec-code-bg,var(--muted))] px-3 py-2.5 font-mono text-sm leading-[1.55] whitespace-pre text-[var(--sec-fg,var(--foreground))]',
             long && !open && 'max-h-[calc(160rem/14)] overflow-y-hidden',
             open && 'max-h-[calc(480rem/14)] overflow-y-auto',
             className,
@@ -57,7 +57,7 @@ export function Folded({
             type="button"
             onClick={handleCopy}
             aria-label={t('approval.copyLabel', { label })}
-            className="absolute top-1.5 right-1.5 inline-flex h-[22px] items-center rounded-[5px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-bg,var(--background))] px-1.5 font-sans text-2xs whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] opacity-0 transition-opacity duration-[120ms] group-focus-within/code:opacity-100 group-hover/code:opacity-100 hover:text-[var(--sec-fg,var(--foreground))] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:opacity-100"
+            className="absolute top-1.5 right-1.5 inline-flex h-[22px] items-center rounded-sm border border-[var(--sec-border,var(--border))] bg-[var(--sec-bg,var(--background))] px-1.5 font-sans text-2xs whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] opacity-0 transition-opacity duration-[120ms] group-focus-within/code:opacity-100 group-hover/code:opacity-100 hover:text-[var(--sec-fg,var(--foreground))] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:opacity-100"
           >
             {copied ? t('approval.copied') : t('approval.copy')}
           </button>

@@ -273,7 +273,7 @@ export function ComposerFooterBar({
               handleChooseFollowUp('steer');
             }}
             className={cn(
-              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              'inline-flex h-4 items-center rounded-sm px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
               followUpMode === 'steer'
                 ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
@@ -291,7 +291,7 @@ export function ComposerFooterBar({
               handleChooseFollowUp('queue');
             }}
             className={cn(
-              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              'inline-flex h-4 items-center rounded-sm px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
               followUpMode === 'queue'
                 ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
@@ -424,7 +424,7 @@ export function ComposerFooterBar({
               sideOffset={6}
               collisionPadding={8}
               data-testid="composer-worktree-popover"
-              className="w-[260px] max-w-[calc(100vw-16px)] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+              className="w-[260px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
             >
               <div className="flex max-h-60 flex-col gap-1 overflow-y-auto">
                 {projects.map((project) => {

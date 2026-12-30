@@ -385,7 +385,7 @@ export const UserMessage = memo(function UserMessage({
           {inlineQuoteMarkdown && (
             <div
               data-testid="user-message-quote-block"
-              className="mb-2 rounded-[8px] border border-l-2 border-border/60 border-l-muted-foreground/50 bg-background/60 px-2.5 py-2"
+              className="mb-2 rounded-lg border border-l-2 border-border/60 border-l-muted-foreground/50 bg-background/60 px-2.5 py-2"
             >
               <div
                 ref={quoteBoxRef}
@@ -666,7 +666,7 @@ function BranchSwitcherCapsule({
         current: currentIndex + 1,
         total,
       })}
-      className="inline-flex h-5 items-center gap-0.5 rounded-[5px] border border-border/70 bg-background px-1 font-mono text-[11px] text-muted-foreground tabular-nums"
+      className="inline-flex h-5 items-center gap-0.5 rounded-sm border border-border/70 bg-background px-1 font-mono text-[11px] text-muted-foreground tabular-nums"
     >
       <button
         type="button"
@@ -678,7 +678,7 @@ function BranchSwitcherCapsule({
             onSelectBranch(prevBranch.session_id);
           }
         }}
-        className="inline-flex size-4 items-center justify-center rounded-[3px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+        className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
       >
         <ChevronLeft aria-hidden className="size-3" />
       </button>
@@ -695,7 +695,7 @@ function BranchSwitcherCapsule({
             onSelectBranch(nextBranch.session_id);
           }
         }}
-        className="inline-flex size-4 items-center justify-center rounded-[3px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+        className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
       >
         <ChevronRight aria-hidden className="size-3" />
       </button>

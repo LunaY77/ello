@@ -282,7 +282,7 @@ const StreamRowInner = memo(function StreamRowInner({
     <Link
       to={botHref}
       data-testid="delegation-bot-link"
-      className="group/sender pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+      className="group/sender pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
     >
       {incomingAvatar}
       <span className="font-medium text-foreground underline-offset-[3px] group-hover/sender:underline">
@@ -302,7 +302,7 @@ const StreamRowInner = memo(function StreamRowInner({
   );
 
   const botNameClass =
-    'pointer-events-auto shrink-0 cursor-pointer rounded-[3px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+    'pointer-events-auto shrink-0 cursor-pointer rounded-sm font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
 
   const botNameEl = botHref ? (
     <Link
@@ -329,7 +329,7 @@ const StreamRowInner = memo(function StreamRowInner({
     >
       <div
         className={cn(
-          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-[7px] px-2 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
+          'group/del relative -mx-1.5 flex items-center gap-1.5 rounded-sm px-2 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
           isIncoming ? 'min-h-[30px]' : 'min-h-[28px] py-0.5',
         )}
       >
@@ -351,7 +351,7 @@ const StreamRowInner = memo(function StreamRowInner({
                 })
           }
           onClick={toggleExpanded}
-          className="absolute inset-0 z-[1] cursor-pointer rounded-[7px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute inset-0 z-[1] cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
 
         {/* 前景内容层（z-[2] pointer-events-none，仅内部 Bot 名/头像链接 pointer-events-auto） */}
@@ -482,7 +482,7 @@ const StreamRowInner = memo(function StreamRowInner({
                 onClick={() => {
                   setShowFullBody((prev) => !prev);
                 }}
-                className="self-start rounded-[4px] text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                className="self-start rounded-sm text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
                 {showFullBody
                   ? pick({ zh: '收起', en: 'Show less' })

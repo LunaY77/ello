@@ -56,7 +56,7 @@ function SegmentedControl<T extends string | number>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className="inline-flex h-7 items-center rounded-[7px] border border-border bg-muted/60 p-0.5"
+      className="inline-flex h-7 items-center rounded-sm border border-border bg-muted/60 p-0.5"
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -72,7 +72,7 @@ function SegmentedControl<T extends string | number>({
               onChange(opt.value);
             }}
             className={cn(
-              'inline-flex h-6 items-center rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'inline-flex h-6 items-center rounded-sm px-2 text-[12px] whitespace-nowrap transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
               active
                 ? 'bg-background font-medium text-foreground shadow-xs'
                 : 'text-muted-foreground hover:text-foreground',
@@ -100,7 +100,7 @@ function TerminalMiniPreview({ prefs }: { prefs: TerminalPrefs }) {
           fontSize: `${String(prefs.fontSize)}px`,
           lineHeight: prefs.lineHeight,
         }}
-        className="overflow-hidden rounded-[8px] border border-border bg-term-bg px-3 py-2.5 text-term-fg"
+        className="overflow-hidden rounded-lg border border-border bg-term-bg px-3 py-2.5 text-term-fg"
       >
         <div className="truncate">
           <span className="text-[var(--term-cyan)]">~/code/ello</span>{' '}
@@ -298,7 +298,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
           searchText="font size line height px 字号 行高"
           control={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex h-7 items-center rounded-[7px] border border-border bg-muted/60 p-0.5">
+              <div className="inline-flex h-7 items-center rounded-sm border border-border bg-muted/60 p-0.5">
                 <Button
                   type="button"
                   variant="ghost"

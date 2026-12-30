@@ -317,7 +317,12 @@ export function CodeBrowserPanel({
       const currentInBranch = branchFiles.some(
         (entry) => entry.path === displayFilePath || entry.path === file,
       );
-      if (!currentInBranch && branchFiles[0]?.path && onNavigateFile) {
+      if (
+        (viewMode === 'diff' || (!displayFilePath && !file)) &&
+        !currentInBranch &&
+        branchFiles[0]?.path &&
+        onNavigateFile
+      ) {
         onNavigateFile(branchFiles[0].path, {
           preserveDiff: viewMode === 'diff',
         });
@@ -1357,8 +1362,8 @@ export function CodeBrowserPanel({
                           en: `Branch (${activeBaseRef}...HEAD)`,
                         }),
                     title: pick({
-                      zh: `分支累计变更 (${activeBaseRef}...HEAD)`,
-                      en: `Cumulative branch diff (${activeBaseRef}...HEAD)`,
+                      zh: `分支累计变更 (${rawBaseRef}...HEAD)`,
+                      en: `Cumulative branch diff (${rawBaseRef}...HEAD)`,
                     }),
                   },
                   {
@@ -1392,7 +1397,15 @@ export function CodeBrowserPanel({
                         : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    {opt.label}
+                    <span
+                      className={
+                        opt.value === 'branch' && !isCompactPane
+                          ? 'max-w-[140px] truncate'
+                          : undefined
+                      }
+                    >
+                      {opt.label}
+                    </span>
                   </button>
                 );
               })}

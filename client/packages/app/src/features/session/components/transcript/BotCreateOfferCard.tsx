@@ -419,7 +419,7 @@ export function BotCreateOfferCard({
         data-testid="bot-create-offer-card"
         data-offer-id={step.offerId}
         data-offer-state="created"
-        className="w-full overflow-hidden rounded-[12px] border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
+        className="w-full overflow-hidden rounded-lg border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
       >
         <div className="flex min-h-[50px] items-center justify-between gap-3 px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -428,7 +428,7 @@ export function BotCreateOfferCard({
               alt=""
               draggable={false}
               className={cn(
-                'size-7 shrink-0 rounded-[7px] object-cover ring-1 ring-foreground/10 ring-inset',
+                'size-7 shrink-0 rounded-sm object-cover ring-1 ring-foreground/10 ring-inset',
                 isCreatedBotDeleted && 'opacity-60 grayscale',
               )}
             />
@@ -460,7 +460,7 @@ export function BotCreateOfferCard({
               onClick={() => {
                 navigateBot(targetBotId);
               }}
-              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border border-border bg-popover px-2.5 text-xs font-medium text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:border-foreground/20 pointer-hover:bg-accent/70"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm border border-border bg-popover px-2.5 text-xs font-medium text-foreground transition-[background-color,border-color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:border-foreground/20 pointer-hover:bg-accent/70"
             >
               <span>{pick(BOT_OFFER_COPY.openChat)}</span>
               <ArrowUpRight aria-hidden="true" className="size-[13px]" />
@@ -481,7 +481,7 @@ export function BotCreateOfferCard({
         data-testid="bot-create-offer-card"
         data-offer-id={step.offerId}
         data-offer-state={status}
-        className="w-full overflow-hidden rounded-[12px] border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
+        className="w-full overflow-hidden rounded-lg border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
       >
         <div className="flex min-h-[50px] items-center justify-between gap-3 px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -489,7 +489,7 @@ export function BotCreateOfferCard({
               src={avatarSrc}
               alt=""
               draggable={false}
-              className="size-7 shrink-0 rounded-[7px] object-cover opacity-70 ring-1 ring-foreground/10 grayscale-[0.6] ring-inset"
+              className="size-7 shrink-0 rounded-sm object-cover opacity-70 ring-1 ring-foreground/10 grayscale-[0.6] ring-inset"
             />
             <span className="truncate text-sm text-muted-foreground">
               {pick(terminalOfferCopy(status))} · {proposal.name}
@@ -512,7 +512,7 @@ export function BotCreateOfferCard({
       data-testid="bot-create-offer-card"
       data-offer-id={step.offerId}
       data-offer-state="pending"
-      className="w-full overflow-hidden rounded-[12px] border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
+      className="w-full overflow-hidden rounded-lg border border-border bg-card shadow-xs transition-[opacity,transform] duration-160 ease-[var(--ease-out)]"
     >
       <div className="flex items-start gap-3 px-4 py-3.5">
         <img
@@ -527,7 +527,7 @@ export function BotCreateOfferCard({
               <span className="truncate text-[14px] font-semibold tracking-[-0.012em] text-foreground">
                 {proposal.name}
               </span>
-              <span className="shrink-0 rounded-[5px] border border-border/75 bg-secondary px-1.5 py-px text-[11px] font-medium text-muted-foreground">
+              <span className="shrink-0 rounded-sm border border-border/75 bg-secondary px-1.5 py-px text-[11px] font-medium text-muted-foreground">
                 {pick(BOT_OFFER_COPY.badge)}
               </span>
             </div>
@@ -651,7 +651,7 @@ export function BotCreateOfferCard({
           onClick={() => {
             openEditDialog(false);
           }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-sm font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] disabled:opacity-50 pointer-hover:bg-accent pointer-hover:text-foreground"
+          className="inline-flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-sm font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] disabled:opacity-50 pointer-hover:bg-accent pointer-hover:text-foreground"
         >
           <Pencil aria-hidden="true" className="size-3" />
           <span>{pick(BOT_OFFER_COPY.edit)}</span>
@@ -665,7 +665,7 @@ export function BotCreateOfferCard({
             onClick={() => {
               void handleDismiss();
             }}
-            className="inline-flex h-7 items-center rounded-[7px] px-2.5 text-sm font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] disabled:opacity-50 pointer-hover:bg-accent pointer-hover:text-foreground"
+            className="inline-flex h-7 items-center rounded-sm px-2.5 text-sm font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] disabled:opacity-50 pointer-hover:bg-accent pointer-hover:text-foreground"
           >
             {pick(BOT_OFFER_COPY.dismiss)}
           </button>
@@ -677,7 +677,7 @@ export function BotCreateOfferCard({
             onClick={() => {
               void handleDirectCreate();
             }}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-primary px-3 text-sm font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-default disabled:opacity-55 pointer-hover:not-disabled:opacity-90"
+            className="inline-flex h-7 items-center gap-1.5 rounded-sm bg-primary px-3 text-sm font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-default disabled:opacity-55 pointer-hover:not-disabled:opacity-90"
           >
             {busy
               ? pick(BOT_OFFER_COPY.creating)

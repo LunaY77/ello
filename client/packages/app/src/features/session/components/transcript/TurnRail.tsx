@@ -130,7 +130,7 @@ export const TurnRail = memo(function TurnRail({
                 onJump(item);
               }}
               className={cn(
-                'group/tick flex w-6 cursor-pointer items-center justify-center rounded-[4px] bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'group/tick flex w-6 cursor-pointer items-center justify-center rounded-sm bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 compactTicks ? 'h-2' : 'h-3',
               )}
             >

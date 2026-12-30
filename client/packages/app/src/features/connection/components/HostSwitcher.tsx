@@ -193,7 +193,7 @@ export function HostSwitcher({
               zh: `切换主机，当前 ${activeProfile.name}`,
               en: `Switch host, active ${activeProfile.name}`,
             })}
-            className="ello-press flex h-8 w-full items-center justify-between gap-2 rounded-[7px] px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            className="ello-press flex h-8 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             <span className="flex min-w-0 flex-1 items-center gap-2">
               <span

@@ -229,7 +229,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
     (step.state === 'running' || step.state === 'in_progress');
 
   const entityClass =
-    'pointer-events-auto cursor-pointer rounded-[3px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+    'pointer-events-auto cursor-pointer rounded-sm font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
 
   let entityNode: ReactNode;
   if (workItemTargetId) {
@@ -359,7 +359,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
     >
       <div
         className={cn(
-          'group/act relative flex min-h-[28px] items-center gap-1.5 rounded-[7px] py-0.5 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
+          'group/act relative flex min-h-[28px] items-center gap-1.5 rounded-sm py-0.5 text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04]',
           nestedInRail ? '-mx-1.5 px-1.5' : '-mx-1.5 px-2',
         )}
       >
@@ -376,7 +376,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
             onClick={() => {
               setExpanded((prev) => !prev);
             }}
-            className="absolute inset-0 z-[1] cursor-pointer rounded-[7px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="absolute inset-0 z-[1] cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         ) : null}
 
@@ -509,7 +509,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
         onClick={() => {
           setExpanded((prev) => !prev);
         }}
-        className="group/upd ello-press-subtle -mx-1.5 flex min-h-[28px] w-[calc(100%+12px)] cursor-pointer items-center gap-[7px] rounded-[7px] px-2 py-0.5 text-left text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04] focus-visible:outline-2 focus-visible:outline-ring"
+        className="group/upd ello-press-subtle -mx-1.5 flex min-h-[28px] w-[calc(100%+12px)] cursor-pointer items-center gap-[7px] rounded-sm px-2 py-0.5 text-left text-base leading-[1.5] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.04] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <UpdatesStackIcon />
         <span className="shrink-0 font-[550] text-foreground tabular-nums">

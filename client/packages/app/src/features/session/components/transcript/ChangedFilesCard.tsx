@@ -277,7 +277,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                       onClick={handleOpenRow}
                       className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 text-left focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.99]"
                     >
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] border border-border/60 bg-secondary">
+                      <span className="flex size-5 shrink-0 items-center justify-center rounded-sm border border-border/60 bg-secondary">
                         <ChangedFileIcon ext={ext} />
                       </span>
                       <span className="max-w-[48%] shrink-0 truncate font-mono text-sm font-medium text-foreground">
@@ -368,7 +368,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                         onClick={() => {
                           togglePatch(item.path);
                         }}
-                        className="mr-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground/70 transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground"
+                        className="mr-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/70 transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground"
                       >
                         <ChevronRight
                           aria-hidden
