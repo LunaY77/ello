@@ -2420,6 +2420,21 @@ describe('Transcript', () => {
     expect(formatAwaitingCommandSummary('custom_tool', '{"unknown":1}')).toBe(
       'custom_tool',
     );
+    // Truncated streaming JSON object strings extract the clean value prefix or fall back to tool name
+    expect(
+      formatAwaitingCommandSummary(
+        'bash',
+        '{"command":"git status --short && echo \\"interactive-ok',
+      ),
+    ).toBe('git status --short && echo "interactive-ok');
+    expect(formatAwaitingCommandSummary('bash', '{"unknown":"abc')).toBe(
+      'bash',
+    );
+    expect(formatAwaitingCommandSummary('bash', '{"com')).toBe('bash');
+    // Compound shell command starting with `{ ` is preserved intact
+    expect(
+      formatAwaitingCommandSummary('bash', '{ git status; echo ok; }'),
+    ).toBe('{ git status; echo ok; }');
 
     const records = new RecordBuilder('s-docked-json-args')
       .runStarted()

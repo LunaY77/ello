@@ -352,8 +352,17 @@ func TestBotAndGitHubSubcommands(t *testing.T) {
 	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--engine", "native"}, nil); err != nil {
 		t.Fatalf("bot create --offer failed: %v", err)
 	}
-	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) || !strings.Contains(req.Body, `"default_permission_mode":"inherit"`) {
-		t.Fatalf("unexpected bot create --offer request (want default_permission_mode=inherit): %+v", req)
+	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" ||
+		!strings.Contains(req.Body, `"name":"qa"`) ||
+		!strings.Contains(req.Body, `"default_permission_mode":"inherit"`) ||
+		strings.Contains(req.Body, `"default_effort"`) {
+		t.Fatalf("unexpected bot create --offer request (want default_permission_mode=inherit and omitted default_effort): %+v", req)
+	}
+	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "agy-offer", "--harness", "agy", "--model", "claude-sonnet-5-5-high", "--effort", "low"}, nil); err != nil {
+		t.Fatalf("bot create --offer with explicit effort failed: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" || !strings.Contains(req.Body, `"default_effort":"low"`) {
+		t.Fatalf("expected explicit default_effort=low in bot create --offer body: %+v", req)
 	}
 
 	// GitHub subcommands over unified /v1/github/*.
@@ -380,6 +389,29 @@ func TestBotAndGitHubSubcommands(t *testing.T) {
 	}
 	if req := mb.lastRequest(t); req.Method != http.MethodDelete || req.Path != "/v1/github/watch-pr/wait_1" {
 		t.Fatalf("unexpected automation unwatch req: %+v", req)
+	}
+}
+
+func TestBotCreateEffortOnlySentWhenExplicitlyProvided(t *testing.T) {
+	mb := newMockBackend(t)
+	setupHostEnv(t, mb.server.URL)
+
+	// Without --effort: payload omits default_effort so server folds AGY suffix ("high") instead of being overridden by "medium".
+	if _, _, err := runCLI([]string{"bot", "create", "--name", "agy-x", "--harness", "agy", "--model", "claude-sonnet-5-5-high"}, nil); err != nil {
+		t.Fatalf("host bot create without --effort failed: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/v1/bots" ||
+		!strings.Contains(req.Body, `"default_model":"claude-sonnet-5-5-high"`) ||
+		strings.Contains(req.Body, `"default_effort"`) {
+		t.Fatalf("expected omitted default_effort when --effort not passed: %+v", req)
+	}
+
+	// With explicit --effort low: payload sends default_effort="low".
+	if _, _, err := runCLI([]string{"bot", "create", "--name", "agy-low", "--harness", "agy", "--model", "claude-sonnet-5-5-high", "--effort", "low"}, nil); err != nil {
+		t.Fatalf("host bot create with --effort low failed: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/v1/bots" || !strings.Contains(req.Body, `"default_effort":"low"`) {
+		t.Fatalf("expected default_effort=low when --effort low passed: %+v", req)
 	}
 }
 

@@ -333,8 +333,7 @@ func newBotDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 
 func newBotCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	opts := &botCreateOptions{
-		effort: "medium",
-		perm:   "inherit",
+		perm: "inherit",
 	}
 	const hint = "ello bot create --name '<name>' [--role '<role>'] [--harness native|claude|codex|agy] [--model '<id>'] [--soul-file <path>] [--offer] [--dry-run]"
 	cmd := &cobra.Command{
@@ -354,7 +353,7 @@ func newBotCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&opts.harness, "harness", "", "Execution harness: native|claude|codex|agy")
 	cmd.Flags().StringVar(&opts.engine, "engine", "", "Alias for --harness")
 	cmd.Flags().StringVar(&opts.model, "model", "", "Default model identifier")
-	cmd.Flags().StringVar(&opts.effort, "effort", opts.effort, "Reasoning effort: low|medium|high|xhigh|max")
+	cmd.Flags().StringVar(&opts.effort, "effort", opts.effort, "Reasoning effort: low|medium|high|xhigh|max (defaults to model suffix or server default)")
 	cmd.Flags().BoolVar(&opts.fast, "fast", false, "Enable fast mode by default")
 	cmd.Flags().StringVar(&opts.perm, "perm", opts.perm, "Permission mode: inherit|ask|accept_edits|smart_auto|full_access")
 	cmd.Flags().StringArrayVar(&opts.projects, "project", nil, "Associated project ID (repeatable)")
@@ -385,6 +384,12 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 		return clictx.ValidationErr(err.Error())
 	}
 
+	effortExplicit := cmd.Flags().Changed("effort")
+	defaultEffort := ""
+	if effortExplicit {
+		defaultEffort = strings.TrimSpace(opts.effort)
+	}
+
 	name := strings.TrimSpace(opts.name)
 	if err := clictx.Check(
 		clictx.Reject(!inAgentRun && opts.offer, "--offer requires an active Agent Run session; omit --offer on host to create directly via POST /v1/bots."),
@@ -393,7 +398,8 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 		clictx.NoControl("--name", name),
 		clictx.NoControl("--role", opts.role),
 		clictx.OneOf("--harness", resolvedHarness, validBotEngines),
-		clictx.RequiredOneOf("--effort", opts.effort, validBotEfforts),
+		clictx.Reject(effortExplicit && defaultEffort == "", "--effort must not be empty when specified."),
+		clictx.OneOf("--effort", defaultEffort, validBotEfforts),
 		clictx.RequiredOneOf("--perm", opts.perm, validBotPerms),
 		clictx.TextInput("--soul", resolvedSoul),
 	); err != nil {
@@ -408,7 +414,7 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 			InitialSoul:           resolvedSoul,
 			DefaultHarnessId:      api.NonEmptyPtr(resolvedHarness),
 			DefaultModel:          api.NonEmptyPtr(opts.model),
-			DefaultEffort:         opts.effort,
+			DefaultEffort:         defaultEffort,
 			DefaultFast:           opts.fast,
 			DefaultPermissionMode: opts.perm,
 			ProjectIds:            opts.projects,
@@ -440,7 +446,7 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 		AvatarRef:             api.NonEmptyPtr(opts.avatar),
 		DefaultHarnessId:      resolvedHarness,
 		DefaultModel:          api.NonEmptyPtr(opts.model),
-		DefaultEffort:         opts.effort,
+		DefaultEffort:         defaultEffort,
 		DefaultFast:           opts.fast,
 		DefaultPermissionMode: opts.perm,
 		ProjectIds:            opts.projects,
