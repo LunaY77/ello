@@ -97,7 +97,7 @@ function normalizeComparableUrl(raw: string): string {
 
 const OVERLAY_ROLE_SET = new Set(['dialog', 'alertdialog', 'menu', 'listbox']);
 const PORTAL_OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-sonner-toast], [data-sonner-toaster]';
 const NON_PORTAL_BODY_TAGS = new Set([
   'SCRIPT',
   'STYLE',
@@ -105,6 +105,24 @@ const NON_PORTAL_BODY_TAGS = new Set([
   'NOSCRIPT',
   'TEMPLATE',
 ]);
+
+function deriveFallbackTitleForUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^file:\/\//i.test(trimmed)) {
+    const localPath = localPathFromFileUrl(trimmed);
+    const fileName = localPath?.split('/').pop()?.trim();
+    if (fileName) return fileName;
+  }
+  return formatCompactHost(trimmed);
+}
+
+function isVisibleSonnerToast(el: Element): boolean {
+  if (el.getAttribute('aria-hidden') === 'true') return false;
+  if (el.getAttribute('data-removed') === 'true') return false;
+  if (el.getAttribute('data-visible') === 'false') return false;
+  return true;
+}
 
 function resolveBodyRootAncestor(node: Node | null): Element | null {
   if (typeof document === 'undefined' || !node) return null;
@@ -124,6 +142,16 @@ function isIgnoredBodyRootChild(
 }
 
 function isActiveOverlayNode(el: Element): boolean {
+  if (el.hasAttribute('data-sonner-toast')) {
+    return isVisibleSonnerToast(el);
+  }
+  if (el.hasAttribute('data-sonner-toaster')) {
+    const toasts = el.querySelectorAll('[data-sonner-toast]');
+    for (const toastEl of toasts) {
+      if (isVisibleSonnerToast(toastEl)) return true;
+    }
+    return false;
+  }
   if (el.hasAttribute('data-radix-popper-content-wrapper')) {
     if (el.querySelector('[data-slot="tooltip-content"]')) return false;
     if (el.querySelector('[data-ello-allow-native-browser="true"]')) {
@@ -414,11 +442,16 @@ export function BrowserTab({
       if (snapshot.load_error !== undefined) {
         setLoadError(snapshot.load_error);
       }
-      if (snapshot.title) {
+      const resolvedTitle =
+        snapshot.title.trim() ||
+        (snapshot.is_loading === false
+          ? deriveFallbackTitleForUrl(snapshot.url || latestUrlRef.current)
+          : '');
+      if (resolvedTitle) {
         updateActiveSubTabMeta(snapshot.browser_tab_id, {
-          title: snapshot.title,
+          title: resolvedTitle,
         });
-        onTitleChangeRef.current?.(snapshot.title);
+        onTitleChangeRef.current?.(resolvedTitle);
       }
       if (snapshot.url && snapshot.url !== latestUrlRef.current) {
         latestUrlRef.current = snapshot.url;
@@ -672,7 +705,14 @@ export function BrowserTab({
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['data-state', 'role', 'hidden', 'aria-hidden'],
+          attributeFilter: [
+            'data-state',
+            'data-removed',
+            'data-visible',
+            'role',
+            'hidden',
+            'aria-hidden',
+          ],
         });
         portalObservers.set(el, childObserver);
       };
@@ -1588,6 +1628,13 @@ export function BrowserTab({
           error={loadError}
           devServers={devServers}
           freezeFrameDataUrl={freezeFrameDataUrl}
+          onDocumentTitle={(resolvedTitle) => {
+            const clean =
+              resolvedTitle.trim() || deriveFallbackTitleForUrl(effectiveUrl);
+            if (!clean) return;
+            updateActiveSubTabMeta(browserTabId, { title: clean });
+            onTitleChangeRef.current?.(clean);
+          }}
           onJumpToUrl={(targetUrl) => {
             startNavigation(targetUrl, { pushHistory: true });
           }}

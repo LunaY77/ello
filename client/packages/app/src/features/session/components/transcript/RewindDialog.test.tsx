@@ -123,7 +123,7 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
     );
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: '恢复' }));
+    await user.click(screen.getByRole('button', { name: '恢复对话' }));
     expect(onRestore).toHaveBeenCalledWith('rw_server_42');
 
     // Verify transport contract receives strictly { rewind_id } and never a records array

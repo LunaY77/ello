@@ -60,6 +60,8 @@ import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { TranscriptErrorBoundary } from './TranscriptErrorBoundary';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
+import './transcript-tokens.css';
+
 import { usePaneActive } from '@/components/layouts';
 import { Breathing } from '@/components/status';
 import {
@@ -208,6 +210,65 @@ interface Props {
   onPendingDecisionVisibilityChange?: (
     state: PendingDecisionVisibility,
   ) => void;
+  /** 当前会话是否存在挂起的命令审批（用于把蓝色运行态切换为静态琥珀等待批准态）。 */
+  awaitingApproval?: { since: string | null; count: number } | null;
+  /** 已停靠在 Composer Docked Rim 中的命令审批 ID 集合：时间线内降噪为安静单行步骤行，消除双框重影。 */
+  dockedCmdApprovalIds?: ReadonlySet<string>;
+  /** 对话流底部插槽（如服务端持久化的回溯恢复条，紧贴回溯截断点）。 */
+  bottomSlot?: ReactNode;
+}
+
+function formatAwaitingCommandSummary(tool: string, args: unknown): string {
+  if (typeof args === 'string') {
+    const cleaned = args.replace(/\s+/g, ' ').trim();
+    if (cleaned) return cleaned;
+  }
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    const rec = args as Record<string, unknown>;
+    for (const key of ['command', 'cmd', 'script', 'path']) {
+      const value = rec[key];
+      if (typeof value === 'string' && value.trim()) {
+        return value.replace(/\s+/g, ' ').trim();
+      }
+    }
+  }
+  return tool;
+}
+
+/**
+ * 当命令审批卡已停靠在 Composer Docked Rim 时，消息时间线内仅渲染安静克制的单行步骤行：
+ * 6px 静态琥珀点 + 命令单行摘要 + 右侧次级灰字「等待批准」（无边框、无卡片、无伪按钮）。
+ */
+function AwaitingApprovalInlineRow({
+  approvalId,
+  tool,
+  args,
+}: {
+  approvalId: string;
+  tool: string;
+  args: unknown;
+}) {
+  const { pick } = useI18n();
+  const summary = formatAwaitingCommandSummary(tool, args);
+
+  return (
+    <div
+      data-testid="awaiting-approval-inline-row"
+      data-approval-id={approvalId}
+      className="flex min-w-0 items-center gap-2 py-1 text-xs"
+    >
+      <span
+        aria-hidden="true"
+        className="size-[6px] shrink-0 rounded-full bg-warning-dot"
+      />
+      <span className="min-w-0 flex-1 truncate font-mono text-foreground/85">
+        {summary}
+      </span>
+      <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
+        {pick({ zh: '等待批准', en: 'Awaiting approval' })}
+      </span>
+    </div>
+  );
 }
 
 interface Turn {
@@ -529,6 +590,9 @@ export function Transcript({
   emptyState,
   workItemsById,
   onPendingDecisionVisibilityChange,
+  awaitingApproval = null,
+  dockedCmdApprovalIds = EMPTY_STRING_SET,
+  bottomSlot,
 }: Props) {
   // @tanstack/react-virtual 的 useVirtualizer() 返回带内部可变状态的稳定实例方法，
   // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
@@ -1683,13 +1747,18 @@ export function Transcript({
 
   const empty = entries.length === 0;
   const showTurnRail = !empty && turnRailItems.length >= 2;
-  // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
-  // 或已有终答正文输出时才隐藏底部 ActivityLine；在 zen / hide_successful 隐藏常规过程且尚无终答时保留 ActivityLine。
+  const isAwaitingApproval = Boolean(
+    awaitingApproval && awaitingApproval.count > 0,
+  );
+  const awaitingApprovalSince = awaitingApproval?.since ?? null;
+  // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all、awaiting_approval 挂起态，
+  // 或 hide_successful 下存在可见失败/待审批）或已有终答正文输出时才隐藏底部 ActivityLine；
+  // 在 zen / hide_successful 常规过程运行期且尚无终答时保留单行 ActivityLine。
   const hasActiveTraceOrDraftContent = useMemo(() => {
     const standaloneDraftVisible = shownDrafts.some((draft) => {
       if (mergedLiveDraft && draft.id === mergedLiveDraft.id) return false;
       if (draft.ended || draft.items.length === 0) return false;
-      if (noiseLevel === 'show_all') return true;
+      if (noiseLevel === 'show_all' || isAwaitingApproval) return true;
       const out = buildDraftTimelineSegments(draft);
       if (out.finalTexts.length > 0) return true;
       if (noiseLevel === 'hide_successful') {
@@ -1716,7 +1785,7 @@ export function Transcript({
         live: true,
         liveDraft: turnLiveDraft,
       });
-      if (noiseLevel === 'show_all') {
+      if (noiseLevel === 'show_all' || isAwaitingApproval) {
         return segs.some(
           (seg) =>
             seg.kind === 'timeline' ||
@@ -1744,6 +1813,7 @@ export function Transcript({
     });
   }, [
     effectiveOpenRun,
+    isAwaitingApproval,
     liveTurnKey,
     mergedLiveDraft,
     noiseLevel,
@@ -1764,7 +1834,7 @@ export function Transcript({
       >
         <div
           data-testid="transcript-content-column"
-          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] flex-col px-9 pt-6 pb-8 @max-[440px]:px-3 @max-[401px]:px-2"
+          className="ello-session-stream-col mx-auto flex w-full max-w-[clamp(760px,64vw,960px)] flex-col px-9 pt-6 pb-8 @max-[440px]:px-3 @max-[401px]:px-2"
         >
           {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">
@@ -1861,6 +1931,9 @@ export function Transcript({
                           noiseLevel={noiseLevel}
                           pendingApprovalIds={pendingApprovalIds}
                           pendingChoiceApprovalIds={pendingChoiceApprovalIds}
+                          dockedCmdApprovalIds={dockedCmdApprovalIds}
+                          awaitingApproval={isAwaitingApproval}
+                          awaitingApprovalSince={awaitingApprovalSince}
                           workItemTitleByApprovalId={workItemTitleByApprovalId}
                           highlightedApprovalId={highlightedApprovalId}
                           activeShortcutApprovalId={
@@ -1968,6 +2041,8 @@ export function Transcript({
                             draft={entry.draft}
                             startedAt={runStartedAt(steps, entry.draft.runId)}
                             noiseLevel={noiseLevel}
+                            awaitingApproval={isAwaitingApproval}
+                            awaitingApprovalSince={awaitingApprovalSince}
                           />
                         </div>
                       )}
@@ -1982,23 +2057,31 @@ export function Transcript({
                           }
                           className="mt-3"
                         >
-                          <ApprovalCallCard
-                            approvalId={entry.approval.id}
-                            tool={approvalToolOf(entry.approval)}
-                            args={approvalArgumentsOf(entry.approval)}
-                            workItemTitle={
-                              workItemTitleByApprovalId.get(
-                                entry.approval.id,
-                              ) ?? null
-                            }
-                            highlighted={
-                              highlightedApprovalId === entry.approval.id
-                            }
-                            shortcutsAllowed={
-                              !hasSecuritySurfaceInSession &&
-                              activeShortcutApprovalId === entry.approval.id
-                            }
-                          />
+                          {dockedCmdApprovalIds.has(entry.approval.id) ? (
+                            <AwaitingApprovalInlineRow
+                              approvalId={entry.approval.id}
+                              tool={approvalToolOf(entry.approval)}
+                              args={approvalArgumentsOf(entry.approval)}
+                            />
+                          ) : (
+                            <ApprovalCallCard
+                              approvalId={entry.approval.id}
+                              tool={approvalToolOf(entry.approval)}
+                              args={approvalArgumentsOf(entry.approval)}
+                              workItemTitle={
+                                workItemTitleByApprovalId.get(
+                                  entry.approval.id,
+                                ) ?? null
+                              }
+                              highlighted={
+                                highlightedApprovalId === entry.approval.id
+                              }
+                              shortcutsAllowed={
+                                !hasSecuritySurfaceInSession &&
+                                activeShortcutApprovalId === entry.approval.id
+                              }
+                            />
+                          )}
                         </div>
                       )}
                       {entry.kind === 'superseded-choices' &&
@@ -2088,8 +2171,11 @@ export function Transcript({
                 effectiveOpenRun !== runningRunId && liveTurnKey === null
               }
               streaming={streaming}
+              awaitingApproval={isAwaitingApproval}
+              awaitingApprovalSince={awaitingApprovalSince}
             />
           )}
+          {bottomSlot}
         </div>
       </div>
 
@@ -2120,7 +2206,15 @@ export function Transcript({
           className="absolute right-8 bottom-4 flex size-8 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-lg transition-colors duration-[150ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ArrowDown className="size-4" />
-          {running && <Breathing className="absolute -top-0.5 -right-0.5" />}
+          {running &&
+            (isAwaitingApproval ? (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning-dot"
+              />
+            ) : (
+              <Breathing className="absolute -top-0.5 -right-0.5" />
+            ))}
         </button>
       )}
     </div>
@@ -2140,6 +2234,9 @@ function TurnView({
   noiseLevel,
   pendingApprovalIds,
   pendingChoiceApprovalIds,
+  dockedCmdApprovalIds,
+  awaitingApproval,
+  awaitingApprovalSince,
   workItemTitleByApprovalId,
   highlightedApprovalId,
   activeShortcutApprovalId,
@@ -2174,6 +2271,9 @@ function TurnView({
   noiseLevel: ProcessNoiseLevel;
   pendingApprovalIds: ReadonlySet<string>;
   pendingChoiceApprovalIds: ReadonlySet<string>;
+  dockedCmdApprovalIds: ReadonlySet<string>;
+  awaitingApproval: boolean;
+  awaitingApprovalSince: string | null;
   workItemTitleByApprovalId: ReadonlyMap<string, string>;
   highlightedApprovalId: string | null;
   activeShortcutApprovalId: string | null;
@@ -2292,6 +2392,8 @@ function TurnView({
             timelineKey={segment.timelineKey}
             model={segment.model}
             noiseLevel={noiseLevel}
+            awaitingApproval={segment.model.live && awaitingApproval}
+            awaitingApprovalSince={awaitingApprovalSince}
           />
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">
@@ -2321,20 +2423,29 @@ function TurnView({
       const outboxRows = takeOutboxRows([segment.sourceStepKey]);
       if (approvalId === null) return null;
       const isPendingChoice = pendingChoiceApprovalIds.has(approvalId);
+      const isDockedCmd = dockedCmdApprovalIds.has(approvalId);
       return wrapSegment(
         segment.key,
         <div
           data-decision-anchor-id={isPendingChoice ? approvalId : undefined}
-          className={cn(!isFirstInParent && 'mt-3')}
+          className={cn(!isFirstInParent && (isDockedCmd ? 'mt-1.5' : 'mt-3'))}
         >
-          <ApprovalCallCard
-            approvalId={approvalId}
-            tool={segment.call.name}
-            args={segment.call.arguments}
-            workItemTitle={workItemTitleByApprovalId.get(approvalId) ?? null}
-            highlighted={highlightedApprovalId === approvalId}
-            shortcutsAllowed={activeShortcutApprovalId === approvalId}
-          />
+          {isDockedCmd ? (
+            <AwaitingApprovalInlineRow
+              approvalId={approvalId}
+              tool={segment.call.name}
+              args={segment.call.arguments}
+            />
+          ) : (
+            <ApprovalCallCard
+              approvalId={approvalId}
+              tool={segment.call.name}
+              args={segment.call.arguments}
+              workItemTitle={workItemTitleByApprovalId.get(approvalId) ?? null}
+              highlighted={highlightedApprovalId === approvalId}
+              shortcutsAllowed={activeShortcutApprovalId === approvalId}
+            />
+          )}
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">
               <OutboxItem row={row} now={clockNow} />

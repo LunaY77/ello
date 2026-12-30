@@ -41,7 +41,7 @@ export function ReplyQuoteBar({
       aria-label={t('reply.replyingTo')}
       data-testid="reply-quote-bar"
       data-reply-node-id={quote.nodeId}
-      className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-6 pb-1.5"
+      className="mx-auto w-full max-w-[clamp(760px,64vw,960px)] px-6 pb-1.5"
     >
       <div className="rounded-lg border border-border bg-secondary/55 px-3 py-1.5 text-xs">
         <div className="flex items-center gap-2">

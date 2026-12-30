@@ -11,6 +11,7 @@ import {
   isEditableKeyboardTarget,
   isImeComposingKeyboardEvent,
   isToggleDelegationShortcutEvent,
+  localizeDelegationActivity,
   normalizeDelegationStatus,
   partitionDelegations,
   selectStackedDelegationAvatars,
@@ -337,11 +338,26 @@ describe('live-delegation-helpers (Node pure logic)', () => {
         } as unknown as EventTarget),
       ).toBe(false);
 
-      expect(formatSubWorkerCount(1)).toBe('1 worker');
-      expect(formatSubWorkerCount(3)).toBe('3 workers');
+      expect(formatSubWorkerCount(1)).toBe('1 个子任务');
+      expect(formatSubWorkerCount(3)).toBe('3 个子任务');
+      expect(formatSubWorkerCount(1, 'en')).toBe('1 worker');
+      expect(formatSubWorkerCount(3, 'en')).toBe('3 workers');
       expect(formatSubWorkerCount(0)).toBeNull();
       expect(formatSubWorkerCount(-2)).toBeNull();
       expect(formatSubWorkerCount(Number.NaN)).toBeNull();
+
+      expect(
+        localizeDelegationActivity('Waiting for approval...', 'zh-CN'),
+      ).toBe('等待批准…');
+      expect(
+        localizeDelegationActivity('Waiting for approval: pnpm test', 'zh-CN'),
+      ).toBe('等待批准：pnpm test');
+      expect(localizeDelegationActivity('1 worker', 'zh-CN')).toBe(
+        '1 个子任务',
+      );
+      expect(localizeDelegationActivity('Waiting for approval...', 'en')).toBe(
+        'Waiting for approval...',
+      );
     });
   });
 });

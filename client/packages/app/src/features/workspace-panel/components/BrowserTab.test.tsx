@@ -1796,4 +1796,85 @@ describe('BrowserTab', () => {
       );
     });
   });
+
+  it('backfills non-empty tab title after load finishes and treats visible Sonner toasts (but not empty toaster) as active overlays', async () => {
+    const { bridge, emitTabUpdated } = installMockElectronBridge();
+    const onTitleChange = vi.fn();
+
+    renderWithProviders(
+      <BrowserTab
+        browserTabId="btab_title_sonner"
+        sessionId="sess_1"
+        url="file:///tmp/workspace/demo-report.html"
+        allowedLocalRoot="/tmp/workspace"
+        onUrlChange={() => undefined}
+        onTitleChange={onTitleChange}
+      />,
+      { shell: createTestShell() },
+    );
+
+    await waitFor(() => {
+      expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+    });
+
+    // Empty page title on finished load falls back to filename (never stays empty string)
+    act(() => {
+      emitTabUpdated({
+        browser_tab_id: 'btab_title_sonner',
+        profile_id: 'default',
+        partition_key: 'persist:ello-profile-default',
+        url: 'file:///tmp/workspace/demo-report.html',
+        title: '',
+        can_go_back: false,
+        can_go_forward: false,
+        devtools_open: false,
+        inspect_mode: false,
+        is_loading: false,
+        load_error: null,
+        visible: true,
+        bounds: { x: 0, y: 40, width: 520, height: 640 },
+      });
+    });
+    expect(onTitleChange).toHaveBeenCalledWith('demo-report.html');
+
+    // Explicit document.title from Electron snapshot overrides fallback
+    act(() => {
+      emitTabUpdated({
+        browser_tab_id: 'btab_title_sonner',
+        profile_id: 'default',
+        partition_key: 'persist:ello-profile-default',
+        url: 'file:///tmp/workspace/demo-report.html',
+        title: 'Q4 验收报告',
+        can_go_back: false,
+        can_go_forward: false,
+        devtools_open: false,
+        inspect_mode: false,
+        is_loading: false,
+        load_error: null,
+        visible: true,
+        bounds: { x: 0, y: 40, width: 520, height: 640 },
+      });
+    });
+    expect(onTitleChange).toHaveBeenCalledWith('Q4 验收报告');
+
+    // Empty [data-sonner-toaster] must NOT hide native view; visible [data-sonner-toast] MUST hide native view
+    const toaster = document.createElement('ol');
+    toaster.setAttribute('data-sonner-toaster', 'true');
+    document.body.appendChild(toaster);
+
+    const toastEl = document.createElement('li');
+    toastEl.setAttribute('data-sonner-toast', 'true');
+    toastEl.setAttribute('data-visible', 'true');
+    toastEl.textContent = '已保存';
+    toaster.appendChild(toastEl);
+
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_title_sonner',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+
+    toaster.remove();
+  });
 });

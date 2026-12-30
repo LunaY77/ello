@@ -3,26 +3,40 @@ import type { PromptPreviewResponse } from '../api/prompt-preview-api';
 import type { HarnessInfo, SessionContextStats } from '@/lib/api';
 import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
 
-/** 4px 单色灰阶条在低占比（<28%）时的最小可视映射宽度（%）。 */
-export const MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT = 28;
-
-/** 顶部总览单色比例条的各段百分比宽度（0–100）。 */
+/** 顶部总览比例条的真实线性百分比宽度（0–100，绝不捏造最小底宽）。 */
 export interface MonochromeBarSegments {
   promptPct: number;
   toolsPct: number;
   messagesPct: number;
+  reservedOutputPct: number;
   freePct: number;
 }
 
-/** 顶部上下文总览的诚实聚合结果（绝不编造无依据的细分字段）。 */
+/** 顶部上下文总览的诚实聚合结果（严格拉平 Token 恒等式，绝不编造无依据的细分字段）。 */
 export interface PromptContextOverview {
   totalUsed: number;
   maxTokens: number;
   usedPct: number;
+  freePct: number;
+  reservedOutputPct: number;
+  /** 编译后系统提示词总 Token（冻结前缀 + 按需增量记忆，或实时分层总和）。 */
   promptTokens: number;
-  /** 仅当后端提供真实 `breakdown.system_tools` 时非 null，避免捏造虚假工具 Token。 */
+  /** 冻结的系统提示词前缀 Token（仅当 `promptFrozen` 为 true 时有效）。 */
+  frozenPromptTokens: number;
+  /** 当前会话系统提示词前缀是否已冻结。 */
+  promptFrozen: boolean;
+  /** 按需 FTS5 记忆增量层 Token 数。 */
+  deltaMemoryTokens: number;
+  /** 按需 FTS5 记忆增量层条数。 */
+  deltaMemoryEntries: number;
+  /** 仅当后端独立拆报正数 `breakdown.system_tools` 且未标记含于引擎底座时非 null；否则显示「含于引擎底座」。 */
   toolsTokens: number | null;
+  /** 工具定义是否含于引擎底座（未独立拆报）。 */
+  toolsIncludedInHarnessBase: boolean;
+  /** 净对话历史 Token（`max(0, totalUsed - promptTokens - (toolsTokens ?? 0))`，杜绝重复计入）。 */
   messagesTokens: number;
+  /** 输出预留缓冲区 Token（凑平总窗口容量：`totalUsed + freeTokens + reservedOutputTokens === maxTokens`）。 */
+  reservedOutputTokens: number;
   freeTokens: number;
   hasBreakdown: boolean;
   segments: MonochromeBarSegments;
@@ -167,15 +181,15 @@ export function estimatePromptTokens(
 }
 
 /**
- * 计算 4px 单色灰阶比例条三段已用 + 剩余的视觉宽度百分比：
- * - 当总占比 `0%` 时：全部已用为 `0%`，剩余 `100%`；
- * - 当 `0% < 总占比 < 28%` 时：已用各段按自身占比映射至 `28%` 视觉宽度（剩余 `72%`），避免低占比缩成 1px；
- * - 当总占比 `≥ 28%` 时：按真实占比线性渲染（上限 `100%`）。
+ * 计算单色比例条各段真实线性占比（0–100%）：
+ * - 严格按 `tokens / maxTokens * 100` 真实比例绘制，零人工放水底宽；
+ * - 极小非零占比（如 `0.2%`）在 UI 层通过 `min-w-[2px]` 保留锐利指示线，同时保持百分比与总账 100% 诚实。
  */
 export function computeMonochromeBarSegments(input: {
   promptTokens: number;
   toolsTokens: number | null;
   messagesTokens: number;
+  reservedOutputTokens?: number;
   totalUsed: number;
   maxTokens: number;
 }): MonochromeBarSegments {
@@ -184,39 +198,39 @@ export function computeMonochromeBarSegments(input: {
   const safeTools =
     input.toolsTokens === null ? 0 : clampNonNegInt(input.toolsTokens);
   const safeMessages = clampNonNegInt(input.messagesTokens);
-  const segSum = safePrompt + safeTools + safeMessages;
-  const safeTotal = Math.max(clampNonNegInt(input.totalUsed), segSum);
+  const safeReserved = clampNonNegInt(input.reservedOutputTokens);
 
-  if (safeTotal <= 0 || segSum <= 0) {
-    return { promptPct: 0, toolsPct: 0, messagesPct: 0, freePct: 100 };
-  }
-
-  const realUsedPct = Math.min(100, (safeTotal / safeMax) * 100);
-  const visualUsedShare =
-    realUsedPct < MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT
-      ? MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT
-      : realUsedPct;
-
-  const promptPct =
-    safePrompt > 0 ? (safePrompt / segSum) * visualUsedShare : 0;
-  const toolsPct = safeTools > 0 ? (safeTools / segSum) * visualUsedShare : 0;
-  const messagesPct =
-    safeMessages > 0 ? (safeMessages / segSum) * visualUsedShare : 0;
-  const freePct = Math.max(0, 100 - visualUsedShare);
+  const promptPct = Math.min(100, (safePrompt / safeMax) * 100);
+  const toolsPct = Math.min(
+    Math.max(0, 100 - promptPct),
+    (safeTools / safeMax) * 100,
+  );
+  const messagesPct = Math.min(
+    Math.max(0, 100 - promptPct - toolsPct),
+    (safeMessages / safeMax) * 100,
+  );
+  const usedPctSum = promptPct + toolsPct + messagesPct;
+  const reservedOutputPct = Math.min(
+    Math.max(0, 100 - usedPctSum),
+    (safeReserved / safeMax) * 100,
+  );
+  const freePct = Math.max(0, 100 - usedPctSum - reservedOutputPct);
 
   return {
     promptPct,
     toolsPct,
     messagesPct,
+    reservedOutputPct,
     freePct,
   };
 }
 
 /**
- * 聚合顶部「上下文占用」总览指标：
- * - Bot 无会话预览态：`对话历史 = 0`，`toolsTokens = null`，仅诚实展示提示词实测值与剩余空间；
- * - Session 有真实 `breakdown` 时：合并 `system_prompt + skills + memory_files` 为提示词，`system_tools` 为工具定义，`messages` 为对话历史，`free_space` 为剩余；
- * - Session 无 `breakdown` 时：诚实展示 `promptPreview.total_prompt_tokens` 与真实会话总 Token 差值，绝不伪造工具定义数值；
+ * 聚合顶部「上下文占用」总览指标（严格遵守两条 Token 恒等式）：
+ * 1. `promptTokens + (toolsTokens ?? 0) + messagesTokens === totalUsed`（消除提示词与对话历史重复计入）；
+ * 2. `totalUsed + freeTokens + reservedOutputTokens === maxTokens`（超限时 `freeTokens = 0`）；
+ * - 接入冻结前缀与按需 FTS5 增量记忆字段（`prompt_frozen`、`frozen_prompt_tokens`、`delta_memory_tokens`、`delta_memory_entries`）；
+ * - 当 `tools_included_in_harness_base` 为 true 或引擎未独立拆报工具定义 Token 时，`toolsTokens = null`（界面显示「含于引擎底座」而非虚假的 `0`）；
  * - 流式运行期（`running === true`）：优先沿用 `prev_tokens` 或上一非零快照，绝不闪回归零。
  */
 export function computePromptContextOverview(input: {
@@ -241,42 +255,111 @@ export function computePromptContextOverview(input: {
     sessionWindow: sessionContext?.window,
     modelContextWindow,
   });
-  const sessionWin = positiveFiniteInt(sessionContext?.window);
-  const catalogWin = positiveFiniteInt(modelContextWindow);
-  const windowOverriddenByCatalog =
-    catalogWin !== null && (sessionWin === null || sessionWin !== maxTokens);
+  const bd = sessionContext?.breakdown;
+
+  const promptFrozen = Boolean(promptPreview?.prompt_frozen);
+  const frozenPromptTokens = clampNonNegInt(
+    promptPreview?.frozen_prompt_tokens,
+  );
+  const deltaMemoryTokens = clampNonNegInt(promptPreview?.delta_memory_tokens);
+  const deltaMemoryEntries = clampNonNegInt(
+    promptPreview?.delta_memory_entries,
+  );
   const previewPromptTokens = clampNonNegInt(
     promptPreview?.total_prompt_tokens,
   );
+  const compiledPromptTokens =
+    promptFrozen && frozenPromptTokens > 0
+      ? frozenPromptTokens + deltaMemoryTokens
+      : previewPromptTokens + deltaMemoryTokens;
 
-  if (mode === 'bot') {
-    const totalUsed = previewPromptTokens;
-    const freeTokens = Math.max(0, maxTokens - totalUsed);
+  const rawReserved =
+    clampNonNegInt(promptPreview?.reserved_output_tokens) ||
+    clampNonNegInt(bd?.autocompact_buffer);
+  const reservedOutputTokens = Math.min(maxTokens, rawReserved);
+
+  const buildOverview = (params: {
+    totalUsed: number;
+    promptTokens: number;
+    toolsTokens: number | null;
+    toolsIncludedInHarnessBase: boolean;
+    hasBreakdown: boolean;
+  }): PromptContextOverview => {
+    const safeTools =
+      params.toolsTokens === null ? 0 : clampNonNegInt(params.toolsTokens);
+    const safePrompt = clampNonNegInt(params.promptTokens);
+    const totalUsed = Math.max(
+      clampNonNegInt(params.totalUsed),
+      safePrompt + safeTools,
+    );
+    const messagesTokens = Math.max(0, totalUsed - safePrompt - safeTools);
+    const freeTokens = Math.max(
+      0,
+      maxTokens - totalUsed - reservedOutputTokens,
+    );
     const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
+    const reservedOutputPct = Math.min(
+      Math.max(0, 100 - usedPct),
+      (reservedOutputTokens / maxTokens) * 100,
+    );
+    const freePct = Math.max(0, 100 - usedPct - reservedOutputPct);
+
     return {
       totalUsed,
       maxTokens,
       usedPct,
-      promptTokens: previewPromptTokens,
-      toolsTokens: null,
-      messagesTokens: 0,
+      freePct,
+      reservedOutputPct,
+      promptTokens: safePrompt,
+      frozenPromptTokens,
+      promptFrozen,
+      deltaMemoryTokens,
+      deltaMemoryEntries,
+      toolsTokens: params.toolsTokens,
+      toolsIncludedInHarnessBase: params.toolsIncludedInHarnessBase,
+      messagesTokens,
+      reservedOutputTokens,
       freeTokens,
-      hasBreakdown: false,
+      hasBreakdown: params.hasBreakdown,
       segments: computeMonochromeBarSegments({
-        promptTokens: previewPromptTokens,
-        toolsTokens: null,
-        messagesTokens: 0,
+        promptTokens: safePrompt,
+        toolsTokens: params.toolsTokens,
+        messagesTokens,
+        reservedOutputTokens,
         totalUsed,
         maxTokens,
       }),
     };
+  };
+
+  if (mode === 'bot') {
+    return buildOverview({
+      totalUsed: compiledPromptTokens,
+      promptTokens: compiledPromptTokens,
+      toolsTokens: null,
+      toolsIncludedInHarnessBase:
+        promptPreview?.tools_included_in_harness_base ?? true,
+      hasBreakdown: false,
+    });
   }
 
   const rawTokens = clampNonNegInt(sessionContext?.tokens);
   const rawPrev = clampNonNegInt(sessionContext?.prev_tokens);
-  const bd = sessionContext?.breakdown;
 
-  // 流式运行期沿用非零快照，绝不闪回 0
+  const bdTools = bd ? clampNonNegInt(bd.system_tools) : 0;
+  const toolsIncludedInHarnessBase =
+    promptPreview?.tools_included_in_harness_base === true || bdTools <= 0;
+  const toolsTokens = toolsIncludedInHarnessBase ? null : bdTools;
+
+  const bdPrompt = bd
+    ? clampNonNegInt(bd.system_prompt) +
+      clampNonNegInt(bd.skills) +
+      clampNonNegInt(bd.memory_files)
+    : 0;
+  const promptTokens =
+    compiledPromptTokens > 0 ? compiledPromptTokens : bdPrompt;
+
+  // 流式运行期沿用非零快照，绝不闪回归零
   if (running) {
     const runningTotal =
       rawPrev > 0
@@ -300,130 +383,29 @@ export function computePromptContextOverview(input: {
     ) {
       return lastNonZeroSnapshot;
     }
-    if (bd) {
-      const bdPrompt =
-        clampNonNegInt(bd.system_prompt) +
-        clampNonNegInt(bd.skills) +
-        clampNonNegInt(bd.memory_files);
-      const promptTokens =
-        previewPromptTokens > 0 && bdPrompt === 0
-          ? previewPromptTokens
-          : bdPrompt;
-      const toolsTokens = clampNonNegInt(bd.system_tools);
-      const messagesTokens = clampNonNegInt(bd.messages);
-      const totalUsed = Math.max(
-        runningTotal,
-        promptTokens + toolsTokens + messagesTokens,
-      );
-      const freeTokens = windowOverriddenByCatalog
-        ? Math.max(0, maxTokens - totalUsed)
-        : clampNonNegInt(bd.free_space);
-      const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
-      return {
-        totalUsed,
-        maxTokens,
-        usedPct,
-        promptTokens,
-        toolsTokens,
-        messagesTokens,
-        freeTokens,
-        hasBreakdown: true,
-        segments: computeMonochromeBarSegments({
-          promptTokens,
-          toolsTokens,
-          messagesTokens,
-          totalUsed,
-          maxTokens,
-        }),
-      };
-    }
-    if (lastNonZeroSnapshot && lastNonZeroSnapshot.hasBreakdown) {
-      return {
-        ...lastNonZeroSnapshot,
-        totalUsed: runningTotal || lastNonZeroSnapshot.totalUsed,
-      };
-    }
-    const totalUsed = Math.max(runningTotal, previewPromptTokens);
-    const messagesTokens = Math.max(0, totalUsed - previewPromptTokens);
-    const freeTokens = Math.max(0, maxTokens - totalUsed);
-    const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
-    return {
-      totalUsed,
-      maxTokens,
-      usedPct,
-      promptTokens: previewPromptTokens,
-      toolsTokens: null,
-      messagesTokens,
-      freeTokens,
-      hasBreakdown: false,
-      segments: computeMonochromeBarSegments({
-        promptTokens: previewPromptTokens,
-        toolsTokens: null,
-        messagesTokens,
-        totalUsed,
-        maxTokens,
-      }),
-    };
-  }
-
-  if (bd) {
-    const bdPrompt =
-      clampNonNegInt(bd.system_prompt) +
-      clampNonNegInt(bd.skills) +
-      clampNonNegInt(bd.memory_files);
-    const promptTokens =
-      previewPromptTokens > 0 && bdPrompt === 0
-        ? previewPromptTokens
-        : bdPrompt;
-    const toolsTokens = clampNonNegInt(bd.system_tools);
-    const messagesTokens = clampNonNegInt(bd.messages);
-    const breakdownSum = promptTokens + toolsTokens + messagesTokens;
-    const totalUsed = rawTokens > 0 ? rawTokens : breakdownSum;
-    const freeTokens = windowOverriddenByCatalog
-      ? Math.max(0, maxTokens - totalUsed)
-      : clampNonNegInt(bd.free_space);
-    const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
-    return {
-      totalUsed,
-      maxTokens,
-      usedPct,
+    const breakdownSum =
+      promptTokens + (toolsTokens ?? 0) + clampNonNegInt(bd?.messages);
+    return buildOverview({
+      totalUsed: Math.max(runningTotal, bd ? breakdownSum : promptTokens),
       promptTokens,
       toolsTokens,
-      messagesTokens,
-      freeTokens,
-      hasBreakdown: true,
-      segments: computeMonochromeBarSegments({
-        promptTokens,
-        toolsTokens,
-        messagesTokens,
-        totalUsed,
-        maxTokens,
-      }),
-    };
+      toolsIncludedInHarnessBase,
+      hasBreakdown: Boolean(bd),
+    });
   }
 
-  // 无 breakdown 时诚实呈现已知总 Token 与提示词实测值，绝不编造工具定义数值
-  const totalUsed = rawTokens > 0 ? rawTokens : previewPromptTokens;
-  const messagesTokens = Math.max(0, totalUsed - previewPromptTokens);
-  const freeTokens = Math.max(0, maxTokens - totalUsed);
-  const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
-  return {
+  const breakdownSum =
+    promptTokens + (toolsTokens ?? 0) + clampNonNegInt(bd?.messages);
+  const totalUsed =
+    rawTokens > 0 ? rawTokens : bd ? breakdownSum : promptTokens;
+
+  return buildOverview({
     totalUsed,
-    maxTokens,
-    usedPct,
-    promptTokens: previewPromptTokens,
-    toolsTokens: null,
-    messagesTokens,
-    freeTokens,
-    hasBreakdown: false,
-    segments: computeMonochromeBarSegments({
-      promptTokens: previewPromptTokens,
-      toolsTokens: null,
-      messagesTokens,
-      totalUsed,
-      maxTokens,
-    }),
-  };
+    promptTokens,
+    toolsTokens,
+    toolsIncludedInHarnessBase,
+    hasBreakdown: Boolean(bd),
+  });
 }
 
 /**

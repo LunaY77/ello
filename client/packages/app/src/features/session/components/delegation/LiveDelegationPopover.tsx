@@ -13,6 +13,7 @@ import {
   formatDelegationElapsed,
   formatSubWorkerCount,
   isAllDelegationsCompleted,
+  localizeDelegationActivity,
   normalizeDelegationStatus,
   partitionDelegations,
   stripLeadingAtPrefix,
@@ -113,7 +114,7 @@ export function LiveDelegationPopover({
   onClearCompleted,
   className,
 }: LiveDelegationPopoverProps) {
-  const { t } = useChromeI18n();
+  const { t, locale } = useChromeI18n();
   const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
   const lastScrolledSeqRef = useRef(0);
 
@@ -172,7 +173,11 @@ export function LiveDelegationPopover({
     const pureName =
       stripLeadingAtPrefix(item.botName) || t('delegation.teammateFallback');
     const elapsedText = formatDelegationElapsed(item.elapsedSeconds);
-    const subWorkerText = formatSubWorkerCount(item.subWorkerCount);
+    const subWorkerText = formatSubWorkerCount(item.subWorkerCount, locale);
+    const activityText = localizeDelegationActivity(
+      item.currentActivity,
+      locale,
+    );
     const isHighlighted = flatIndex === highlightedIndex;
     const isOpenInWorkbench = Boolean(openSessionIds?.has(item.sessionId));
     const isCompleted = status === 'completed';
@@ -278,7 +283,7 @@ export function LiveDelegationPopover({
               <span
                 className={cn('min-w-0 shrink truncate', activityToneClass)}
               >
-                {item.currentActivity}
+                {activityText}
               </span>
               <span aria-hidden="true" className="shrink-0">
                 ·

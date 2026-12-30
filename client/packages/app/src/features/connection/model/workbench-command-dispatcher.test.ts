@@ -657,4 +657,33 @@ describe('dispatchUINavigate (ello open gentle desktop navigation)', () => {
     expect(expired.ackStatus).toBe('ignored');
     expect(getOverlaysState().deck).toBeNull();
   });
+
+  it('forwards allowed_local_root from ui.navigate into BrowserTab and derives a non-empty fallback title', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Alpha');
+
+    const res = dispatchUINavigate(
+      {
+        request_id: 'nav_local_html_root',
+        target_type: 'url',
+        target_id:
+          'file:///Users/dev/.ello/bots/bot_alpha/workspace/report.html',
+        url: 'file:///Users/dev/.ello/bots/bot_alpha/workspace/report.html',
+        bot_id: 'bot_alpha',
+        session_id: 'sess_preview_1',
+        allowed_local_root: '/Users/dev/.ello/bots/bot_alpha/workspace',
+        focus: true,
+        at: '2026-12-26T12:00:08.000Z',
+      },
+      { currentPathname: '/b/bot_alpha', now: () => fixedNow },
+    );
+
+    expect(res.applied).toBe(true);
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')];
+    const browserTabs = selectSpaceTabsByKind(space, 'browser');
+    expect(browserTabs).toHaveLength(1);
+    expect(browserTabs[0]?.allowedLocalRoot).toBe(
+      '/Users/dev/.ello/bots/bot_alpha/workspace',
+    );
+    expect(browserTabs[0]?.title).toBe('report.html');
+  });
 });

@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import { toast } from 'sonner';
 
@@ -506,6 +507,8 @@ export interface SessionComposerProps {
     seq?: number;
     snippet?: string;
   } | null;
+  /** 嵌入输入框外框顶部的 Docked Rim 停靠槽（如待批准命令安全卡、委派监工条）。 */
+  dockedTopSlot?: ReactNode;
   /** 交出一条消息，附带保序结构化 `segments[]`、投递策略与代码批注 ID。 */
   onSubmit: (
     text: string,
@@ -543,6 +546,7 @@ export function SessionComposer({
   initialError = null,
   emptyProjectsOverride = false,
   editingBanner = null,
+  dockedTopSlot,
   onStop,
   onPermissionChange,
   btwAnchor = null,
@@ -2320,6 +2324,7 @@ export function SessionComposer({
         focusModality={focusModality}
         dragging={dragging}
         disabled={disabled}
+        dockedTopSlot={dockedTopSlot}
         onPointerDownCapture={() => {
           setFocusModality('pointer');
         }}

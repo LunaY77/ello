@@ -249,7 +249,107 @@ function pushText(segments: UserMessageSegment[], chunk: string): void {
 }
 
 /**
+ * 检测从行首开始的围栏代码块（```` ``` ```` 或 `~~~`），返回围栏结束后的偏移位置；
+ * 若当前位置非围栏起点则返回 `-1`。围栏内全部文本免于 `#file` / `@bot` / `/cmd` / `$skill` 芯片拆解。
+ */
+function skipFencedCodeBlock(text: string, lineStart: number): number {
+  let idx = lineStart;
+  let spaces = 0;
+  while (idx < text.length && text[idx] === ' ' && spaces < 3) {
+    idx += 1;
+    spaces += 1;
+  }
+  const fenceChar = text[idx];
+  if (fenceChar !== '`' && fenceChar !== '~') return -1;
+  let fenceLen = 0;
+  while (idx + fenceLen < text.length && text[idx + fenceLen] === fenceChar) {
+    fenceLen += 1;
+  }
+  if (fenceLen < 3) return -1;
+
+  // 围栏信息串行（反引号围栏信息串内不可包含反引号）
+  let pos = idx + fenceLen;
+  while (pos < text.length && text[pos] !== '\n') {
+    if (fenceChar === '`' && text[pos] === '`') return -1;
+    pos += 1;
+  }
+  if (pos >= text.length) return text.length;
+  pos += 1; // 跳过首行换行符
+
+  // 扫描直至匹配闭合围栏行或文本末尾
+  while (pos < text.length) {
+    let linePos = pos;
+    let leadSpaces = 0;
+    while (linePos < text.length && text[linePos] === ' ' && leadSpaces < 3) {
+      linePos += 1;
+      leadSpaces += 1;
+    }
+    let closeLen = 0;
+    while (
+      linePos + closeLen < text.length &&
+      text[linePos + closeLen] === fenceChar
+    ) {
+      closeLen += 1;
+    }
+    let afterClose = linePos + closeLen;
+    while (
+      afterClose < text.length &&
+      (text[afterClose] === ' ' || text[afterClose] === '\t')
+    ) {
+      afterClose += 1;
+    }
+    if (
+      closeLen >= fenceLen &&
+      (afterClose >= text.length ||
+        text[afterClose] === '\n' ||
+        text[afterClose] === '\r')
+    ) {
+      if (text[afterClose] === '\r' && text[afterClose + 1] === '\n') {
+        return afterClose + 2;
+      }
+      return afterClose < text.length ? afterClose + 1 : text.length;
+    }
+    while (pos < text.length && text[pos] !== '\n') {
+      pos += 1;
+    }
+    if (pos < text.length) pos += 1;
+  }
+  return text.length;
+}
+
+/**
+ * 跳过行内反引号代码跨度（支持单/多反引号 `` `...` `` / `` ``...`` ``），
+ * 确保 `` `#toggle-btn` ``、`` `@bot` `` 等代码字面量绝不被误拆为芯片。
+ */
+function skipInlineCodeSpan(text: string, start: number): number {
+  let tickLen = 0;
+  while (start + tickLen < text.length && text[start + tickLen] === '`') {
+    tickLen += 1;
+  }
+  if (tickLen === 0) return start + 1;
+
+  let pos = start + tickLen;
+  while (pos < text.length) {
+    if (text[pos] === '`') {
+      let runLen = 0;
+      while (pos + runLen < text.length && text[pos + runLen] === '`') {
+        runLen += 1;
+      }
+      if (runLen === tickLen) {
+        return pos + runLen;
+      }
+      pos += runLen;
+      continue;
+    }
+    pos += 1;
+  }
+  // 未闭合的反引号序列仅按字面跳过起点反引号本身
+  return start + tickLen;
+}
+
+/**
  * 将已发送的用户消息纯文本解析为结构化文本与行内胶囊片段。
+ * 严格跳过多行围栏代码块与行内反引号代码跨度，避免代码字面量（如 `` `#toggle-btn` ``）被误拆为芯片；
  * 当文本不包含合法 token 时返回单条 text 片段，零额外开销。
  */
 export function parseUserMessageTokens(
@@ -272,7 +372,23 @@ export function parseUserMessageTokens(
   let plainStart = 0;
 
   while (cursor < text.length) {
+    // 1. 行首多行围栏代码块整体跳过（```` ```...``` ```` / `~~~...~~~`）
+    if (cursor === 0 || text[cursor - 1] === '\n') {
+      const fenceEnd = skipFencedCodeBlock(text, cursor);
+      if (fenceEnd > cursor) {
+        cursor = fenceEnd;
+        continue;
+      }
+    }
+
     const ch = text[cursor];
+
+    // 2. 行内反引号代码跨度整体跳过（`` `...` `` / `` ``...`` ``）
+    if (ch === '`') {
+      cursor = skipInlineCodeSpan(text, cursor);
+      continue;
+    }
+
     if (
       (ch === '@' || ch === '/' || ch === '$' || ch === '#') &&
       isValidBoundary(text, cursor)

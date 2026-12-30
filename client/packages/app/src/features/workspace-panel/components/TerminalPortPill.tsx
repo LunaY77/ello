@@ -20,6 +20,8 @@ export interface TerminalPortPillProps {
   portsOverride?: readonly ActiveLocalPort[];
   /** 轮询间隔（毫秒），默认 5000ms。 */
   pollIntervalMs?: number;
+  /** 是否内联嵌入 `36px` 终端单行面板头（无独立边框行，避免与 Tab 栏/路径栏叠罗汉）。 */
+  inline?: boolean;
   className?: string;
 }
 
@@ -111,6 +113,7 @@ export function TerminalPortPill({
   onOpenPreview,
   portsOverride,
   pollIntervalMs = 5_000,
+  inline = false,
   className,
 }: TerminalPortPillProps) {
   const { pick } = useI18n();
@@ -150,8 +153,11 @@ export function TerminalPortPill({
   return (
     <div
       data-testid="terminal-port-pills"
+      data-inline={inline ? 'true' : undefined}
       className={cn(
-        'flex [scrollbar-width:none] flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2.5 py-1 [&::-webkit-scrollbar]:hidden',
+        inline
+          ? 'flex [scrollbar-width:none] flex-nowrap items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden'
+          : 'flex [scrollbar-width:none] flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2.5 py-1 [&::-webkit-scrollbar]:hidden',
         className,
       )}
     >
@@ -165,7 +171,12 @@ export function TerminalPortPill({
             onClick={() => {
               onOpenPreview(url);
             }}
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 text-2xs font-medium whitespace-nowrap text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className={cn(
+              'inline-flex shrink-0 cursor-pointer items-center gap-1.5 border text-2xs font-medium whitespace-nowrap transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              inline
+                ? 'h-6 rounded-sm border-success/30 bg-success/10 px-2 text-success hover:bg-success/15'
+                : 'h-6 rounded-full border-border bg-secondary/70 px-2.5 text-foreground hover:bg-accent',
+            )}
           >
             <span
               aria-hidden
@@ -174,10 +185,18 @@ export function TerminalPortPill({
             <span className="font-mono tabular-nums">
               localhost:{entry.port}
             </span>
-            <span aria-hidden className="text-muted-foreground">
+            <span
+              aria-hidden
+              className={inline ? 'text-success/70' : 'text-muted-foreground'}
+            >
               ·
             </span>
-            <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+            <span
+              className={cn(
+                'inline-flex items-center gap-0.5',
+                inline ? 'text-success' : 'text-muted-foreground',
+              )}
+            >
               {pick({ zh: '右分屏预览', en: 'Preview right' })}
               <ArrowUpRight aria-hidden className="size-3" />
             </span>

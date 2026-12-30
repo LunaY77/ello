@@ -340,7 +340,9 @@ describe('Transcript', () => {
 
     const { unmount } = show(records, { noiseLevel: 'hide_successful' });
     expect(screen.queryByText('README.md')).toBeNull();
-    expect(screen.getByText(/已隐藏 1 步常规过程/)).toBeInTheDocument();
+    expect(
+      screen.getByTestId('process-trace-expand-summary'),
+    ).toHaveTextContent(/已完成 \d+ 步操作/);
     expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(

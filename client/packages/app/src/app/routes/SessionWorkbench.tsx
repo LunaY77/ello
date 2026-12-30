@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
+import { ArrowUpRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type { NewSpaceTabAction } from './SessionTopBarActions';
@@ -53,8 +54,10 @@ import {
   resolveAttachedBackendTerminalId,
   SPLIT_GUTTER_SIZE,
   SplitWorkbenchCanvas,
+  TerminalPortPill,
   TerminalTab,
   usePtyStore,
+  type ActiveLocalPort,
   type LauncherRecentSession,
   type SplitWorkbenchTab,
   type SplitWorkbenchTabRenderContext,
@@ -77,6 +80,7 @@ import {
   useCloseSplitTabRequest,
   useLauncherFocusSeq,
   useSpace,
+  useSpaceStagePreview,
   type SpaceKey,
   type SpacePaneKey,
   type SpaceTab,
@@ -86,6 +90,7 @@ import {
   countPanes,
   createSinglePaneLayout,
   findGroupByTab,
+  isSingleSessionOnly,
   listGroups,
   setActiveTabInGroup,
   type LayoutNode,
@@ -129,6 +134,8 @@ interface PaneContentProps {
   tab: SpaceTab;
   isActive: boolean;
   isMainSession: boolean;
+  /** 外层工作台是否显示了 `36px` 分屏面板头（为 true 时内部 Session/Terminal 隐藏重复顶栏）。 */
+  hasOuterPaneHeader: boolean;
   viewport: ViewportSize;
   botId: string | null;
   activeBot: Pick<
@@ -487,6 +494,7 @@ function SessionWorkbenchPaneContent({
   tab,
   isActive,
   isMainSession,
+  hasOuterPaneHeader,
   viewport,
   botId,
   activeBot,
@@ -565,7 +573,13 @@ function SessionWorkbenchPaneContent({
     case 'home': {
       const targetBotId = tab.botId ?? botId;
       if (homeSessionId) {
-        return <SessionView key={homeSessionId} sessionId={homeSessionId} />;
+        return (
+          <SessionView
+            key={homeSessionId}
+            sessionId={homeSessionId}
+            hideDelegationOriginBar={hasOuterPaneHeader}
+          />
+        );
       }
       return (
         <NewSessionView
@@ -587,7 +601,12 @@ function SessionWorkbenchPaneContent({
         );
       }
       return (
-        <SessionView key={sid} sessionId={sid} isSplitPane={!isMainSession} />
+        <SessionView
+          key={sid}
+          sessionId={sid}
+          isSplitPane={!isMainSession}
+          hideDelegationOriginBar={hasOuterPaneHeader}
+        />
       );
     }
     case 'draft': {
@@ -632,6 +651,7 @@ function SessionWorkbenchPaneContent({
           sessionId={tabContextSessionId}
           worktreeId={tabTerminalWorktreeId}
           keepAlive
+          hideOuterChrome={hasOuterPaneHeader}
           onCloseViewOnly={() => {
             destroyPtyEntriesByPrefix(tid, undefined, {
               preserveBackend: true,
@@ -726,7 +746,7 @@ function SessionWorkbenchPaneContent({
     }
     case 'browser': {
       const btabId = tab.browserTabId ?? tab.id;
-      const effectiveRoot = tab.allowedLocalRoot ?? tabCodeWorktreePath;
+      const effectiveRoot = tab.allowedLocalRoot?.trim() || tabCodeWorktreePath;
       const effectiveUrl =
         tab.url?.trim() ||
         (tab.filePath && effectiveRoot
@@ -954,6 +974,7 @@ export function SessionWorkbench({
   const shell = useShell();
   const queryClient = useQueryClient();
   const space = useSpace(spaceKey);
+  const spaceStagePreview = useSpaceStagePreview(spaceKey);
   const closeSplitTabRequest = useCloseSplitTabRequest();
   const sideChatThreads = useSideChatStore((state) => state.threads);
   const [lastActiveSessionBySpace, setLastActiveSessionBySpace] = useState<
@@ -1261,7 +1282,96 @@ export function SessionWorkbench({
   const terminalWorktreeId =
     codeWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
 
+  const worktreePortsQuery = useWorktreePorts(
+    codeWorktreeId,
+    Boolean(codeWorktreeId),
+  );
+  const activeWorktreePorts = useMemo<readonly ActiveLocalPort[]>(
+    () =>
+      worktreePortsQuery.ports.map((entry) => ({
+        port: entry.port,
+        host: entry.host || 'localhost',
+        url: entry.url,
+        label: entry.process_name,
+      })),
+    [worktreePortsQuery.ports],
+  );
+
   useRunEndedTreeInvalidation(contextSessionId, codeWorktreeId);
+
+  const openBrowserUrlInSplit = useCallback(
+    (url: string, targetTitle?: string) => {
+      if (!botId) return;
+      getWorkbenchActions().openToolTab(
+        botId,
+        {
+          kind: 'browser',
+          title: targetTitle || formatCompactHost(url) || url,
+          url,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: codeWorktreeId ?? undefined,
+          reuseOrigin: true,
+        },
+        'secondary',
+      );
+    },
+    [botId, codeWorktreeId, contextSessionId],
+  );
+
+  const persistentPreviewReady = useMemo(() => {
+    const firstPort = activeWorktreePorts[0];
+    if (firstPort) {
+      const portUrl =
+        firstPort.url ??
+        `http://${firstPort.host || 'localhost'}:${String(firstPort.port)}`;
+      return {
+        label: pick({
+          zh: `预览就绪 :${String(firstPort.port)}`,
+          en: `Preview ready :${String(firstPort.port)}`,
+        }),
+        url: portUrl,
+        onOpen: () => {
+          openBrowserUrlInSplit(portUrl);
+        },
+      };
+    }
+
+    if (spaceStagePreview) {
+      const stagedTab = resolvedSpaceTabsById[spaceStagePreview.tabId];
+      const portMatch = stagedTab?.url?.match(/:(\d{2,5})(?:\/|$)/);
+      const suffix = portMatch?.[1]
+        ? ` :${portMatch[1]}`
+        : spaceStagePreview.targetLabel
+          ? ` · ${spaceStagePreview.targetLabel}`
+          : '';
+      return {
+        label: pick({
+          zh: `预览就绪${suffix}`,
+          en: `Preview ready${suffix}`,
+        }),
+        url: stagedTab?.url,
+        onOpen: () => {
+          if (stagedTab?.url) {
+            openBrowserUrlInSplit(stagedTab.url, stagedTab.title);
+            return;
+          }
+          if (stagedTab && botId) {
+            getWorkbenchActions().selectSpaceTab(spaceKey, stagedTab.id);
+          }
+        },
+      };
+    }
+
+    return null;
+  }, [
+    activeWorktreePorts,
+    botId,
+    openBrowserUrlInSplit,
+    pick,
+    resolvedSpaceTabsById,
+    spaceKey,
+    spaceStagePreview,
+  ]);
 
   const handleBindWorktree = useCallback(() => {
     const triggers = document.querySelectorAll<HTMLElement>(
@@ -1295,20 +1405,89 @@ export function SessionWorkbench({
           .trim();
         const resolvedBotAvatar =
           spaceTab.botAvatar ?? matchedBot?.avatar_ref ?? null;
+
+        const tabSessionId =
+          spaceTab.kind === 'session'
+            ? (spaceTab.sessionId ?? null)
+            : spaceTab.kind === 'home'
+              ? homeSessionId
+              : null;
+        const tabSessionData = tabSessionId
+          ? (queryClient.getQueryData<Session>(
+              queryKeys.session(tabSessionId),
+            ) ??
+            (contextSession?.id === tabSessionId ? contextSession : undefined))
+          : undefined;
+        const parentSid = tabSessionData?.parent_session_id ?? null;
+        const parentSessionData = parentSid
+          ? (queryClient.getQueryData<Session>(queryKeys.session(parentSid)) ??
+            botRecentSessions.find((s) => s.id === parentSid))
+          : undefined;
+        const delegationParent = parentSid
+          ? {
+              label: pick({
+                zh: `来自 ${parentSessionData?.title.trim() || '父会话'}`,
+                en: `From ${parentSessionData?.title.trim() || 'parent'}`,
+              }),
+              onNavigate: () => {
+                navigate(parentSid);
+              },
+            }
+          : undefined;
+
+        const tabWorktree =
+          (spaceTab.worktreeId
+            ? bootstrapWorktrees.find((wt) => wt.id === spaceTab.worktreeId)
+            : undefined) ??
+          (terminalWorktreeId
+            ? bootstrapWorktrees.find((wt) => wt.id === terminalWorktreeId)
+            : undefined) ??
+          bootstrapWorktrees[0];
+        const terminalBranch = tabWorktree?.branch.trim() || '';
+        const terminalCwd = tabWorktree?.path || undefined;
+        const rawTitle = spaceTab.title.trim();
+        const isDefaultTerminalTitle =
+          !rawTitle ||
+          rawTitle === 'Terminal' ||
+          rawTitle === '终端' ||
+          rawTitle === t('launcher.actionTerminal') ||
+          rawTitle === t('panel.tabTerminal');
+        const resolvedTitle =
+          kind === 'terminal'
+            ? isDefaultTerminalTitle
+              ? terminalBranch
+                ? `zsh · ${terminalBranch}`
+                : 'zsh'
+              : rawTitle
+            : rawTitle ||
+              (kind === 'launcher'
+                ? t('launcher.newTab')
+                : kind === 'btw'
+                  ? pick({ zh: '旁问', en: 'Side question' })
+                  : kind === 'browser'
+                    ? pick({ zh: '浏览器', en: 'Browser' })
+                    : pick({ zh: '会话', en: 'Conversation' }));
+
+        const terminalHeaderActions =
+          kind === 'terminal' ? (
+            <TerminalPortPill
+              inline
+              worktreeId={tabWorktree?.id ?? terminalWorktreeId}
+              portsOverride={
+                (tabWorktree?.id ?? terminalWorktreeId) === codeWorktreeId
+                  ? activeWorktreePorts
+                  : undefined
+              }
+              onOpenPreview={(url) => {
+                openBrowserUrlInSplit(url);
+              }}
+            />
+          ) : undefined;
+
         result[tabId] = {
           id: tabId,
           kind,
-          title:
-            spaceTab.title.trim() ||
-            (kind === 'launcher'
-              ? t('launcher.newTab')
-              : kind === 'btw'
-                ? pick({ zh: '旁问', en: 'Side question' })
-                : kind === 'terminal'
-                  ? pick({ zh: '终端', en: 'Terminal' })
-                  : kind === 'browser'
-                    ? pick({ zh: '浏览器', en: 'Browser' })
-                    : pick({ zh: '会话', en: 'Conversation' })),
+          title: resolvedTitle,
           ...(kind === 'compare_session'
             ? resolvedBotName
               ? { badge: resolvedBotName }
@@ -1330,18 +1509,35 @@ export function SessionWorkbench({
             spaceTab.kind === 'fork'
               ? sideThread?.status === 'awaiting_approval'
               : false,
+          delegationParent,
+          previewReady:
+            isMain && persistentPreviewReady
+              ? persistentPreviewReady
+              : undefined,
+          headerTooltip: kind === 'terminal' ? terminalCwd : undefined,
+          headerActions: terminalHeaderActions,
         };
       }
     }
     return result;
   }, [
     activeSessionLayout,
+    activeWorktreePorts,
+    bootstrapWorktrees,
+    botRecentSessions,
     bots,
+    codeWorktreeId,
+    contextSession,
+    homeSessionId,
+    openBrowserUrlInSplit,
+    persistentPreviewReady,
     pick,
     protectedSessionTabId,
+    queryClient,
     resolvedSpaceTabsById,
     sideChatThreads,
     t,
+    terminalWorktreeId,
   ]);
 
   const handleLayoutChange = useCallback(
@@ -1542,6 +1738,12 @@ export function SessionWorkbench({
     [activeSessionKey, botId, t],
   );
 
+  const isSplit = countPanes(activeSessionLayout) > 1;
+  const hasOuterPaneHeader = !isSingleSessionOnly(activeSessionLayout);
+  const initialFocusedGroupId =
+    space?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
+  const launcherFocusSeq = useLauncherFocusSeq();
+
   const renderTabContent = useCallback(
     (tab: SplitWorkbenchTab, ctx: SplitWorkbenchTabRenderContext) => {
       const spaceTab = resolvedSpaceTabsById[tab.id];
@@ -1553,6 +1755,7 @@ export function SessionWorkbench({
           tab={spaceTab}
           isActive={ctx.isActive}
           isMainSession={tab.id === protectedSessionTabId}
+          hasOuterPaneHeader={hasOuterPaneHeader}
           viewport={ctx.viewport}
           botId={botId}
           activeBot={activeBotEntity}
@@ -1585,6 +1788,7 @@ export function SessionWorkbench({
       companionDraftKey,
       contextSessionId,
       handleBindWorktree,
+      hasOuterPaneHeader,
       homeSessionId,
       onCreateTab,
       protectedSessionTabId,
@@ -1594,19 +1798,31 @@ export function SessionWorkbench({
     ],
   );
 
-  const isSplit = countPanes(activeSessionLayout) > 1;
-  const initialFocusedGroupId =
-    space?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
-  const launcherFocusSeq = useLauncherFocusSeq();
-
   return (
     <div
       data-testid="session-workbench"
       data-space-key={spaceKey}
       data-session-key={activeSessionKey}
       data-split={isSplit ? 'true' : 'false'}
-      className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-floor"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
+      {!hasOuterPaneHeader && persistentPreviewReady ? (
+        <button
+          type="button"
+          data-testid="session-persistent-preview-ready"
+          onClick={persistentPreviewReady.onOpen}
+          className="ello-press absolute top-2.5 right-4 z-10 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-card/95 px-2.5 text-2xs font-medium text-success shadow-xs transition-colors hover:bg-success/10 focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-success"
+          />
+          <span className="font-mono tabular-nums">
+            {persistentPreviewReady.label}
+          </span>
+          <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
+        </button>
+      ) : null}
       <SplitWorkbenchCanvas
         key={`${spaceKey}:${activeSessionKey}`}
         layout={activeSessionLayout}

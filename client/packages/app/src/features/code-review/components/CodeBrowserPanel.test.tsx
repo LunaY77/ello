@@ -714,4 +714,156 @@ describe('CodeBrowserPanel', () => {
       },
     ]);
   });
+
+  it('auto-switches from clean uncommitted tree to branch diff (base...HEAD) and exposes 3-scope switcher', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/git/status')) {
+        return new Response(
+          JSON.stringify({
+            worktree_id: SEED_WORKTREE_IDS.elloMain,
+            branch: 'feat/demo',
+            ahead: 2,
+            behind: 0,
+            staged: [],
+            unstaged: [],
+            untracked: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/git/diff')) {
+        const parsed = new URL(url, 'http://127.0.0.1');
+        const scope = parsed.searchParams.get('scope') ?? 'uncommitted';
+        if (scope === 'branch') {
+          return new Response(
+            JSON.stringify({
+              worktree_id: SEED_WORKTREE_IDS.elloMain,
+              scope: 'branch',
+              base_ref: 'dev',
+              files: [
+                {
+                  path: SAMPLE_FILE,
+                  status: 'modified',
+                  added: 2,
+                  deleted: 1,
+                  is_binary: false,
+                  hunks: [
+                    {
+                      old_start: 1,
+                      old_count: 1,
+                      new_start: 1,
+                      new_count: 2,
+                      header: '@@ -1,1 +1,2 @@',
+                      lines: [
+                        { kind: 'del', old_line: 1, text: 'old_val = 1' },
+                        { kind: 'add', new_line: 1, text: 'new_val = 2' },
+                        { kind: 'add', new_line: 2, text: 'extra = 3' },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              total_added: 2,
+              total_deleted: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            worktree_id: SEED_WORKTREE_IDS.elloMain,
+            scope,
+            base_ref: 'dev',
+            files: [],
+            total_added: 0,
+            total_deleted: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!origFetch) {
+        throw new Error('missing origFetch');
+      }
+      return origFetch(input, init);
+    };
+
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="diff"
+      />,
+      { shell },
+    );
+
+    const panel = await screen.findByTestId('code-browser-panel');
+    await waitFor(() => {
+      expect(panel).toHaveAttribute('data-diff-scope', 'branch');
+    });
+    expect(screen.getByTestId('diff-scope-branch')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId('diff-scope-branch')).toHaveTextContent(
+      '分支累计 (dev...HEAD)',
+    );
+
+    // User can explicitly switch to latest_turn and uncommitted
+    await user.click(screen.getByTestId('diff-scope-latest_turn'));
+    expect(panel).toHaveAttribute('data-diff-scope', 'latest_turn');
+    await user.click(screen.getByTestId('diff-scope-uncommitted'));
+    expect(panel).toHaveAttribute('data-diff-scope', 'uncommitted');
+  });
+
+  it('auto-collapses permanent file tree below 560px into a compact top-bar file dropdown selector', async () => {
+    const user = userEvent.setup();
+    const onNavigateFile = vi.fn();
+    getWorkbenchActions().setCodeTreeOpen(true);
+
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        panelWidthOverride={520}
+        onNavigateFile={onNavigateFile}
+      />,
+    );
+
+    const panel = await screen.findByTestId('code-browser-panel');
+    expect(panel).toHaveAttribute('data-compact-pane', 'true');
+    // Left permanent tree drawer is hidden under <560px
+    expect(screen.queryByRole('navigation', { name: '工作区' })).toBeNull();
+
+    const trigger = screen.getByTestId('code-compact-file-dropdown-trigger');
+    await user.click(trigger);
+    const dropdown = await screen.findByTestId('code-compact-file-dropdown');
+    const options = within(dropdown).getAllByTestId('code-compact-file-option');
+    expect(options.length).toBeGreaterThan(0);
+
+    const targetOption =
+      options.find((el) => el.getAttribute('data-file-path') !== SAMPLE_FILE) ??
+      options[0];
+    if (!targetOption) {
+      throw new Error('expected at least one compact file option');
+    }
+    const targetPath = targetOption.getAttribute('data-file-path');
+    await user.click(targetOption);
+
+    expect(onNavigateFile).toHaveBeenCalledWith(targetPath);
+    await waitFor(() => {
+      expect(screen.queryByTestId('code-compact-file-dropdown')).toBeNull();
+    });
+  });
 });

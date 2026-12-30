@@ -513,3 +513,70 @@ export const WorstCaseNarrow360px: Story = {
     ),
   },
 };
+
+export const AwaitingApprovalPaused: Story = {
+  args: {
+    sessionId: 'sess-story-tl-awaiting',
+    timelineKey: 'run:story-awaiting:0',
+    awaitingApproval: true,
+    awaitingApprovalSince: new Date(Date.now() - 85_000).toISOString(),
+    model: buildTimelineModel(
+      [
+        {
+          kind: 'tool',
+          tool: tool('aw-read-1', {
+            name: 'Read',
+            title: 'Read',
+            subject: 'package.json',
+            category: 'read',
+          }),
+        },
+        {
+          kind: 'tool',
+          tool: tool('aw-cmd-1', {
+            subject: 'pnpm --filter @ello/app build',
+            status: 'running',
+            exitCode: null,
+          }),
+        },
+      ],
+      {
+        live: true,
+        durationMs: null,
+        hasFinalAnswer: false,
+      },
+    ),
+  },
+};
+
+export const HideSuccessfulFolded: Story = {
+  args: {
+    sessionId: 'sess-story-tl-hide-ok',
+    timelineKey: 'run:story-hide-ok:0',
+    noiseLevel: 'hide_successful',
+    model: buildTimelineModel(
+      [
+        {
+          kind: 'tool',
+          tool: tool('hs-1', {
+            name: 'Read',
+            title: 'Read',
+            subject: 'src/app.tsx',
+            category: 'read',
+          }),
+        },
+        {
+          kind: 'tool',
+          tool: tool('hs-2', {
+            subject: 'pnpm typecheck',
+          }),
+        },
+      ],
+      {
+        live: false,
+        durationMs: 6_400,
+        hasFinalAnswer: true,
+      },
+    ),
+  },
+};

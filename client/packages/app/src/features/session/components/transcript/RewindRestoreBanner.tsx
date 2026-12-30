@@ -9,39 +9,54 @@ export interface RewindRestoreBannerProps {
   receipt: RewindReceipt;
   restoring?: boolean;
   error?: string | null;
+  /** 是否直接嵌入对话截断流内部（内联时取消外层左右 `px-9` 避免双重缩进）。 */
+  inline?: boolean;
   /** 仅传递 `rewindId` 触发服务端原子恢复，绝不传回 records 数组。 */
   onRestore: (rewindId: string) => void;
   onDismiss: () => void;
 }
 
-/** 对话顶部的服务端原子 Restore 撤销条：仅持 `rewindId`，刷新与重进也可安全撤回。 */
+/** 对话截断处的服务端持久化 Restore 恢复条：仅持 `rewindId`，切换页面或刷新窗口均可安全撤回。 */
 export function RewindRestoreBanner({
   receipt,
   restoring = false,
   error = null,
+  inline = false,
   onRestore,
   onDismiss,
 }: RewindRestoreBannerProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+
+  const summaryText = pick({
+    zh: `已回溯至此节点（暂存了被撤回的 ${receipt.discardedCount} 轮对话）`,
+    en: `Rewound to this checkpoint (${receipt.discardedCount} turns stashed)`,
+  });
 
   return (
     <div
       role="region"
       aria-label={t('rewind.restore')}
+      data-testid="rewind-restore-banner"
       data-rewind-id={receipt.rewindId}
-      className="shrink-0 border-b border-border bg-secondary/50 px-6 py-2"
+      className={
+        inline
+          ? 'mt-4 w-full shrink-0'
+          : 'shrink-0 px-9 py-1.5 @max-[440px]:px-3 @max-[401px]:px-2'
+      }
     >
-      <div className="mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-2 text-foreground">
+      <div
+        className={
+          inline
+            ? 'flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-sm border border-border bg-paper-inset px-3.5 py-2 text-xs'
+            : 'mx-auto flex w-full max-w-[clamp(760px,64vw,960px)] flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-sm border border-border bg-paper-inset px-3.5 py-2 text-xs'
+        }
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
           <RotateCcw
             aria-hidden
             className="size-3.5 shrink-0 text-muted-foreground"
           />
-          <span className="truncate font-medium">
-            {receipt.diskChangesKept
-              ? t('rewind.bannerKept', { count: receipt.discardedCount })
-              : t('rewind.bannerReverted', { count: receipt.discardedCount })}
-          </span>
+          <span className="truncate">{summaryText}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -49,6 +64,7 @@ export function RewindRestoreBanner({
             type="button"
             variant="outline"
             size="xs"
+            data-testid="rewind-restore-btn"
             disabled={restoring}
             onClick={() => {
               onRestore(receipt.rewindId);
@@ -57,18 +73,24 @@ export function RewindRestoreBanner({
           >
             <RotateCcw aria-hidden className="size-3" />
             <span>
-              {restoring ? t('rewind.restoring') : t('rewind.restore')}
+              {restoring
+                ? t('rewind.restoring')
+                : pick({ zh: '恢复对话', en: 'Restore' })}
             </span>
           </Button>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
+            data-testid="rewind-dismiss-btn"
             aria-label={t('rewind.dismissBanner')}
             disabled={restoring}
             onClick={onDismiss}
-            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
-            <X aria-hidden className="size-3.5" />
-          </button>
+            <X aria-hidden className="size-3" />
+            <span>{pick({ zh: '确认丢弃', en: 'Discard' })}</span>
+          </Button>
         </div>
 
         {error && (

@@ -75,6 +75,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
   tool,
   alignWithGroup = false,
   showChevronSlot = false,
+  pausedForApproval = false,
 }: {
   sessionId: string;
   tool: TimelineToolEntry;
@@ -82,6 +83,8 @@ export const TimelineToolRow = memo(function TimelineToolRow({
   alignWithGroup?: boolean;
   /** 是否显示左侧 Chevron 占位槽。 */
   showChevronSlot?: boolean;
+  /** 当前会话正在等待用户审批高危命令时为 true：停止蓝色旋转动画并显示静态琥珀挂起态。 */
+  pausedForApproval?: boolean;
 }) {
   const { locale } = useI18n();
   const bodyId = useId();
@@ -107,7 +110,8 @@ export const TimelineToolRow = memo(function TimelineToolRow({
     (stored ?? defaultPersistedToolExpanded(view));
 
   const Icon = resolveToolIcon(tool.name, tool.category);
-  const isRunning = tool.status === 'running';
+  const isRunning = tool.status === 'running' && !pausedForApproval;
+  const isAwaitingApproval = tool.status === 'running' && pausedForApproval;
   const isFailed = tool.failed;
   const hasDiff =
     (tool.diffAdded !== null && tool.diffAdded > 0) ||
@@ -128,17 +132,26 @@ export const TimelineToolRow = memo(function TimelineToolRow({
         ) : (
           <span aria-hidden="true" className="size-[11px] shrink-0" />
         ))}
-      <Icon
-        aria-hidden="true"
-        className={cn(
-          'size-[13px] shrink-0',
-          isRunning
-            ? 'text-running'
-            : isFailed
-              ? 'text-destructive'
-              : 'text-[var(--tl-decor)]',
-        )}
-      />
+      {isAwaitingApproval ? (
+        <span
+          aria-hidden="true"
+          className="inline-flex size-[13px] shrink-0 items-center justify-center"
+        >
+          <span className="size-1.5 rounded-full bg-warning-dot" />
+        </span>
+      ) : (
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            'size-[13px] shrink-0',
+            isRunning
+              ? 'text-running'
+              : isFailed
+                ? 'text-destructive'
+                : 'text-[var(--tl-decor)]',
+          )}
+        />
+      )}
       <span className="ello-tl-tool-verb">{displayTitle}</span>
       {tool.subject && (
         <span className="ello-tl-tool-subject">{tool.subject}</span>
@@ -159,7 +172,11 @@ export const TimelineToolRow = memo(function TimelineToolRow({
             exit {tool.exitCode}
           </span>
         )}
-        <TimelineToolStatusMeta tool={tool} summary={displaySummary} />
+        <TimelineToolStatusMeta
+          tool={tool}
+          summary={displaySummary}
+          pausedForApproval={pausedForApproval}
+        />
       </span>
     </>
   );
@@ -173,7 +190,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
   return (
     <div
       data-testid="timeline-tool-row"
-      data-tool-outcome={tool.status}
+      data-tool-outcome={isAwaitingApproval ? 'awaiting_approval' : tool.status}
       data-tool-failed={isFailed ? 'true' : 'false'}
       data-chevron-slot={needsChevronSlot ? 'true' : 'false'}
       className="@container w-full max-w-full min-w-0"
@@ -208,11 +225,20 @@ export const TimelineToolRow = memo(function TimelineToolRow({
 function TimelineToolStatusMeta({
   tool,
   summary,
+  pausedForApproval = false,
 }: {
   tool: TimelineToolEntry;
   summary?: string | null;
+  pausedForApproval?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+  if (tool.status === 'running' && pausedForApproval) {
+    return (
+      <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
+        <span>{pick({ zh: '等待批准', en: 'Awaiting approval' })}</span>
+      </span>
+    );
+  }
   if (tool.status === 'running') {
     return (
       <span className="inline-flex items-center gap-1.5">
@@ -259,12 +285,14 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
   sessionId,
   timelineKey,
   group,
+  pausedForApproval = false,
 }: {
   sessionId: string;
   timelineKey: string;
   group: TimelineToolGroup;
+  pausedForApproval?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const groupId = useId();
   const storeKey = `${sessionId}/tl-grp:${timelineKey}:${group.id}`;
   const stored = useExpanded(storeKey);
@@ -306,7 +334,11 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
           aria-hidden="true"
           className={cn(
             'size-[13px] shrink-0',
-            group.runningCount > 0 ? 'text-running' : 'text-[var(--tl-decor)]',
+            group.runningCount > 0
+              ? pausedForApproval
+                ? 'text-warning'
+                : 'text-running'
+              : 'text-[var(--tl-decor)]',
           )}
         />
         <span className="ello-tl-group-title">{title}</span>
@@ -329,12 +361,24 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
               {t('timeline.failedCount', { n: group.failedCount })}
             </span>
           ) : group.runningCount > 0 ? (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="text-[11px] text-muted-foreground">
-                {t('timeline.toolRunning')}
+            pausedForApproval ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-2xs text-muted-foreground">
+                  {pick({ zh: '等待批准', en: 'Awaiting approval' })}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="size-[6px] rounded-full bg-warning-dot"
+                />
               </span>
-              <span aria-hidden="true" className="ello-tl-spinner" />
-            </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-[11px] text-muted-foreground">
+                  {t('timeline.toolRunning')}
+                </span>
+                <span aria-hidden="true" className="ello-tl-spinner" />
+              </span>
+            )
           ) : (
             <Check
               aria-label={t('timeline.toolDone')}
@@ -356,6 +400,7 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
                 sessionId={sessionId}
                 tool={tool}
                 showChevronSlot={groupHasExpandable}
+                pausedForApproval={pausedForApproval}
               />
             ));
           })()}
@@ -371,11 +416,13 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
   timelineKey,
   batch,
   flat = false,
+  pausedForApproval = false,
 }: {
   sessionId: string;
   timelineKey: string;
   batch: TimelineToolBatchNode;
   flat?: boolean;
+  pausedForApproval?: boolean;
 }) {
   const batchHasExpandable = batch.tools.some(isTimelineToolExpandable);
 
@@ -388,6 +435,7 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
             sessionId={sessionId}
             tool={tool}
             showChevronSlot={batchHasExpandable}
+            pausedForApproval={pausedForApproval}
           />
         ))}
       </div>
@@ -403,6 +451,7 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
             sessionId={sessionId}
             timelineKey={timelineKey}
             group={entry}
+            pausedForApproval={pausedForApproval}
           />
         ) : (
           <TimelineToolRow
@@ -411,6 +460,7 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
             tool={entry.tool}
             alignWithGroup={batch.hasGroups}
             showChevronSlot={batch.hasGroups || batchHasExpandable}
+            pausedForApproval={pausedForApproval}
           />
         ),
       )}

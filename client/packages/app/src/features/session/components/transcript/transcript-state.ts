@@ -100,6 +100,8 @@ export interface ResumeBannerOverride {
 interface TranscriptState {
   noiseLevel: ProcessNoiseLevel;
   rewindReceipts: Record<string, RewindReceipt | undefined>;
+  /** 会话级已由用户主动确认丢弃的回溯节点 ID，避免重进前重复弹出同一恢复条。 */
+  dismissedRewindIds: Record<string, string | undefined>;
   replyQuotes: Record<string, ReplyQuote | undefined>;
   /** 按 sessionId + 发送顺序/文本记录用户附带 reply_to_node_id 的引用锚点，支持回跳。 */
   sentReplies: Record<string, Record<string, ReplyQuote>>;
@@ -109,6 +111,7 @@ interface TranscriptState {
   dismissedResumeRuns: Record<string, string | undefined>;
   setNoiseLevel: (level: ProcessNoiseLevel) => void;
   setRewindReceipt: (sessionId: string, receipt: RewindReceipt | null) => void;
+  dismissRewind: (sessionId: string, rewindId: string) => void;
   setReplyQuote: (sessionId: string, quote: ReplyQuote | null) => void;
   recordSentReply: (
     sessionId: string,
@@ -125,8 +128,9 @@ interface TranscriptState {
 }
 
 const initialState = {
-  noiseLevel: 'show_all' as ProcessNoiseLevel,
+  noiseLevel: 'hide_successful' as ProcessNoiseLevel,
   rewindReceipts: {} as Record<string, RewindReceipt | undefined>,
+  dismissedRewindIds: {} as Record<string, string | undefined>,
   replyQuotes: {} as Record<string, ReplyQuote | undefined>,
   sentReplies: {} as Record<string, Record<string, ReplyQuote>>,
   handoffOrigins: {} as Record<string, HandoffOrigin | undefined>,
@@ -146,6 +150,25 @@ export const useTranscriptStore = create<TranscriptState>((set) => ({
       rewindReceipts: {
         ...state.rewindReceipts,
         [sessionId]: receipt ?? undefined,
+      },
+      dismissedRewindIds: receipt
+        ? {
+            ...state.dismissedRewindIds,
+            [sessionId]: undefined,
+          }
+        : state.dismissedRewindIds,
+    }));
+  },
+
+  dismissRewind: (sessionId, rewindId) => {
+    set((state) => ({
+      rewindReceipts: {
+        ...state.rewindReceipts,
+        [sessionId]: undefined,
+      },
+      dismissedRewindIds: {
+        ...state.dismissedRewindIds,
+        [sessionId]: rewindId,
       },
     }));
   },
@@ -204,6 +227,7 @@ export const useTranscriptStore = create<TranscriptState>((set) => ({
     set({
       ...initialState,
       rewindReceipts: {},
+      dismissedRewindIds: {},
       replyQuotes: {},
       sentReplies: {},
       handoffOrigins: {},

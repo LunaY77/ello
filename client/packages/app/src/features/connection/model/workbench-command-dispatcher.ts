@@ -19,6 +19,36 @@ import {
   type SpaceTab,
 } from '@/store/workbench';
 
+type ExtendedUINavigatePayload = UINavigatePayload & {
+  allowed_local_root?: string | null;
+  title?: string | null;
+};
+
+function deriveFallbackBrowserTitle(rawUrl: string): string | undefined {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const base = decodeURIComponent(parsed.pathname).split('/').pop();
+      if (base) return base;
+    } catch {
+      const base = trimmed.split('/').pop();
+      if (base) return base;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.port
+      ? `${parsed.hostname}:${parsed.port}`
+      : parsed.hostname;
+    if (host) return host;
+  } catch {
+    // fallback below
+  }
+  return trimmed;
+}
+
 const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
   'ello.workbench.leaseTerminalCleanup',
 );
@@ -617,6 +647,16 @@ export function dispatchUINavigate(
     typeof payload.worktree_id === 'string' && payload.worktree_id.trim()
       ? payload.worktree_id.trim()
       : undefined;
+  const navPayload = payload as ExtendedUINavigatePayload;
+  const resolvedAllowedLocalRoot =
+    typeof navPayload.allowed_local_root === 'string' &&
+    navPayload.allowed_local_root.trim()
+      ? navPayload.allowed_local_root.trim()
+      : undefined;
+  const resolvedExplicitTitle =
+    typeof navPayload.title === 'string' && navPayload.title.trim()
+      ? navPayload.title.trim()
+      : undefined;
   const line =
     typeof payload.line === 'number' && payload.line > 0
       ? payload.line
@@ -685,6 +725,7 @@ export function dispatchUINavigate(
           filePath: filePath || undefined,
           worktreeId: resolvedWorktreeId,
           sessionId: resolvedSessionId ?? undefined,
+          allowedLocalRoot: resolvedAllowedLocalRoot,
           viewMode,
           revealLine: line,
           focus: wantsFocus,
@@ -735,9 +776,11 @@ export function dispatchUINavigate(
         resolvedBotId,
         {
           kind: 'browser',
+          title: resolvedExplicitTitle ?? deriveFallbackBrowserTitle(rawUrl),
           url: rawUrl,
           sessionId: resolvedSessionId ?? undefined,
           worktreeId: resolvedWorktreeId,
+          allowedLocalRoot: resolvedAllowedLocalRoot,
           reuseOrigin: true,
           focus: wantsFocus,
           preserveActiveSpace: !wantsFocus,

@@ -124,6 +124,12 @@ export interface LiveDelegationPopoverProps {
 export interface LiveDelegationPillProps {
   /** 当前可见的委派清单；为空数组时整颗挂件完全卸载（0px 占位，零 DOM）。 */
   delegations: readonly LiveDelegationItem[];
+  /**
+   * 视觉停靠形态：
+   * - `'docked'`：嵌入 `SessionComposer` 顶部 Docked Rim 的 `32px` 紧凑连接条（绝不悬浮遮挡聊天末行）；
+   * - `'floating'`：独立紧凑胶囊形态（供独立测试与外置槽位兼容）。
+   */
+  variant?: 'floating' | 'docked';
   /** 受控展开状态；省略时由组件内部管理非受控开关。 */
   open?: boolean;
   /** 非受控模式下的默认展开态（默认 `false`）。 */

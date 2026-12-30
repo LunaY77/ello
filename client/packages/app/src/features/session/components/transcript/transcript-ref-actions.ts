@@ -507,6 +507,10 @@ export interface OpenInternalResourceOptions {
   sessionId?: string | null;
   /** 按住 ⌘/Ctrl 点击时在外部打开。 */
   openExternal?: boolean;
+  /** 优先在代码面板以 Diff 视图打开（包含 `.html` 文件，供 `ChangedFilesCard` 主行为使用）。 */
+  preferDiff?: boolean;
+  /** 显式在内置网页预览面板打开 `.html` 文件（供 `ChangedFilesCard` 的 `[预览 ↗]` 次级按钮使用）。 */
+  openHtmlPreview?: boolean;
   /** 图片文件点击时的原地 Lightbox 回调；未提供时降级为右分屏打开。 */
   onOpenImageLightbox?: (filePath: string) => void;
 }
@@ -602,8 +606,9 @@ function resolveResourceWorktreeContext(
 /**
  * 全域内部链接统一路由器（Chat / Terminal / Approvals / Deliverable Pills）：
  * - `⌘+Click`：交给系统外部打开；
- * - `localhost` URL：直开 Bot Spaces v2 右分屏内置浏览器（同源复用）；
- * - `.html` / `.htm`（无行号）：统一由内置浏览器（`kind: 'browser'`，Electron `WebContentsView` `file://`）直开，原生复用网页批注；
+ * - `localhost` URL：直开右分屏内置浏览器（同源复用）；
+ * - `preferDiff: true`（如 `ChangedFilesCard` 主点击）：任意文件（含 `.html`）一律打开 `CodeBrowserPanel` 的代码 Diff 视图；
+ * - `.html` / `.htm`（未指定 `preferDiff` 且无行号，或显式 `openHtmlPreview: true`）：由内置浏览器（`kind: 'browser'`，Electron `WebContentsView` `file://`）直开，原生复用网页批注；
  * - `.md` / `.mdx`：带 `:line` 时直开右分屏 `source` + `setCodeFlash`，否则直开右分屏 `preview` 富预览；
  * - 图片：优先唤起原地 Lightbox（支持一键右分屏打开）；
  * - 其他源码/目录：直开右分屏 `file` 标签（若无活跃 Bot Space 则安全回退旧右栏）。
@@ -675,7 +680,11 @@ export function openInternalResource(
 
   if (targetBotId) {
     const fileTitle = resolved.file.split('/').pop() || resolved.file;
-    if (!resolved.isDir && HTML_EXT_RE.test(resolved.file) && !hasLine) {
+    const shouldOpenInBrowser =
+      !resolved.isDir &&
+      HTML_EXT_RE.test(resolved.file) &&
+      (options.openHtmlPreview === true || (!options.preferDiff && !hasLine));
+    if (shouldOpenInBrowser) {
       const worktreeRoot = resolvedWorktreePath;
       const localFileUrl = buildLocalFileUrl(worktreeRoot, resolved.file);
       wbActions.openToolTab(
@@ -694,8 +703,9 @@ export function openInternalResource(
       return;
     }
 
-    const viewMode =
-      !resolved.isDir && MARKDOWN_EXT_RE.test(resolved.file)
+    const viewMode = options.preferDiff
+      ? 'diff'
+      : !resolved.isDir && MARKDOWN_EXT_RE.test(resolved.file)
         ? hasLine
           ? 'source'
           : 'preview'
@@ -751,7 +761,7 @@ export function openInternalResource(
 
 /**
  * 点击对话流中的文件/目录引用芯片：
- * 统一委托给 `openInternalResource` 直驱 Bot Spaces v2 右分屏（兼容旧右栏回退）。
+ * 统一委托给 `openInternalResource` 直驱工作台右分屏（无活跃空间时兼容回退）。
  */
 export function openWorkspaceFileRef(
   ref: WorkspaceFileRef,

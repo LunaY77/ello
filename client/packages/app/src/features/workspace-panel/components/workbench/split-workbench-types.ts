@@ -9,6 +9,8 @@
  *    严禁在组件内硬编码单语字符串、技术状态码或修改全局 `messages.ts`。
  */
 
+import type { ReactNode } from 'react';
+
 import type { LocalizedText } from '@/lib/i18n';
 import { getOverlaysState } from '@/store/overlays';
 import {
@@ -55,6 +57,21 @@ export interface SplitWorkbenchTab {
   running?: boolean;
   /** 是否有待用户处理事项（仅渲染 6px 暖琥珀微点，严禁大面积铺底）。 */
   needsAttention?: boolean;
+  /** 子会话委派回跳芯片（优雅并入对话格 `36px` 单行顶栏，消除叠加顶条）。 */
+  delegationParent?: {
+    label: string;
+    onNavigate: () => void;
+  };
+  /** 常驻预览就绪微标（`StageReadyBanner` 8s 自动收起后仍常驻 `36px` 顶栏可点）。 */
+  previewReady?: {
+    label: string;
+    url?: string;
+    onOpen: () => void;
+  };
+  /** 标题悬停提示（如终端完整工作目录路径，单行头不额外占高）。 */
+  headerTooltip?: string;
+  /** 面板 `36px` 顶栏右侧内联紧凑操作区（如终端活跃端口一键预览胶囊）。 */
+  headerActions?: ReactNode;
 }
 
 /** 旁问 `/btw` 生命周期状态。 */
@@ -131,11 +148,11 @@ export const DROP_EDGE_THRESHOLD = 0.25;
 /** Pointer 拖拽启动移动阈值（px），用于区分普通点击切标签与拖拽重排/拆格。 */
 export const TAB_DRAG_THRESHOLD_PX = 4;
 
-/** 画布四周外边距总占用（`p-2` 即左右/上下各 8px，合计 16px）。 */
-export const CANVAS_PADDING_TOTAL = 16;
+/** 无缝平铺多格画布四周外边距总占用（`0px`，彻底移除外圈桌垫沟壑）。 */
+export const CANVAS_PADDING_TOTAL = 0;
 
-/** 分屏分割线占用像素宽度（`w-2` / `h-2` = 8px）。 */
-export const SPLIT_GUTTER_SIZE = 8;
+/** 无缝 `1px` 分屏分割线占用像素宽度（视觉 `1px solid var(--border)`，中心保留 `6px` 透明拖拽热区）。 */
+export const SPLIT_GUTTER_SIZE = 1;
 
 /** HTML5 Drag-and-Drop 私有 MIME 类型，避免误接外部文本拖入。 */
 export const WORKBENCH_TAB_MIME = 'application/x-ello-workbench-tab';

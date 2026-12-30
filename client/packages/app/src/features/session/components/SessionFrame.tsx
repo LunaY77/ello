@@ -26,7 +26,7 @@ export function TranscriptSkeleton() {
   return (
     <div
       aria-hidden
-      className="mx-auto flex w-full max-w-[calc(720rem/14+48rem/14)] flex-1 flex-col gap-6 px-6 pt-8"
+      className="mx-auto flex w-full max-w-[clamp(760px,64vw,960px)] flex-1 flex-col gap-6 px-6 pt-8"
     >
       {[0, 1, 2, 3].map((index) => (
         <div
