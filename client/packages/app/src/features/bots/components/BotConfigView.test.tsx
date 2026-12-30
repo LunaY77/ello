@@ -1143,13 +1143,22 @@ describe('BotConfigView (jsdom component tests)', () => {
       screen.getByTestId('skill-row-personal-skill-18'),
     ).toBeInTheDocument();
 
-    // Live search finds workspace skill without manually opening workspace group
+    // Live search finds workspace skill without manually opening workspace group,
+    // and clicking the group toggle during search does not mutate expandedGroups
     fireEvent.change(screen.getByTestId('skill-search-input'), {
       target: { value: 'workspace-skill-7' },
     });
     expect(
       screen.getByTestId('skill-row-workspace-skill-7'),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('skill-group-toggle-workspace'));
+    fireEvent.change(screen.getByTestId('skill-search-input'), {
+      target: { value: '' },
+    });
+    expect(screen.getByTestId('skill-group-toggle-workspace')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
 
     // MEMORY.md without dates hides the left date column completely (zero w-[82px] gap)
     expect(screen.getByTestId('memory-fact-nodate-1')).toBeInTheDocument();

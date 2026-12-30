@@ -272,7 +272,7 @@ export function BotConfigView({
     >
       {/* 单层 Bot 档案页头：左头像 + 纯名无 @ + 分组/模型摘要 | 右单层 3 分段导航（零双层 Tab 套娃） */}
       {!hideHeader ? (
-        <header
+        <div
           data-testid="bot-config-header"
           className="flex flex-none flex-wrap items-center justify-between gap-3 px-4 pt-2 pb-3 @[840px]:px-6"
         >
@@ -371,7 +371,7 @@ export function BotConfigView({
               })}
             </div>
           </div>
-        </header>
+        </div>
       ) : null}
 
       {/* 单一圆角 --paper 主画布（零第二层水平锚点栏、零内嵌侧栏） */}
@@ -379,7 +379,7 @@ export function BotConfigView({
         {activeProfileTab === 'memory' ? (
           <div
             data-testid="bot-profile-memory-skills-pane"
-            className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[1040px]:grid-cols-[minmax(320px,0.88fr)_minmax(0,1.25fr)] @[1040px]:overflow-hidden"
+            className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[1040px]:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] @[1040px]:overflow-hidden"
           >
             {/* 左列：技能装配（40+ 技能搜索 + 已启用置顶展开 + 全局技能库按来源默认折叠） */}
             <div className="flex min-h-0 flex-col border-b border-border-subtle p-4 @[1040px]:overflow-hidden @[1040px]:border-r @[1040px]:border-b-0 @[1040px]:p-5">

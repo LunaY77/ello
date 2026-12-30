@@ -465,4 +465,29 @@ describe('AutomationsView & NewAutomationDialog', () => {
       });
     });
   });
+
+  it('echoes skip_on_empty_stdout=false faithfully when editing an existing automation', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const existing = backend.automations[0];
+    if (!existing) throw new Error('missing seeded automation');
+    existing.name = '退出码零即触发巡检';
+    existing.precheck_cmd = 'test -f READY';
+    existing.skip_on_empty_stdout = false;
+    backend.automations = [existing];
+
+    renderWithProviders(<AutomationsView />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('退出码零即触发巡检');
+    await user.click(
+      screen.getByRole('button', { name: '编辑 退出码零即触发巡检' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    const skipCheckbox = within(dialog).getByTestId<HTMLInputElement>(
+      'auto-skip-empty-stdout',
+    );
+    expect(skipCheckbox.checked).toBe(false);
+  });
 });

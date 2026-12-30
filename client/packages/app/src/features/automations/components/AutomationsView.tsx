@@ -292,9 +292,9 @@ export function AutomationsView() {
   const [deleting, setDeleting] = useState(false);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
 
-  // 实时查询活跃持久化 event_waits（GET /v1/waits?state=active）
+  // 实时查询活跃持久化 event_waits（GET /v1/waits?state=active），查询键挂在 ['automations'] 下以承接 SSE event_wait 失效
   const activeWaitsQuery = useQuery<readonly ActiveEventWaitItem[]>({
-    queryKey: ['waits', 'active'],
+    queryKey: ['automations', 'waits', 'active'],
     queryFn: async ({ signal }) => {
       if (!shell) return [];
       try {
@@ -376,7 +376,6 @@ export function AutomationsView() {
     if (!shell) return;
     await Promise.all([
       shell.queryClient.invalidateQueries({ queryKey: ['automations'] }),
-      shell.queryClient.invalidateQueries({ queryKey: ['waits'] }),
       shell.queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
     ]);
     await refetch();

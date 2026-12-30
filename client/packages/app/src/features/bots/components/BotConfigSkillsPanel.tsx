@@ -53,6 +53,7 @@ export function BotConfigSkillsPanel({
   const isSearching = skillQuery.trim().length > 0;
 
   const toggleGroup = (groupId: BotConfigSkillGroupId) => {
+    if (isSearching) return;
     setExpandedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(groupId)) {

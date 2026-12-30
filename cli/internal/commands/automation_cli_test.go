@@ -496,7 +496,15 @@ func TestAutomationCreateAndUpdateSkipOnEmptyStdoutFlag(t *testing.T) {
 		t.Fatalf("automation update --skip-on-empty-stdout=false failed: %v (stderr=%s)", err, errOut)
 	}
 
-	// 4. --help explicitly documents skipping on non-zero exit or empty stdout.
+	// 4. Update without --skip-on-empty-stdout omits the field from PATCH body.
+	if _, errOut, err := runCLI([]string{
+		"automation", "update", "auto_precheck_1",
+		"--name", "Renamed Only",
+	}, nil); err != nil {
+		t.Fatalf("automation update --name without --skip-on-empty-stdout failed: %v (stderr=%s)", err, errOut)
+	}
+
+	// 5. --help explicitly documents skipping on non-zero exit or empty stdout.
 	helpOut, _, err := runCLI([]string{"automation", "create", "--help"}, nil)
 	if err != nil {
 		t.Fatalf("automation create --help failed: %v", err)
@@ -507,8 +515,8 @@ func TestAutomationCreateAndUpdateSkipOnEmptyStdoutFlag(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) < 4 {
-		t.Fatalf("expected at least 4 HTTP requests, got %d", len(requests))
+	if len(requests) < 6 {
+		t.Fatalf("expected at least 6 HTTP requests, got %d", len(requests))
 	}
 	if !strings.Contains(requests[0].Body, `"skip_on_empty_stdout":true`) {
 		t.Fatalf("expected default skip_on_empty_stdout:true on create, got: %s", requests[0].Body)
@@ -516,8 +524,12 @@ func TestAutomationCreateAndUpdateSkipOnEmptyStdoutFlag(t *testing.T) {
 	if !strings.Contains(requests[1].Body, `"skip_on_empty_stdout":false`) {
 		t.Fatalf("expected explicit skip_on_empty_stdout:false on create, got: %s", requests[1].Body)
 	}
-	patchReq := requests[len(requests)-1]
-	if patchReq.Method != http.MethodPatch || !strings.Contains(patchReq.Body, `"skip_on_empty_stdout":false`) {
-		t.Fatalf("expected PATCH with skip_on_empty_stdout:false, got: %+v", patchReq)
+	explicitPatch := requests[len(requests)-3]
+	if explicitPatch.Method != http.MethodPatch || !strings.Contains(explicitPatch.Body, `"skip_on_empty_stdout":false`) {
+		t.Fatalf("expected explicit PATCH with skip_on_empty_stdout:false, got: %+v", explicitPatch)
+	}
+	renameOnlyPatch := requests[len(requests)-1]
+	if renameOnlyPatch.Method != http.MethodPatch || strings.Contains(renameOnlyPatch.Body, "skip_on_empty_stdout") {
+		t.Fatalf("expected name-only PATCH to omit skip_on_empty_stdout, got: %+v", renameOnlyPatch)
 	}
 }
