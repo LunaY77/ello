@@ -53,8 +53,10 @@ export interface TerminalTabProps {
   leaseId?: string | null;
   sessionId: string | null;
   worktreeId?: string | null;
-  /** Bot Spaces v2 常驻保活模式：切标签或切 Space 仅 detach DOM，不杀后端进程。 */
+  /** Bot Spaces 常驻保活模式：切标签或切 Space 仅 detach DOM，不杀后端进程。 */
   keepAlive?: boolean;
+  /** 由外层多格工作台 `36px` 面板头统一承载终端路径/端口胶囊时隐藏内部多余顶条。 */
+  hideOuterChrome?: boolean;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   /** 仅关闭当前终端标签视图、保留后台 PTY 进程继续运行。 */
   onCloseViewOnly?: () => void;
@@ -75,9 +77,9 @@ export interface TerminalTabProps {
 }
 
 /**
- * 极简右侧工作区终端标签页（C24 重构终版）：
+ * 极简右侧工作区终端标签页：
  * - 零内层嵌套 Tab 栏（开新终端统一走外层 `WorkspaceTabBar` `+` / `NewTabLauncher`）
- * - 每个外层 Terminal Tab 仅管理自身的单 Pane 或 2–4 分屏树（`⌘D` 左右分屏 / `⇧⌘D` 上下分屏）
+ * - 单窗格时将活跃端口一键预览并入单行 `36px` 顶栏（嵌入多格 `36px` 面板头时由外层统一承载），杜绝三层顶条叠罗汉
  * - 接入真实 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，含活跃进程防误关保护
  */
 export function TerminalTab({
@@ -89,6 +91,7 @@ export function TerminalTab({
   sessionId,
   worktreeId: worktreeIdProp,
   keepAlive = false,
+  hideOuterChrome = false,
   onActiveProcessChange,
   onCloseViewOnly,
   onStopAndClose,
@@ -349,6 +352,17 @@ export function TerminalTab({
           : 'grid-cols-2 divide-x divide-border'
         : 'grid-cols-2 grid-rows-2 gap-px bg-border';
 
+  const showTopPortBar = !hideOuterChrome && isSplit;
+  const inlinePortPill =
+    !hideOuterChrome && !isSplit ? (
+      <TerminalPortPill
+        inline
+        worktreeId={effectiveWorktreeId}
+        onOpenPreview={handleOpenUrl}
+        portsOverride={activePortsOverride}
+      />
+    ) : undefined;
+
   return (
     <section
       aria-label={t('term.drawerTitle')}
@@ -367,11 +381,13 @@ export function TerminalTab({
       }}
       className="flex h-full min-h-0 flex-col bg-card"
     >
-      <TerminalPortPill
-        worktreeId={effectiveWorktreeId}
-        onOpenPreview={handleOpenUrl}
-        portsOverride={activePortsOverride}
-      />
+      {showTopPortBar ? (
+        <TerminalPortPill
+          worktreeId={effectiveWorktreeId}
+          onOpenPreview={handleOpenUrl}
+          portsOverride={activePortsOverride}
+        />
+      ) : null}
       {/* Body: loading / empty / single or split PTY panes (no inner nested tab bar) */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {loadingOverride ? (
@@ -442,6 +458,10 @@ export function TerminalTab({
                     branch={branch}
                     offlineMock={offlineMock}
                     isSplit={isSplit}
+                    hideMicrobar={hideOuterChrome && !isSplit}
+                    inlineHeaderCenter={
+                      paneIndex === 0 ? inlinePortPill : undefined
+                    }
                     active={activeSession.activePaneId === pane.id}
                     connectPty={paneConnectPty}
                     onDisconnectPty={paneDisconnectPty}

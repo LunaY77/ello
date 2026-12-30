@@ -9,7 +9,6 @@ import {
   formatOverviewPct,
   formatOverviewTokens,
   isImeComposingEvent,
-  MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT,
   parsePromptLines,
   resolveEffectiveContextWindow,
   resolveModelContextWindow,
@@ -66,25 +65,33 @@ describe('prompt-context-helpers', () => {
     expect(grown).toBeGreaterThan(580);
   });
 
-  it('maps low usage (<28%) to 28% visual floor and renders >=28% linearly', () => {
+  it('renders true linear proportion without artificial 28% floor and includes reserved output budget', () => {
     const low = computeMonochromeBarSegments({
-      promptTokens: 4_200,
-      toolsTokens: 6_800,
-      messagesTokens: 7_400,
-      totalUsed: 18_400,
+      promptTokens: 2_000,
+      toolsTokens: null,
+      messagesTokens: 0,
+      reservedOutputTokens: 33_000,
+      totalUsed: 2_000,
       maxTokens: 1_000_000,
     });
-    const lowUsedSum = low.promptPct + low.toolsPct + low.messagesPct;
-    expect(lowUsedSum).toBeCloseTo(MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT, 5);
-    expect(low.freePct).toBeCloseTo(72, 5);
-    expect(low.promptPct).toBeCloseTo((4_200 / 18_400) * 28, 4);
-    expect(low.toolsPct).toBeCloseTo((6_800 / 18_400) * 28, 4);
-    expect(low.messagesPct).toBeCloseTo((7_400 / 18_400) * 28, 4);
+    expect(low.promptPct).toBeCloseTo(0.2, 5);
+    expect(low.toolsPct).toBe(0);
+    expect(low.messagesPct).toBe(0);
+    expect(low.reservedOutputPct).toBeCloseTo(3.3, 5);
+    expect(low.freePct).toBeCloseTo(96.5, 5);
+    expect(
+      low.promptPct +
+        low.toolsPct +
+        low.messagesPct +
+        low.reservedOutputPct +
+        low.freePct,
+    ).toBeCloseTo(100, 5);
 
     const high = computeMonochromeBarSegments({
       promptTokens: 100_000,
       toolsTokens: 100_000,
       messagesTokens: 400_000,
+      reservedOutputTokens: 50_000,
       totalUsed: 600_000,
       maxTokens: 1_000_000,
     });
@@ -92,12 +99,14 @@ describe('prompt-context-helpers', () => {
       60,
       5,
     );
-    expect(high.freePct).toBeCloseTo(40, 5);
+    expect(high.reservedOutputPct).toBeCloseTo(5, 5);
+    expect(high.freePct).toBeCloseTo(35, 5);
 
     const zero = computeMonochromeBarSegments({
       promptTokens: 0,
       toolsTokens: null,
       messagesTokens: 0,
+      reservedOutputTokens: 0,
       totalUsed: 0,
       maxTokens: 1_000_000,
     });
@@ -105,8 +114,55 @@ describe('prompt-context-helpers', () => {
       promptPct: 0,
       toolsPct: 0,
       messagesPct: 0,
+      reservedOutputPct: 0,
       freePct: 100,
     });
+  });
+
+  it('reconciles token identities, frozen prefix + FTS5 delta memory, reserved output, and harness-base tools', () => {
+    const frozenPreview: PromptPreviewResponse = {
+      ...SAMPLE_PREVIEW,
+      prompt_frozen: true,
+      frozen_prompt_tokens: 4_200,
+      delta_memory_tokens: 380,
+      delta_memory_entries: 3,
+      reserved_output_tokens: 16_000,
+      tools_included_in_harness_base: true,
+    };
+    const reconciled = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 18_400,
+        prev_tokens: 16_000,
+        window: 200_000,
+      },
+      promptPreview: frozenPreview,
+      running: false,
+    });
+    expect(reconciled.promptFrozen).toBe(true);
+    expect(reconciled.frozenPromptTokens).toBe(4_200);
+    expect(reconciled.deltaMemoryTokens).toBe(380);
+    expect(reconciled.deltaMemoryEntries).toBe(3);
+    expect(reconciled.promptTokens).toBe(4_580);
+    expect(reconciled.toolsTokens).toBeNull();
+    expect(reconciled.toolsIncludedInHarnessBase).toBe(true);
+    expect(reconciled.messagesTokens).toBe(18_400 - 4_580);
+    expect(reconciled.reservedOutputTokens).toBe(16_000);
+    expect(reconciled.freeTokens).toBe(200_000 - 18_400 - 16_000);
+    // Strict identity equations
+    expect(
+      reconciled.promptTokens +
+        (reconciled.toolsTokens ?? 0) +
+        reconciled.messagesTokens,
+    ).toBe(reconciled.totalUsed);
+    expect(
+      reconciled.totalUsed +
+        reconciled.freeTokens +
+        reconciled.reservedOutputTokens,
+    ).toBe(reconciled.maxTokens);
+    expect(
+      reconciled.usedPct + reconciled.freePct + reconciled.reservedOutputPct,
+    ).toBeCloseTo(100, 5);
   });
 
   it('computes honest session breakdown, unsegmented fallback, bot mode, and streaming non-zero snapshot', () => {
@@ -408,14 +464,18 @@ describe('prompt-context-helpers', () => {
     expect(streamingOverview.totalUsed).toBe(46_200);
     expect(streamingOverview.freeTokens).toBe(353_800);
 
-    // When catalog window matches session window, preserve backend-reported free_space
+    // Reconciled identity: freeTokens = maxTokens - totalUsed - reservedOutputTokens
     const matchingOverview = computePromptContextOverview({
       mode: 'session',
       sessionContext: {
         tokens: 46_200,
         prev_tokens: 46_200,
         window: 200_000,
-        breakdown: { ...staleBreakdown, free_space: 140_000 },
+        breakdown: {
+          ...staleBreakdown,
+          autocompact_buffer: 13_800,
+          free_space: 140_000,
+        },
       },
       modelContextWindow: 200_000,
       running: false,

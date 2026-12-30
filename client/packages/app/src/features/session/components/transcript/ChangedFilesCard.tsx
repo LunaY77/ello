@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   FileCode2,
@@ -27,8 +28,10 @@ export interface ChangedFileItem {
 export interface ChangedFilesCardProps {
   files: readonly ChangedFileItem[];
   onOpenFile?: (filePath: string) => void;
+  /** 可选：点击 `.html` 行右侧 `[预览 ↗]` 次级按钮时的网页预览回调。 */
+  onPreviewHtml?: (filePath: string) => void;
   defaultExpanded?: boolean;
-  /** 可选：当前已知工作区列表，供点击文件行解析本地绝对路径（如 `.html` 直开内置浏览器）。 */
+  /** 可选：当前已知工作区列表，供点击文件行解析本地绝对路径（如 `.html` 次级按钮直开内置浏览器）。 */
   worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
   /** 可选：当前会话绑定的 Worktree ID，用于透传给右分屏代码/文档标签。 */
   worktreeId?: string | null;
@@ -37,6 +40,7 @@ export interface ChangedFilesCardProps {
 }
 
 const DEFAULT_VISIBLE_ROWS = 5;
+const HTML_FILE_EXT_RE = /\.(html|htm)$/i;
 
 function splitFilePath(rawPath: string): {
   fileName: string;
@@ -74,12 +78,14 @@ function ChangedFileIcon({ ext }: { ext: string }) {
 /**
  * 单轮内嵌「已修改文件」快照卡（严格绑定单轮 `run.ended.changed_files`）：
  * - 宽度 `w-full min-w-0 max-w-full`，与上方代码块卡片、Composer 左右边线 0px 齐平；
- * - 点击文件行主体直开对应文件（已删除文件直接原地展开本轮删除补丁）；
- * - 当条目携带当轮 `patch` 快照时，右侧折叠箭头支持原地展开高对比 `<DiffView />`。
+ * - 点击任意已修改文件名（含 `.html`）主行为一律打开 `CodeBrowserPanel` 对应文件的代码 Diff 视图（已删除文件展开本轮补丁）；
+ * - 对非删除态 `.html` / `.htm` 文件在行右侧单列次级按钮 `[预览 ↗]`，点击次级按钮才打开内置网页预览面板；
+ * - 顶部文件计数与列表可见项/折叠脚严格去重自洽。
  */
 export const ChangedFilesCard = memo(function ChangedFilesCard({
   files,
   onOpenFile,
+  onPreviewHtml,
   defaultExpanded = true,
   worktrees,
   worktreeId,
@@ -103,10 +109,35 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
     }
   }
 
+  // 按规范化路径去重聚合，确保卡片顶部文件计数与列表展示/折叠脚严格自洽
+  const uniqueFiles = useMemo(() => {
+    const map = new Map<string, ChangedFileItem>();
+    for (const file of files) {
+      const key = file.path.trim().replaceAll('\\', '/');
+      if (!key) continue;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, file);
+      } else {
+        map.set(key, {
+          ...existing,
+          ...file,
+          added: (existing.added ?? 0) + (file.added ?? 0) || undefined,
+          deleted: (existing.deleted ?? 0) + (file.deleted ?? 0) || undefined,
+          patch:
+            existing.patch && file.patch
+              ? `${existing.patch}\n${file.patch}`
+              : (file.patch ?? existing.patch),
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [files]);
+
   const totals = useMemo(() => {
     let added = 0;
     let deleted = 0;
-    for (const file of files) {
+    for (const file of uniqueFiles) {
       if (typeof file.added === 'number' && file.added > 0) {
         added += file.added;
       }
@@ -115,16 +146,21 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
       }
     }
     return { added, deleted };
-  }, [files]);
+  }, [uniqueFiles]);
 
-  if (files.length === 0) return null;
+  if (uniqueFiles.length === 0) return null;
 
-  const visibleFiles = showAll ? files : files.slice(0, DEFAULT_VISIBLE_ROWS);
-  const hiddenCount = Math.max(0, files.length - DEFAULT_VISIBLE_ROWS);
+  const visibleFiles = showAll
+    ? uniqueFiles
+    : uniqueFiles.slice(0, DEFAULT_VISIBLE_ROWS);
+  const hiddenCount = Math.max(0, uniqueFiles.length - visibleFiles.length);
 
   const countLabel = pick({
-    zh: `${files.length} 个已修改文件`,
-    en: files.length === 1 ? '1 changed file' : `${files.length} changed files`,
+    zh: `${uniqueFiles.length} 个已修改文件`,
+    en:
+      uniqueFiles.length === 1
+        ? '1 changed file'
+        : `${uniqueFiles.length} changed files`,
   });
 
   const togglePatch = (filePath: string) => {
@@ -191,6 +227,16 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                 : [];
               const hasPatch = parsedHunks.length > 0;
               const patchOpen = hasPatch && Boolean(expandedPatches[item.path]);
+              const isPreviewableHtml =
+                !isDeleted && HTML_FILE_EXT_RE.test(item.path);
+              const resourceCtx =
+                worktrees || worktreeId || sessionId
+                  ? {
+                      worktrees,
+                      activeWorktreeId: worktreeId,
+                      activeSessionId: sessionId,
+                    }
+                  : undefined;
 
               const handleOpenRow = () => {
                 if (isDeleted && hasPatch) {
@@ -202,13 +248,20 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                 } else {
                   openInternalResource(
                     { path: item.path, isDir: false },
-                    worktrees || worktreeId || sessionId
-                      ? {
-                          worktrees,
-                          activeWorktreeId: worktreeId,
-                          activeSessionId: sessionId,
-                        }
-                      : undefined,
+                    resourceCtx,
+                    { preferDiff: true },
+                  );
+                }
+              };
+
+              const handlePreviewHtml = () => {
+                if (onPreviewHtml) {
+                  onPreviewHtml(item.path);
+                } else {
+                  openInternalResource(
+                    { path: item.path, isDir: false },
+                    resourceCtx,
+                    { openHtmlPreview: true },
                   );
                 }
               };
@@ -270,13 +323,33 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                           </span>
                         </span>
                       ) : null}
-                      {!hasPatch && (
+                      {!hasPatch && !isPreviewableHtml && (
                         <ChevronRight
                           aria-hidden
                           className="size-3.5 shrink-0 text-muted-foreground/60 transition-[color,transform] duration-[120ms] ease-[var(--ease-out)] pointer-hover:group-hover/file-row:translate-x-[1px] pointer-hover:group-hover/file-row:text-foreground"
                         />
                       )}
                     </button>
+
+                    {isPreviewableHtml && (
+                      <button
+                        type="button"
+                        data-testid="changed-file-preview-btn"
+                        data-file-path={item.path}
+                        aria-label={pick({
+                          zh: `预览 ${fileName}`,
+                          en: `Preview ${fileName}`,
+                        })}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handlePreviewHtml();
+                        }}
+                        className="mr-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded-sm border border-border-subtle bg-secondary/70 px-1.5 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        <span>{pick({ zh: '预览', en: 'Preview' })}</span>
+                        <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+                      </button>
+                    )}
 
                     {hasPatch && (
                       <button

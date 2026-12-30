@@ -1771,7 +1771,7 @@ export function LiveSideQuestionPane({
         />
         <span>{pick({ zh: '需要确认执行命令', en: 'Approve command' })}</span>
       </div>
-      <div className="mt-1.5 rounded-sm bg-paper-inset px-2.5 py-1.5 font-mono text-2xs break-all text-foreground">
+      <div className="mt-1.5 rounded-sm bg-paper-inset px-2.5 py-1.5 font-mono text-2xs break-normal [overflow-wrap:break-word] text-foreground">
         {pendingApprovalEntry.approval.command}
       </div>
       <div className="mt-2.5 flex items-center justify-end gap-1.5">

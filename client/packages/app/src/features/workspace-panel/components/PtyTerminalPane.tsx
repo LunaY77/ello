@@ -306,6 +306,10 @@ export interface PtyTerminalPaneProps {
   initialLogs?: PtyLogEntry[];
   /** 仅供 Storybook / 组件单测显式启用离线假终端，生产默认 `false`。 */
   offlineMock?: boolean;
+  /** 由外层 `36px` 分屏面板头统一承载终端标题/工作目录/端口胶囊时隐藏内部重复顶条。 */
+  hideMicrobar?: boolean;
+  /** 独立渲染时内联嵌入 `36px` 终端单行头的端口胶囊等槽位（杜绝三层顶条叠罗汉）。 */
+  inlineHeaderCenter?: ReactNode;
 }
 
 type NonPooledWsState =
@@ -350,6 +354,8 @@ export function PtyTerminalPane({
   exitStateOverride = null,
   initialLogs,
   offlineMock = false,
+  hideMicrobar = false,
+  inlineHeaderCenter,
 }: PtyTerminalPaneProps) {
   const { t, pick } = useI18n();
   const paneActive = usePaneActive();
@@ -1280,6 +1286,8 @@ export function PtyTerminalPane({
       ? `zsh · ${shortDir}`
       : shortDir;
 
+  const suppressTopChrome = hideMicrobar && !isSplit;
+
   return (
     <div
       data-pty-pane={paneId}
@@ -1288,178 +1296,194 @@ export function PtyTerminalPane({
       onMouseDown={onFocus}
       onKeyDown={handlePaneKeyDown}
       className={cn(
-        '@container grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] bg-term-bg text-term-fg',
+        '@container grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] bg-term-bg text-term-fg',
+        suppressTopChrome
+          ? 'grid-rows-[minmax(0,1fr)_auto]'
+          : 'grid-rows-[auto_minmax(0,1fr)_auto]',
       )}
     >
-      {/* Top quiet chrome: 28px single-pane microbar OR 24px split-pane focus indicator bar */}
-      <div
-        data-testid={isSplit ? 'terminal-split-header' : 'terminal-microbar'}
-        className={cn(
-          'flex min-w-0 items-center justify-between gap-1.5 overflow-hidden border-b bg-card text-[11px]',
-          isSplit ? 'h-6 px-2' : 'h-7 px-2.5',
-          isSplit && active
-            ? 'border-b-[color-mix(in_srgb,var(--foreground)_22%,transparent)] text-foreground'
-            : 'border-border/75 text-muted-foreground',
-        )}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span
-                data-testid="terminal-header-path"
-                data-full-path={cwd}
-                className="min-w-0 truncate font-mono"
-              >
-                {headerPathLabel}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent
-              side="bottom"
-              align="start"
-              className="max-w-md font-mono text-2xs break-all"
-            >
-              {cwd}
-            </TooltipContent>
-          </Tooltip>
-          {showAbnormalStatus ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
-              <span
-                aria-hidden
-                className={cn(
-                  'size-1.5 rounded-full',
-                  effectiveMode === 'error'
-                    ? 'bg-destructive'
-                    : 'bg-warning-dot',
-                )}
-              />
-              <span
-                className={cn(
-                  '@max-[220px]:hidden',
-                  effectiveMode === 'error'
-                    ? 'text-destructive'
-                    : 'text-muted-foreground',
-                )}
-              >
-                {effectiveMode === 'error'
-                  ? t('term.wsError')
-                  : t('term.wsConnecting')}
-              </span>
-            </span>
-          ) : null}
-          {runningProcess ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
-              <span aria-hidden className="size-1.5 rounded-full bg-running" />
-              <span className="max-w-20 truncate font-mono">
-                {runningProcess}
-              </span>
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          {runningProcess ? (
+      {/* 独立渲染时压缩为单行 36px 终端头（内联端口胶囊，完整工作目录收入 Tooltip）；嵌在多格 36px 面板头内时彻底隐去 */}
+      {!suppressTopChrome ? (
+        <div
+          data-testid={isSplit ? 'terminal-split-header' : 'terminal-microbar'}
+          className={cn(
+            'flex min-w-0 items-center justify-between gap-1.5 overflow-hidden border-b bg-card text-xs',
+            isSplit ? 'h-6 px-2' : 'h-9 px-2.5',
+            isSplit && active
+              ? 'border-b-[color-mix(in_srgb,var(--foreground)_22%,transparent)] text-foreground'
+              : 'border-border text-muted-foreground',
+          )}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Ctrl+C"
-                  onClick={() => {
-                    getActiveTransport()?.interrupt();
-                  }}
+                <span
+                  data-testid="terminal-header-path"
+                  data-full-path={cwd}
+                  className="min-w-0 truncate font-mono"
                 >
-                  <CircleStop
-                    aria-hidden
-                    className="size-3.5 text-destructive"
-                  />
-                </Button>
+                  {headerPathLabel}
+                </span>
               </TooltipTrigger>
-              <TooltipContent side="bottom" align="end">
-                SIGINT (Ctrl+C)
+              <TooltipContent
+                side="bottom"
+                align="start"
+                className="max-w-md font-mono text-2xs break-all"
+              >
+                {cwd}
               </TooltipContent>
             </Tooltip>
+            {showAbnormalStatus ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
+                <span
+                  aria-hidden
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    effectiveMode === 'error'
+                      ? 'bg-destructive'
+                      : 'bg-warning-dot',
+                  )}
+                />
+                <span
+                  className={cn(
+                    '@max-[220px]:hidden',
+                    effectiveMode === 'error'
+                      ? 'text-destructive'
+                      : 'text-muted-foreground',
+                  )}
+                >
+                  {effectiveMode === 'error'
+                    ? t('term.wsError')
+                    : t('term.wsConnecting')}
+                </span>
+              </span>
+            ) : null}
+            {runningProcess ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
+                <span
+                  aria-hidden
+                  className="size-1.5 rounded-full bg-running"
+                />
+                <span className="max-w-20 truncate font-mono">
+                  {runningProcess}
+                </span>
+              </span>
+            ) : null}
+          </div>
+
+          {inlineHeaderCenter ? (
+            <div className="flex shrink-0 items-center gap-1">
+              {inlineHeaderCenter}
+            </div>
           ) : null}
 
-          {!isSplit ? (
-            <>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {runningProcess ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    aria-label={t('term.splitHorizontal')}
-                    onClick={onSplitHorizontal}
+                    aria-label="Ctrl+C"
+                    onClick={() => {
+                      getActiveTransport()?.interrupt();
+                    }}
                   >
-                    <Columns2 aria-hidden className="size-3.5" />
+                    <CircleStop
+                      aria-hidden
+                      className="size-3.5 text-destructive"
+                    />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" align="end">
-                  {t('term.splitHorizontal')} {modPrefix}D
+                  SIGINT (Ctrl+C)
                 </TooltipContent>
               </Tooltip>
+            ) : null}
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('term.splitVertical')}
-                    onClick={onSplitVertical}
-                  >
-                    <Rows2 aria-hidden className="size-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" align="end">
-                  {t('term.splitVertical')} ⇧{modPrefix}D
-                </TooltipContent>
-              </Tooltip>
-
-              {onCloseAttachedTab ? (
+            {!isSplit ? (
+              <>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      data-testid="terminal-attached-close-btn"
-                      aria-label={closeAttachedTabLabel ?? t('term.closePane')}
-                      onClick={onCloseAttachedTab}
+                      aria-label={t('term.splitHorizontal')}
+                      onClick={onSplitHorizontal}
                     >
-                      <X aria-hidden className="size-3.5" />
+                      <Columns2 aria-hidden className="size-3.5" />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="bottom" align="end">
-                    {closeAttachedTabLabel ?? t('term.closePane')}
+                    {t('term.splitHorizontal')} {modPrefix}D
                   </TooltipContent>
                 </Tooltip>
-              ) : null}
-            </>
-          ) : onClosePane ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={
-                    closePaneLabel ?? `${t('term.closePane')} ${paneId}`
-                  }
-                  onClick={onClosePane}
-                  className="size-5"
-                >
-                  <X aria-hidden className="size-3" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" align="end">
-                {t('term.closePane')}
-              </TooltipContent>
-            </Tooltip>
-          ) : null}
+
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('term.splitVertical')}
+                      onClick={onSplitVertical}
+                    >
+                      <Rows2 aria-hidden className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    {t('term.splitVertical')} ⇧{modPrefix}D
+                  </TooltipContent>
+                </Tooltip>
+
+                {onCloseAttachedTab ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        data-testid="terminal-attached-close-btn"
+                        aria-label={
+                          closeAttachedTabLabel ?? t('term.closePane')
+                        }
+                        onClick={onCloseAttachedTab}
+                      >
+                        <X aria-hidden className="size-3.5" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" align="end">
+                      {closeAttachedTabLabel ?? t('term.closePane')}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
+              </>
+            ) : onClosePane ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={
+                      closePaneLabel ?? `${t('term.closePane')} ${paneId}`
+                    }
+                    onClick={onClosePane}
+                    className="size-5"
+                  >
+                    <X aria-hidden className="size-3" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="end">
+                  {t('term.closePane')}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {/* Real @xterm/xterm canvas + ContextMenu + floating ⌘F search bar (sole keyboard focus target) */}
       <ContextMenu>

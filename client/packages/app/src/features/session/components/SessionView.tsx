@@ -57,8 +57,11 @@ import {
 import { announce } from '@/components/announcer';
 import { Button } from '@/components/ui/button';
 import {
+  ApprovalCallCard,
   ScrolledAwayDecisionPill,
   SessionTasksBar,
+  approvalArgumentsOf,
+  approvalToolOf,
   extractLinkedWorkItemId,
   openWorkItemDetailInSidebar,
   resolveChoiceSemanticState,
@@ -121,6 +124,7 @@ import { formatCompactAge } from '@/utils/format';
 const NO_MERGED = [] as const;
 const NO_PROMOTED = [] as const;
 const NO_OUTBOX = [] as const;
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
 function firstCleanLine(raw: string, maxLen = 100): string | undefined {
   for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
@@ -196,11 +200,20 @@ function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
 export function SessionView({
   sessionId,
   isSplitPane = false,
+  hideDelegationOriginBar = false,
 }: {
   sessionId: string;
   isSplitPane?: boolean;
+  /** 由外层多格分屏 `36px` 面板头统一承载 `↳ 来自 <parent> ↗` 芯片时隐藏内部重复顶条。 */
+  hideDelegationOriginBar?: boolean;
 }) {
-  return <SessionPane sessionId={sessionId} isSplitPane={isSplitPane} />;
+  return (
+    <SessionPane
+      sessionId={sessionId}
+      isSplitPane={isSplitPane}
+      hideDelegationOriginBar={hideDelegationOriginBar}
+    />
+  );
 }
 
 function strategyLabelKey(strategy: HandoffStrategy) {
@@ -218,9 +231,11 @@ function strategyLabelKey(strategy: HandoffStrategy) {
 function SessionPane({
   sessionId,
   isSplitPane = false,
+  hideDelegationOriginBar = false,
 }: {
   sessionId: string;
   isSplitPane?: boolean;
+  hideDelegationOriginBar?: boolean;
 }) {
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -271,6 +286,24 @@ function SessionPane({
   const rewindReceipt = useTranscriptStore(
     (state) => state.rewindReceipts[sessionId],
   );
+  const dismissedRewindId = useTranscriptStore(
+    (state) => state.dismissedRewindIds[sessionId],
+  );
+  // 服务端持久化 active_rewind 水合：切走切回或刷新窗口后绝不丢失回溯恢复入口
+  const activeRewindReceipt = useMemo(() => {
+    if (rewindReceipt) return rewindReceipt;
+    const serverRewind = session?.active_rewind;
+    if (!serverRewind?.rewind_id) return null;
+    if (dismissedRewindId === serverRewind.rewind_id) return null;
+    return {
+      rewindId: serverRewind.rewind_id,
+      sessionId,
+      discardedCount: serverRewind.discarded_count,
+      diskChangesKept: false,
+      rewoundAt: serverRewind.created_at,
+      targetExcerpt: '',
+    };
+  }, [dismissedRewindId, rewindReceipt, session?.active_rewind, sessionId]);
   const replyQuote = useTranscriptStore(
     (state) => state.replyQuotes[sessionId],
   );
@@ -669,6 +702,38 @@ function SessionPane({
     { state: 'pending', limit: 100 },
     transcript.status === 'ready',
   );
+  const pendingCmdApprovals = useMemo(
+    () =>
+      pendingInboxQuery.items.filter(
+        (item) =>
+          item.session_id === sessionId &&
+          item.kind === 'cmd' &&
+          item.state === 'pending',
+      ),
+    [pendingInboxQuery.items, sessionId],
+  );
+  const dockedCmdApprovalIds = useMemo<ReadonlySet<string>>(() => {
+    if (pendingCmdApprovals.length === 0) return EMPTY_ID_SET;
+    return new Set(pendingCmdApprovals.map((item) => item.id));
+  }, [pendingCmdApprovals]);
+  const activeDockedCmdApproval = pendingCmdApprovals[0] ?? null;
+  const awaitingApprovalState = useMemo(
+    () =>
+      activeDockedCmdApproval
+        ? {
+            since:
+              activeDockedCmdApproval.created_at ||
+              session?.active_run?.started_at ||
+              null,
+            count: pendingCmdApprovals.length,
+          }
+        : null,
+    [
+      activeDockedCmdApproval,
+      pendingCmdApprovals.length,
+      session?.active_run?.started_at,
+    ],
+  );
 
   const sessionWorkItems = useMemo(
     () =>
@@ -1017,11 +1082,16 @@ function SessionPane({
           queryKey: queryKeys.transcript(sessionId),
         });
         queryClient.setQueryData(queryKeys.transcript(sessionId), restored);
+        // 同步记录已处理并乐观清空会话缓存里的 active_rewind，杜绝失效重拉前横幅闪回
+        getTranscriptState().dismissRewind(sessionId, rewindId);
+        queryClient.setQueryData<Session | undefined>(
+          queryKeys.session(sessionId),
+          (prev) => (prev ? { ...prev, active_rewind: null } : prev),
+        );
         void queryClient.invalidateQueries({
           queryKey: queryKeys.session(sessionId),
         });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        getTranscriptState().setRewindReceipt(sessionId, null);
         toast.success(t('rewind.restored'));
       } catch (error: unknown) {
         setRestoreError(describeError(error, locale).text);
@@ -1402,58 +1472,117 @@ function SessionPane({
     : 0;
 
   const parentSessionId = session?.parent_session_id ?? null;
-  const delegationOriginBar = parentSessionId ? (
-    <div
-      data-testid="delegation-origin-bar"
-      className="flex h-7.5 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4 text-2xs text-muted-foreground"
-    >
-      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-        <CornerDownRight aria-hidden className="size-3 shrink-0" />
-        <span className="truncate">{t('delegation.fromParentSession')}</span>
-      </span>
-      {isSplitPane ? (
-        <button
-          type="button"
-          data-testid="delegation-origin-open-full"
-          onClick={() => {
-            navigate(sessionId);
+  const delegationOriginBar =
+    parentSessionId && !hideDelegationOriginBar ? (
+      <div
+        data-testid="delegation-origin-bar"
+        className="flex h-7.5 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4 text-2xs text-muted-foreground"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+          <CornerDownRight aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{t('delegation.fromParentSession')}</span>
+        </span>
+        {isSplitPane ? (
+          <button
+            type="button"
+            data-testid="delegation-origin-open-full"
+            onClick={() => {
+              navigate(sessionId);
+            }}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span>{t('delegation.openFullView')}</span>
+            <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="delegation-origin-back-parent"
+            onClick={() => {
+              navigate(parentSessionId);
+            }}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span>{t('delegation.backToParent')}</span>
+          </button>
+        )}
+      </div>
+    ) : undefined;
+
+  const permPolicyLabel =
+    ctx.perm === 'full_access'
+      ? pick({ zh: '全自动', en: 'Full auto' })
+      : ctx.perm === 'smart_auto'
+        ? pick({ zh: '智能自动', en: 'Smart auto' })
+        : ctx.perm === 'accept_edits'
+          ? pick({ zh: '编辑自动', en: 'Auto edit' })
+          : pick({ zh: '命令需批准', en: 'Approval required' });
+
+  const scrolledAwayDecisionSlot =
+    activePendingDecisionVisibility.scrolledAway &&
+    activePendingDecisionVisibility.pendingCount > 0 ? (
+      <div data-testid="session-scrolled-away-pill-slot" className="contents">
+        <ScrolledAwayDecisionPill
+          count={activePendingDecisionVisibility.pendingCount}
+          visible
+          onJump={() => {
+            if (activePendingDecisionVisibility.latestApprovalId) {
+              jumpHandleRef.current?.jumpToApproval(
+                activePendingDecisionVisibility.latestApprovalId,
+              );
+            }
           }}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <span>{t('delegation.openFullView')}</span>
-          <ArrowUpRight aria-hidden className="size-3 shrink-0" />
-        </button>
-      ) : (
-        <button
-          type="button"
-          data-testid="delegation-origin-back-parent"
-          onClick={() => {
-            navigate(parentSessionId);
-          }}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <span>{t('delegation.backToParent')}</span>
-        </button>
-      )}
-    </div>
-  ) : undefined;
+        />
+      </div>
+    ) : undefined;
+
+  const hasDelegationOrDecisionRim =
+    visibleDelegations.length > 0 || Boolean(scrolledAwayDecisionSlot);
+
+  const composerDockedTopSlot =
+    activeDockedCmdApproval || hasDelegationOrDecisionRim ? (
+      <>
+        {activeDockedCmdApproval && (
+          <div data-testid="composer-docked-approval-slot">
+            <ApprovalCallCard
+              key={activeDockedCmdApproval.id}
+              variant="docked"
+              approvalId={activeDockedCmdApproval.id}
+              tool={approvalToolOf(activeDockedCmdApproval)}
+              args={approvalArgumentsOf(activeDockedCmdApproval)}
+              botName={ctx.bot?.name ?? null}
+              permissionPolicyLabel={permPolicyLabel}
+              queuePosition={
+                pendingCmdApprovals.length > 1
+                  ? { index: 1, total: pendingCmdApprovals.length }
+                  : null
+              }
+            />
+          </div>
+        )}
+        {hasDelegationOrDecisionRim && (
+          <div data-testid="session-live-delegation-pill-slot">
+            <LiveDelegationPill
+              variant="docked"
+              className={
+                activeDockedCmdApproval ? 'rounded-none' : 'rounded-t-xl'
+              }
+              delegations={visibleDelegations}
+              openSessionIds={openDelegationSessionIds}
+              onSelectDelegation={handleOpenDelegationTab}
+              onReviewDecision={handleOpenDelegationTab}
+              onOpenFullSession={handleOpenFullDelegationSession}
+              onDismissDelegation={handleDismissDelegation}
+              onClearCompleted={handleClearCompletedDelegations}
+              leadingSlot={scrolledAwayDecisionSlot}
+            />
+          </div>
+        )}
+      </>
+    ) : undefined;
 
   return (
     <SessionFrame header={delegationOriginBar} banner={banner}>
-      {rewindReceipt && (
-        <RewindRestoreBanner
-          receipt={rewindReceipt}
-          restoring={restoring}
-          error={restoreError}
-          onRestore={(rewindId) => {
-            void handleRestoreRewind(rewindId);
-          }}
-          onDismiss={() => {
-            getTranscriptState().setRewindReceipt(sessionId, null);
-          }}
-        />
-      )}
-
       <SessionTasksBar
         tasks={sessionTasks}
         onSelectTask={handleSelectSessionTask}
@@ -1486,6 +1615,28 @@ function SessionPane({
         worktreeId={effectiveWorktreeId}
         workItemsById={workItemsById}
         onPendingDecisionVisibilityChange={setPendingDecisionVisibility}
+        awaitingApproval={awaitingApprovalState}
+        dockedCmdApprovalIds={dockedCmdApprovalIds}
+        bottomSlot={
+          activeRewindReceipt ? (
+            <RewindRestoreBanner
+              inline
+              receipt={activeRewindReceipt}
+              restoring={restoring}
+              error={restoreError}
+              onRestore={(rewindId) => {
+                void handleRestoreRewind(rewindId);
+              }}
+              onDismiss={() => {
+                getTranscriptState().dismissRewind(
+                  sessionId,
+                  activeRewindReceipt.rewindId,
+                );
+                getTranscriptState().setRewindReceipt(sessionId, null);
+              }}
+            />
+          ) : undefined
+        }
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker
@@ -1524,70 +1675,13 @@ function SessionPane({
         />
       )}
 
-      {visibleDelegations.length > 0 ? (
-        <div
-          data-testid="session-live-delegation-pill-slot"
-          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
-        >
-          <LiveDelegationPill
-            delegations={visibleDelegations}
-            openSessionIds={openDelegationSessionIds}
-            onSelectDelegation={handleOpenDelegationTab}
-            onReviewDecision={handleOpenDelegationTab}
-            onOpenFullSession={handleOpenFullDelegationSession}
-            onDismissDelegation={handleDismissDelegation}
-            onClearCompleted={handleClearCompletedDelegations}
-            leadingSlot={
-              activePendingDecisionVisibility.scrolledAway &&
-              activePendingDecisionVisibility.pendingCount > 0 ? (
-                <div
-                  data-testid="session-scrolled-away-pill-slot"
-                  className="contents"
-                >
-                  <ScrolledAwayDecisionPill
-                    count={activePendingDecisionVisibility.pendingCount}
-                    visible
-                    onJump={() => {
-                      if (activePendingDecisionVisibility.latestApprovalId) {
-                        jumpHandleRef.current?.jumpToApproval(
-                          activePendingDecisionVisibility.latestApprovalId,
-                        );
-                      }
-                    }}
-                  />
-                </div>
-              ) : undefined
-            }
-          />
-        </div>
-      ) : (
-        activePendingDecisionVisibility.scrolledAway &&
-        activePendingDecisionVisibility.pendingCount > 0 && (
-          <div
-            data-testid="session-scrolled-away-pill-slot"
-            className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
-          >
-            <ScrolledAwayDecisionPill
-              count={activePendingDecisionVisibility.pendingCount}
-              visible
-              onJump={() => {
-                if (activePendingDecisionVisibility.latestApprovalId) {
-                  jumpHandleRef.current?.jumpToApproval(
-                    activePendingDecisionVisibility.latestApprovalId,
-                  );
-                }
-              }}
-            />
-          </div>
-        )
-      )}
-
       <Composer
         sessionId={sessionId}
         history={history}
         running={running}
         isSplitPane={isSplitPane}
         btwAnchor={latestBtwAnchor}
+        dockedTopSlot={composerDockedTopSlot}
         editingBanner={
           editingTurn
             ? {

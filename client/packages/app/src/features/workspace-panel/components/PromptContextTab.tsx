@@ -220,6 +220,7 @@ export function PromptContextTab({
         prev.overview.promptTokens === overview.promptTokens &&
         prev.overview.toolsTokens === overview.toolsTokens &&
         prev.overview.messagesTokens === overview.messagesTokens &&
+        prev.overview.reservedOutputTokens === overview.reservedOutputTokens &&
         prev.overview.freeTokens === overview.freeTokens &&
         prev.overview.hasBreakdown === overview.hasBreakdown
       ) {
@@ -624,16 +625,27 @@ export function PromptContextTab({
   }
 
   const layers = preview?.layers ?? [];
+  const deltaMemoryContent =
+    preview?.pending_context_delta_preview?.trim() ?? '';
+  const showDeltaMemoryLayer =
+    overview.deltaMemoryTokens > 0 ||
+    overview.deltaMemoryEntries > 0 ||
+    deltaMemoryContent.length > 0;
   const totalLayersPromptTokens =
-    preview?.total_prompt_tokens ??
-    layers.reduce((sum, item) => sum + item.tokens, 0);
+    overview.promptTokens > 0
+      ? overview.promptTokens
+      : (preview?.total_prompt_tokens ??
+        layers.reduce((sum, item) => sum + item.tokens, 0));
+  const totalLayerCount = layers.length + (showDeltaMemoryLayer ? 1 : 0);
+  const deltaLayerId = 'delta_memory';
+  const isDeltaLayerOpen = expandedIds.has(deltaLayerId);
 
   return (
     <div
       data-testid="prompt-context-tab"
       className="flex h-full min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-background text-foreground"
     >
-      {/* 顶部单色灰阶总览区 */}
+      {/* 顶部诚实比例总览区 */}
       <section
         aria-label={t('ctx.usageTitle')}
         className="shrink-0 border-b border-border px-5 pt-[18px] pb-4"
@@ -685,19 +697,19 @@ export function PromptContextTab({
           ) : null}
         </div>
 
-        {/* 4px 四档单色灰阶比例条（低占比 <28% 自动映射至 28% 可视宽） */}
+        {/* 真实线性比例条：0% 无色块，非零极小占比（如 0.2%）仅保留 2px 锐利指示线，右侧显式展示输出预留区 */}
         <div
           role="img"
           aria-label={t('ctx.barAria')}
           data-testid="prompt-context-bar"
-          className="mt-3.5 flex h-[4px] w-full gap-[2px] overflow-hidden rounded-full bg-bar-free"
+          className="mt-3.5 flex h-[4px] w-full overflow-hidden rounded-full bg-bar-free"
         >
           {overview.segments.promptPct > 0 ? (
             <div
               data-testid="prompt-context-bar-prompt"
               style={{ width: `${overview.segments.promptPct.toFixed(2)}%` }}
               title={`${t('ctx.legendPrompt')} ${formatOverviewTokens(overview.promptTokens)}`}
-              className="h-full rounded-full bg-bar-prompt transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+              className="h-full min-w-[2px] bg-bar-prompt transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
             />
           ) : null}
           {overview.segments.toolsPct > 0 && overview.toolsTokens !== null ? (
@@ -705,7 +717,7 @@ export function PromptContextTab({
               data-testid="prompt-context-bar-tools"
               style={{ width: `${overview.segments.toolsPct.toFixed(2)}%` }}
               title={`${t('ctx.legendTools')} ${formatOverviewTokens(overview.toolsTokens)}`}
-              className="h-full rounded-full bg-bar-tools transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+              className="h-full min-w-[2px] bg-bar-tools transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
             />
           ) : null}
           {overview.segments.messagesPct > 0 ? (
@@ -713,20 +725,60 @@ export function PromptContextTab({
               data-testid="prompt-context-bar-messages"
               style={{ width: `${overview.segments.messagesPct.toFixed(2)}%` }}
               title={`${t('ctx.legendMessages')} ${formatOverviewTokens(overview.messagesTokens)}`}
-              className="h-full rounded-full bg-bar-messages transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+              className="h-full min-w-[2px] bg-bar-messages transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
             />
           ) : null}
           <div
             data-testid="prompt-context-bar-free"
             title={`${t('ctx.legendFree')} ${formatOverviewTokens(overview.freeTokens)}`}
-            className="h-full flex-1 rounded-full bg-bar-free"
+            className="h-full flex-1 bg-bar-free"
           />
+          {overview.segments.reservedOutputPct > 0 ? (
+            <div
+              data-testid="prompt-context-bar-reserved"
+              style={{
+                width: `${overview.segments.reservedOutputPct.toFixed(2)}%`,
+              }}
+              title={`${pick({ zh: '输出预留', en: 'Reserved output' })} ${formatOverviewTokens(overview.reservedOutputTokens)}`}
+              className="h-full min-w-[2px] border-l border-background bg-muted-foreground/30 transition-[width] duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+            />
+          ) : null}
         </div>
 
-        {/* 极简单色图例（6px 圆形灰阶点 + 类别 + 等宽 Token 数） */}
+        {/* 窗口容量恒等占比行：已用 + 可用 + 输出预留 = 100% */}
+        <div
+          data-testid="prompt-context-ratio-summary"
+          className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-2xs text-muted-foreground tabular-nums"
+        >
+          <span>
+            {pick({
+              zh: `已用 ${formatOverviewPct(overview.usedPct)} · 可用 ${formatOverviewPct(overview.freePct)}`,
+              en: `Used ${formatOverviewPct(overview.usedPct)} · Free ${formatOverviewPct(overview.freePct)}`,
+            })}
+            {overview.reservedOutputTokens > 0
+              ? pick({
+                  zh: ` · 输出预留 ${formatOverviewPct(overview.reservedOutputPct)}`,
+                  en: ` · Reserved ${formatOverviewPct(overview.reservedOutputPct)}`,
+                })
+              : ''}
+          </span>
+          {overview.promptFrozen ? (
+            <span
+              data-testid="prompt-context-frozen-badge"
+              className="text-success"
+            >
+              {pick({
+                zh: `前缀已冻结 · ${formatOverviewTokens(overview.frozenPromptTokens)}`,
+                en: `Prefix frozen · ${formatOverviewTokens(overview.frozenPromptTokens)}`,
+              })}
+            </span>
+          ) : null}
+        </div>
+
+        {/* 拉平的 Token 账目明细（杜绝重复计入，工具未拆报时明确标注「含于引擎底座」） */}
         <div
           data-testid="prompt-context-legend"
-          className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11.5px] text-muted-foreground"
+          className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground"
         >
           <span className="inline-flex items-center gap-[5px] whitespace-nowrap">
             <span
@@ -734,20 +786,56 @@ export function PromptContextTab({
               className="size-[6px] shrink-0 rounded-full bg-bar-prompt"
             />
             <span>{t('ctx.legendPrompt')}</span>
-            <span className="font-mono text-[11px] text-foreground/85 tabular-nums">
+            <span
+              data-testid="prompt-context-prompt-tokens"
+              className="font-mono text-2xs text-foreground/85 tabular-nums"
+            >
               {formatOverviewTokens(overview.promptTokens)}
             </span>
           </span>
 
-          {overview.toolsTokens !== null ? (
-            <span className="inline-flex items-center gap-[5px] whitespace-nowrap">
+          <span
+            data-testid="prompt-context-tools-row"
+            className="inline-flex items-center gap-[5px] whitespace-nowrap"
+          >
+            <span
+              aria-hidden
+              className="size-[6px] shrink-0 rounded-full bg-bar-tools"
+            />
+            <span>{t('ctx.legendTools')}</span>
+            <span className="font-mono text-2xs text-foreground/85 tabular-nums">
+              {overview.toolsTokens !== null
+                ? formatOverviewTokens(overview.toolsTokens)
+                : pick({ zh: '含于引擎底座', en: 'Included in harness base' })}
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-[5px] whitespace-nowrap">
+            <span
+              aria-hidden
+              className="size-[6px] shrink-0 rounded-full bg-bar-messages"
+            />
+            <span>{pick({ zh: '净对话历史', en: 'Net history' })}</span>
+            <span
+              data-testid="prompt-context-messages-tokens"
+              className="font-mono text-2xs text-foreground/85 tabular-nums"
+            >
+              {formatOverviewTokens(overview.messagesTokens)}
+            </span>
+          </span>
+
+          {overview.reservedOutputTokens > 0 ? (
+            <span
+              data-testid="prompt-context-reserved-row"
+              className="inline-flex items-center gap-[5px] whitespace-nowrap"
+            >
               <span
                 aria-hidden
-                className="size-[6px] shrink-0 rounded-full bg-bar-tools"
+                className="size-[6px] shrink-0 rounded-full bg-muted-foreground/45"
               />
-              <span>{t('ctx.legendTools')}</span>
-              <span className="font-mono text-[11px] text-foreground/85 tabular-nums">
-                {formatOverviewTokens(overview.toolsTokens)}
+              <span>{pick({ zh: '输出预留', en: 'Output reserve' })}</span>
+              <span className="font-mono text-2xs text-foreground/85 tabular-nums">
+                {formatOverviewTokens(overview.reservedOutputTokens)}
               </span>
             </span>
           ) : null}
@@ -755,21 +843,13 @@ export function PromptContextTab({
           <span className="inline-flex items-center gap-[5px] whitespace-nowrap">
             <span
               aria-hidden
-              className="size-[6px] shrink-0 rounded-full bg-bar-messages"
-            />
-            <span>{t('ctx.legendMessages')}</span>
-            <span className="font-mono text-[11px] text-foreground/85 tabular-nums">
-              {formatOverviewTokens(overview.messagesTokens)}
-            </span>
-          </span>
-
-          <span className="inline-flex items-center gap-[5px] whitespace-nowrap">
-            <span
-              aria-hidden
               className="size-[6px] shrink-0 rounded-full bg-bar-free ring-1 ring-border ring-inset"
             />
             <span>{t('ctx.legendFree')}</span>
-            <span className="font-mono text-[11px] text-foreground/85 tabular-nums">
+            <span
+              data-testid="prompt-context-free-tokens"
+              className="font-mono text-2xs text-foreground/85 tabular-nums"
+            >
               {formatOverviewTokens(overview.freeTokens)}
             </span>
           </span>
@@ -784,7 +864,7 @@ export function PromptContextTab({
           className="font-mono text-[11px] text-muted-faint tabular-nums"
         >
           {t('ctx.layersSummary', {
-            count: layers.length,
+            count: totalLayerCount,
             tokens: formatOverviewTokens(totalLayersPromptTokens),
           })}
         </span>
@@ -792,6 +872,108 @@ export function PromptContextTab({
 
       {/* 极简 3 要素提示词层级列表 */}
       <div data-testid="prompt-layers-list" className="flex flex-col pb-4">
+        {showDeltaMemoryLayer ? (
+          <div
+            data-testid="prompt-layer-delta-memory"
+            data-expanded={isDeltaLayerOpen ? 'true' : 'false'}
+            className="border-b border-border-subtle"
+          >
+            <div
+              className={cn(
+                'group flex min-h-[38px] items-center justify-between gap-2 px-5 transition-colors duration-[110ms] ease-[var(--ease-out)] select-none',
+                isDeltaLayerOpen ? 'bg-accent/30' : 'hover:bg-accent/55',
+              )}
+            >
+              <button
+                type="button"
+                aria-expanded={isDeltaLayerOpen}
+                data-testid="prompt-layer-toggle-delta-memory"
+                onClick={() => {
+                  handleToggleLayer(deltaLayerId);
+                }}
+                className="flex min-h-[38px] min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <ChevronRight
+                  aria-hidden
+                  className={cn(
+                    'size-3.5 shrink-0 transition-[transform,color] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                    isDeltaLayerOpen
+                      ? 'rotate-90 text-foreground'
+                      : 'text-muted-faint',
+                  )}
+                />
+                <span
+                  aria-hidden
+                  className="size-[6px] shrink-0 rounded-full bg-success"
+                />
+                <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                  {overview.deltaMemoryEntries > 0
+                    ? pick({
+                        zh: `FTS5 记忆按需增量（${overview.deltaMemoryEntries} 条）`,
+                        en: `FTS5 Memory Delta (${overview.deltaMemoryEntries} entries)`,
+                      })
+                    : pick({
+                        zh: 'FTS5 记忆按需增量',
+                        en: 'FTS5 Memory Delta',
+                      })}
+                </span>
+              </button>
+
+              <div className="flex shrink-0 items-center gap-2.5">
+                <span className="text-2xs font-normal text-success">
+                  {pick({ zh: '按需增量', en: 'On-demand delta' })}
+                </span>
+                <span
+                  data-testid="prompt-layer-tokens-delta-memory"
+                  className="min-w-[38px] text-right font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {formatOverviewTokens(overview.deltaMemoryTokens)}
+                </span>
+              </div>
+            </div>
+
+            {isDeltaLayerOpen ? (
+              <div
+                data-testid="prompt-layer-body-delta-memory"
+                className="bg-surface-expanded pt-3 pr-5 pb-3.5 pl-[42px]"
+              >
+                {deltaMemoryContent ? (
+                  <pre
+                    data-testid="prompt-layer-content-delta-memory"
+                    className="font-mono text-xs leading-[1.62] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground"
+                  >
+                    {parsePromptLines(deltaMemoryContent).map((line, idx) => (
+                      <span key={idx}>
+                        {idx > 0 ? '\n' : null}
+                        {line.kind === 'heading' ? (
+                          <span className="font-semibold text-foreground">
+                            {line.text}
+                          </span>
+                        ) : line.kind === 'key-value' ? (
+                          <>
+                            <span className="text-foreground/85">
+                              {line.prefix}
+                            </span>
+                            {line.text}
+                          </>
+                        ) : (
+                          line.text
+                        )}
+                      </span>
+                    ))}
+                  </pre>
+                ) : (
+                  <p className="text-xs leading-[1.62] text-muted-foreground">
+                    {pick({
+                      zh: '增量上下文已同步至当前会话，避免改写已冻结的系统前缀以保护 KV Cache。',
+                      en: 'Context delta is already synced for this session while keeping the frozen prefix intact for KV Cache.',
+                    })}
+                  </p>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {layers.map((layer) => {
           const isOpen = expandedIds.has(layer.id);
           const isMemoryIndex = isMemoryIndexLayer(layer);

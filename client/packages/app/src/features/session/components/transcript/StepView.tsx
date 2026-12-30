@@ -357,14 +357,50 @@ export function ActivityLine({
   startedAt,
   waiting,
   streaming,
+  awaitingApproval = false,
+  awaitingApprovalSince = null,
 }: {
   startedAt: string | null;
   waiting: boolean;
   streaming: boolean;
+  awaitingApproval?: boolean;
+  awaitingApprovalSince?: string | null;
 }) {
   const { pick } = useI18n();
   const now = useNow();
-  const started = startedAt ? Date.parse(startedAt) : null;
+  const anchor = awaitingApproval
+    ? (awaitingApprovalSince ?? startedAt)
+    : startedAt;
+  const started = anchor ? Date.parse(anchor) : null;
+  if (awaitingApproval) {
+    const pausedMs =
+      started !== null && Number.isFinite(started)
+        ? Math.max(0, now - started)
+        : null;
+    const pausedText = pausedMs !== null ? clock(pausedMs) : null;
+    return (
+      <div
+        data-testid="activity-line-awaiting-approval"
+        className="mt-3 flex items-center gap-2 text-xs text-warning"
+      >
+        <span
+          aria-hidden
+          className="size-[7px] shrink-0 rounded-full bg-warning-dot"
+        />
+        <span className="tabular-nums">
+          {pausedText
+            ? pick({
+                zh: `等待你批准命令（已挂起 ${pausedText}）`,
+                en: `Waiting for command approval (paused ${pausedText})`,
+              })
+            : pick({
+                zh: '等待你批准命令',
+                en: 'Waiting for command approval',
+              })}
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       aria-hidden

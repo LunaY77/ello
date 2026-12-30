@@ -32,6 +32,10 @@ export interface ProcessTimelineProps {
   timelineKey: string;
   model: ProcessTimelineModel;
   noiseLevel?: ProcessNoiseLevel;
+  /** 当前会话存在挂起命令审批时为 true：停止蓝点动画并展示静态琥珀挂起状态。 */
+  awaitingApproval?: boolean;
+  /** 挂起命令审批创建时间（ISO 字符串），用于展示 `已挂起 Xm Xs`。 */
+  awaitingApprovalSince?: string | null;
   /** 可选：指定初始展开的思考节点 ID（供 Storybook 状态矩阵与测试使用）。 */
   defaultExpandedThoughtIds?: readonly string[];
 }
@@ -57,16 +61,20 @@ export const ProcessTimeline = memo(function ProcessTimeline({
   timelineKey,
   model,
   noiseLevel = 'show_all',
+  awaitingApproval = false,
+  awaitingApprovalSince = null,
   defaultExpandedThoughtIds,
 }: ProcessTimelineProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const railId = useId();
   const storeKey = `${sessionId}/timeline:${timelineKey}`;
   const storedExpanded = useExpanded(storeKey);
   const setExpanded = useWorkbenchActions().setExpanded;
 
+  const isAwaitingApproval = model.live && awaitingApproval;
   const shouldTick =
-    model.live && model.durationMs === null && model.startedAt !== null;
+    (model.live && model.durationMs === null && model.startedAt !== null) ||
+    isAwaitingApproval;
   const now = useNow(shouldTick, 1000);
 
   const resolvedDurationMs = useMemo(() => {
@@ -82,6 +90,15 @@ export const ProcessTimeline = memo(function ProcessTimeline({
     return null;
   }, [model.durationMs, model.live, model.startedAt, now]);
 
+  const pausedDurationText = useMemo(() => {
+    if (!isAwaitingApproval) return null;
+    const anchor = awaitingApprovalSince ?? model.startedAt;
+    if (!anchor) return null;
+    const parsed = Date.parse(anchor);
+    if (!Number.isFinite(parsed)) return null;
+    return formatTimelineDuration(Math.max(0, now - parsed));
+  }, [awaitingApprovalSince, isAwaitingApproval, model.startedAt, now]);
+
   const liveFocus = useMemo(
     () => (model.live ? buildLiveFocusWindow(model.nodes) : null),
     [model.live, model.nodes],
@@ -89,7 +106,10 @@ export const ProcessTimeline = memo(function ProcessTimeline({
 
   const isLive = model.live;
   const liveExpandedAll = storedExpanded === true;
-  const isCompletedOpen = storedExpanded ?? model.defaultOpen;
+  const isCompletedOpen =
+    noiseLevel === 'hide_successful'
+      ? storedExpanded === true
+      : (storedExpanded ?? model.defaultOpen);
   const isRailVisible = isLive || isCompletedOpen;
 
   // 历史折叠轮次冷启动时不挂载隐藏 DOM（Operate 首屏零动画且轻量化），打开后保留容器做平滑 200ms/150ms 过渡
@@ -103,6 +123,10 @@ export const ProcessTimeline = memo(function ProcessTimeline({
   const abnormalHasExpandable = model.abnormalTools.some(
     isTimelineToolExpandable,
   );
+  const durationText =
+    resolvedDurationMs !== null
+      ? formatTimelineDuration(resolvedDurationMs)
+      : null;
 
   // 降噪档位 3：Zen —— 隐藏全部常规过程时间线，仅直出异常工具行（审批与 RunErrorCard 在主信息流永不隐藏）
   if (noiseLevel === 'zen') {
@@ -115,53 +139,133 @@ export const ProcessTimeline = memo(function ProcessTimeline({
             sessionId={sessionId}
             tool={tool}
             showChevronSlot={abnormalHasExpandable}
+            pausedForApproval={isAwaitingApproval}
           />
         ))}
       </div>
     );
   }
 
-  // 降噪档位 2：Hide successful —— 隐藏纯成功思考/旁白/常规工具，保留失败工具行与 1 行轻量计数提示
-  if (noiseLevel === 'hide_successful') {
-    if (model.abnormalTools.length === 0) {
-      if (model.routineStepCount === 0) return null;
+  // 降噪档位 2：Hide successful（主会话默认）——
+  // - 活态常规运行期且无挂起审批时：仅直出异常工具行，常规步骤隐藏由底部单行 ActivityLine 承接；
+  // - 活态处于 awaiting_approval 挂起态时：切至下方静态琥珀状态行；
+  // - 完成后：常规成功步骤折叠为可展开单行摘要 `已完成 N 步操作 · 耗时 Xs`，报错自动展开。
+  if (noiseLevel === 'hide_successful' && !isAwaitingApproval) {
+    if (isLive) {
+      if (model.abnormalTools.length === 0) return null;
       return (
         <div
-          data-testid="process-trace-hidden-note"
-          className="flex items-center gap-2 text-2xs text-muted-foreground"
+          data-testid="process-trace-filtered"
+          className="ello-tl-block gap-1.5"
         >
-          <span>
-            {t('timeline.hiddenSteps', { n: model.routineStepCount })}
-          </span>
+          <div className="flex flex-col gap-1">
+            {model.abnormalTools.map((tool) => (
+              <TimelineToolRow
+                key={tool.id}
+                sessionId={sessionId}
+                tool={tool}
+                showChevronSlot={abnormalHasExpandable}
+              />
+            ))}
+          </div>
         </div>
       );
     }
+
+    const routineCount =
+      model.toolCount > 0 ? model.toolCount : model.routineStepCount;
+    const summaryLabel = durationText
+      ? pick({
+          zh: `已完成 ${routineCount} 步操作 · 耗时 ${durationText}`,
+          en:
+            routineCount === 1
+              ? `Completed 1 step · ${durationText}`
+              : `Completed ${routineCount} steps · ${durationText}`,
+        })
+      : pick({
+          zh: `已完成 ${routineCount} 步操作`,
+          en:
+            routineCount === 1
+              ? 'Completed 1 step'
+              : `Completed ${routineCount} steps`,
+        });
+
+    if (model.abnormalTools.length === 0 && model.routineStepCount === 0) {
+      return null;
+    }
+
     return (
-      <div data-testid="process-trace-filtered" className="flex flex-col gap-1">
-        {model.abnormalTools.map((tool) => (
-          <TimelineToolRow
-            key={tool.id}
-            sessionId={sessionId}
-            tool={tool}
-            showChevronSlot={abnormalHasExpandable}
-          />
-        ))}
+      <div
+        data-testid={
+          model.abnormalTools.length > 0
+            ? 'process-trace-filtered'
+            : 'process-trace-hidden-note'
+        }
+        data-timeline-state={isCompletedOpen ? 'expanded' : 'folded'}
+        className="ello-tl-block gap-1.5"
+      >
+        {model.abnormalTools.length > 0 && (
+          <div className="flex flex-col gap-1">
+            {model.abnormalTools.map((tool) => (
+              <TimelineToolRow
+                key={tool.id}
+                sessionId={sessionId}
+                tool={tool}
+                showChevronSlot={abnormalHasExpandable}
+              />
+            ))}
+          </div>
+        )}
         {model.routineStepCount > 0 && (
-          <span className="text-2xs text-muted-foreground">
-            {t('timeline.hiddenSteps', { n: model.routineStepCount })}
-          </span>
+          <>
+            <button
+              type="button"
+              data-testid="process-trace-expand-summary"
+              data-folded={isCompletedOpen ? 'false' : 'true'}
+              aria-expanded={isCompletedOpen}
+              aria-controls={railId}
+              onClick={() => {
+                setExpanded(storeKey, !isCompletedOpen);
+              }}
+              className="ello-press-subtle inline-flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border-subtle bg-card px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  'ello-tl-chevron size-3 shrink-0',
+                  isCompletedOpen && 'rotate-90',
+                )}
+              />
+              <span className="truncate tabular-nums">{summaryLabel}</span>
+            </button>
+            {everOpened && (
+              <div
+                id={railId}
+                data-collapsed={isCompletedOpen ? 'false' : 'true'}
+                inert={!isCompletedOpen}
+                className="ello-tl-collapsible"
+              >
+                <div className="ello-tl-collapsible-inner">
+                  <div className="ello-tl-rail">
+                    <FullTimelineNodes
+                      sessionId={sessionId}
+                      timelineKey={timelineKey}
+                      nodes={model.nodes}
+                      live={false}
+                      defaultExpandedThoughtIds={defaultExpandedThoughtIds}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     );
   }
 
-  const durationText =
-    resolvedDurationMs !== null
-      ? formatTimelineDuration(resolvedDurationMs)
-      : null;
-
   // ---------------------------------------------------------------------------
-  // 状态 A：运行中（Live Streaming · 活态聚焦窗 / 展开全部）
+  // 状态 A：运行中 / 显式 awaiting_approval 挂起态
   // ---------------------------------------------------------------------------
   if (isLive && liveFocus) {
     const canToggleAll =
@@ -178,11 +282,20 @@ export const ProcessTimeline = memo(function ProcessTimeline({
           ? t('timeline.thoughtCountOne')
           : t('timeline.thoughtCount', { n: model.thoughtCount })
         : null;
+    const awaitingHeaderText = pausedDurationText
+      ? pick({
+          zh: `等待你批准命令（已挂起 ${pausedDurationText}）`,
+          en: `Waiting for your approval (paused ${pausedDurationText})`,
+        })
+      : pick({
+          zh: '等待你批准命令',
+          en: 'Waiting for your approval',
+        });
 
     return (
       <div
         data-testid="process-trace"
-        data-timeline-state="live"
+        data-timeline-state={isAwaitingApproval ? 'awaiting_approval' : 'live'}
         data-live-mode={liveExpandedAll ? 'all' : 'focus'}
         className="ello-tl-block"
       >
@@ -191,10 +304,25 @@ export const ProcessTimeline = memo(function ProcessTimeline({
             data-testid="timeline-live-dot-slot"
             className="inline-flex w-[13px] shrink-0 items-center justify-center"
           >
-            <Breathing />
+            {isAwaitingApproval ? (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-awaiting-amber-dot"
+                className="size-[7px] rounded-full bg-warning-dot"
+              />
+            ) : (
+              <Breathing />
+            )}
           </span>
-          <span className="ello-tl-header-title">{t('timeline.working')}</span>
-          {durationText && (
+          <span
+            className={cn(
+              'ello-tl-header-title',
+              isAwaitingApproval && 'text-warning tabular-nums',
+            )}
+          >
+            {isAwaitingApproval ? awaitingHeaderText : t('timeline.working')}
+          </span>
+          {!isAwaitingApproval && durationText && (
             <>
               <Sep />
               <span className="font-mono tabular-nums">{durationText}</span>
@@ -253,6 +381,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
               timelineKey={timelineKey}
               nodes={model.nodes}
               live
+              pausedForApproval={isAwaitingApproval}
               defaultExpandedThoughtIds={defaultExpandedThoughtIds}
             />
           ) : (
@@ -340,7 +469,9 @@ export const ProcessTimeline = memo(function ProcessTimeline({
                 >
                   <LiveActiveThoughtWindow
                     node={liveFocus.activeThought}
-                    streaming={liveFocus.activeThoughtStreaming}
+                    streaming={
+                      !isAwaitingApproval && liveFocus.activeThoughtStreaming
+                    }
                   />
                 </div>
               )}
@@ -348,7 +479,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
               {liveFocus.activeTools.length > 0 && (
                 <div
                   data-node-tone={
-                    liveFocus.activeToolsHasRunning
+                    liveFocus.activeToolsHasRunning && !isAwaitingApproval
                       ? 'active'
                       : liveFocus.activeToolsHasFailed
                         ? 'error'
@@ -366,6 +497,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
                           sessionId={sessionId}
                           tool={tool}
                           showChevronSlot={activeToolsHaveExpandable}
+                          pausedForApproval={isAwaitingApproval}
                         />
                       ));
                     })()}
@@ -598,12 +730,14 @@ function FullTimelineNodes({
   timelineKey,
   nodes,
   live,
+  pausedForApproval = false,
   defaultExpandedThoughtIds,
 }: {
   sessionId: string;
   timelineKey: string;
   nodes: readonly TimelineNode[];
   live: boolean;
+  pausedForApproval?: boolean;
   defaultExpandedThoughtIds?: readonly string[];
 }) {
   const expandedThoughtSet = useMemo(
@@ -648,7 +782,7 @@ function FullTimelineNodes({
           );
         }
         const tone =
-          node.runningCount > 0
+          node.runningCount > 0 && !pausedForApproval
             ? 'active'
             : node.failedCount > 0
               ? 'error'
@@ -663,6 +797,7 @@ function FullTimelineNodes({
               sessionId={sessionId}
               timelineKey={timelineKey}
               batch={node}
+              pausedForApproval={pausedForApproval}
             />
           </div>
         );

@@ -115,3 +115,24 @@ export const WithInlinePatches: Story = {
     defaultExpanded: true,
   },
 };
+
+export const HtmlDiffWithPreviewAction: Story = {
+  args: {
+    onPreviewHtml: fn(),
+    files: [
+      {
+        path: 'prototypes/dashboard.html',
+        changeType: 'modified',
+        added: 42,
+        deleted: 8,
+      },
+      {
+        path: 'client/packages/app/src/features/code-review/components/CodeBrowserPanel.tsx',
+        changeType: 'modified',
+        added: 85,
+        deleted: 12,
+      },
+    ],
+    defaultExpanded: true,
+  },
+};

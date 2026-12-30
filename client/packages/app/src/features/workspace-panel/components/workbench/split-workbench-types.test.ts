@@ -15,10 +15,12 @@ import {
 import type { LayoutNode } from '@/store/workbench-layout';
 
 describe('split-workbench-types pure layout helpers', () => {
-  it('enables multi-pane wide mode on live canvas >= 664px (including default 918px desktop canvas) and falls back to narrow below 664px', () => {
+  it('enables seamless multi-pane wide mode on live canvas >= 641px (0px outer padding + 1px divider) and falls back to narrow below 641px', () => {
+    expect(CANVAS_PADDING_TOTAL).toBe(0);
+    expect(SPLIT_GUTTER_SIZE).toBe(1);
     expect(resolveLiveCanvasViewportMode(918)).toBe('wide');
-    expect(resolveLiveCanvasViewportMode(664)).toBe('wide');
-    expect(resolveLiveCanvasViewportMode(663)).toBe('narrow');
+    expect(resolveLiveCanvasViewportMode(641)).toBe('wide');
+    expect(resolveLiveCanvasViewportMode(640)).toBe('narrow');
     expect(resolveLiveCanvasViewportMode(520)).toBe('narrow');
   });
 
@@ -56,9 +58,19 @@ describe('split-workbench-types pure layout helpers', () => {
     };
 
     const rects = computeWorkbenchPaneRects(liveCanvas, threePane);
-    expect(rects['g-1']).toEqual({ x: 0, y: 0, width: 447, height: 740 });
-    expect(rects['g-2']).toEqual({ x: 455, y: 0, width: 447, height: 366 });
-    expect(rects['g-3']).toEqual({ x: 455, y: 374, width: 447, height: 366 });
+    expect(rects['g-1']).toEqual({ x: 0, y: 0, width: 458.5, height: 756 });
+    expect(rects['g-2']).toEqual({
+      x: 459.5,
+      y: 0,
+      width: 458.5,
+      height: 377.5,
+    });
+    expect(rects['g-3']).toEqual({
+      x: 459.5,
+      y: 378.5,
+      width: 458.5,
+      height: 377.5,
+    });
 
     // 左列再纵向拆格（形成 2×2）时，仅沿目标叶分支统计，不把并行右列已有纵向分割线叠加为 2 条
     const innerParallelCol = computeInnerWorkbenchViewport(

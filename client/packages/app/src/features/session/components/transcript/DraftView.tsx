@@ -19,11 +19,15 @@ export const DraftView = memo(function DraftView({
   draft,
   startedAt = null,
   noiseLevel = 'show_all',
+  awaitingApproval = false,
+  awaitingApprovalSince = null,
 }: {
   sessionId: string;
   draft: Draft;
   startedAt?: string | null;
   noiseLevel?: ProcessNoiseLevel;
+  awaitingApproval?: boolean;
+  awaitingApprovalSince?: string | null;
 }) {
   const { pick } = useI18n();
   const live = !draft.ended;
@@ -35,7 +39,7 @@ export const DraftView = memo(function DraftView({
   return (
     <div
       data-draft
-      aria-busy={live}
+      aria-busy={live && !awaitingApproval}
       aria-label={pick({ zh: '正在输出的回答', en: 'Streaming response' })}
       role="group"
       className="flex flex-col gap-3.5"
@@ -48,6 +52,8 @@ export const DraftView = memo(function DraftView({
             timelineKey={seg.timelineKey}
             model={seg.model}
             noiseLevel={noiseLevel}
+            awaitingApproval={awaitingApproval}
+            awaitingApprovalSince={awaitingApprovalSince}
           />
         ) : (
           <div

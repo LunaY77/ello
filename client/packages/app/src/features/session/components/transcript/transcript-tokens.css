@@ -1,8 +1,10 @@
-/* Batch 1 95% neutral monochrome inline token chip surfaces for UserMessage bubbles (zero hardcoded literals). */
+/* 95% neutral monochrome inline token chip surfaces & adaptive reading column rules (zero hardcoded literals). */
 
 :root {
   --transcript-token-bg: color-mix(in srgb, var(--background) 82%, var(--card));
   --transcript-token-border: var(--border);
+  --session-reading-max-w: clamp(760px, 64vw, 960px);
+  --session-wide-block-max-w: min(1180px, 92%);
 }
 
 .dark {
@@ -18,4 +20,19 @@
 .ello-transcript-token--image {
   background-color: var(--transcript-token-bg);
   border-color: var(--transcript-token-border);
+}
+
+/* 宽屏全屏阅读时允许顶层宽表格、围栏代码块与内联 Diff 舒展至 min(1180px, 92%)；排除列表与引用内嵌子块防右偏溢出 */
+@container (min-width: 1000px) {
+  .ello-session-stream-col
+    .ello-markdown
+    [data-streamdown='table-wrapper']:not(li *):not(blockquote *),
+  .ello-session-stream-col
+    .ello-markdown
+    [data-streamdown='code-block']:not(li *):not(blockquote *),
+  .ello-session-stream-col .ello-wide-block:not(li *):not(blockquote *) {
+    width: max(100%, min(1180px, 92cqi));
+    max-width: min(1180px, 92cqi);
+    margin-inline: calc((100% - max(100%, min(1180px, 92cqi))) / 2);
+  }
 }

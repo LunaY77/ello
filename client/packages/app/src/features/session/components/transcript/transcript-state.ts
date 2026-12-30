@@ -1,5 +1,71 @@
 import { create } from 'zustand';
 
+const DISMISSED_REWIND_STORAGE_KEY = 'ello.dismissed_rewind_ids';
+const MAX_DISMISSED_REWIND_ENTRIES = 200;
+
+/** 从 `localStorage` 安全读取已由用户确认丢弃的回溯节点映射（容错无存储/坏 JSON）。 */
+export function readPersistedDismissedRewindIds(): Record<
+  string,
+  string | undefined
+> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_REWIND_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const entries = Object.entries(parsed as Record<string, unknown>).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[0] === 'string' &&
+        entry[0].length > 0 &&
+        typeof entry[1] === 'string' &&
+        entry[1].length > 0,
+    );
+    const bounded = entries.slice(-MAX_DISMISSED_REWIND_ENTRIES);
+    return Object.fromEntries(bounded);
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedDismissedRewindIds(
+  map: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const entries = Object.entries(map).filter(
+    (entry): entry is [string, string] =>
+      typeof entry[1] === 'string' && entry[1].length > 0,
+  );
+  const bounded = entries.slice(-MAX_DISMISSED_REWIND_ENTRIES);
+  const normalized: Record<string, string | undefined> =
+    Object.fromEntries(bounded);
+  if (typeof window !== 'undefined') {
+    try {
+      if (bounded.length === 0) {
+        window.localStorage.removeItem(DISMISSED_REWIND_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          DISMISSED_REWIND_STORAGE_KEY,
+          JSON.stringify(normalized),
+        );
+      }
+    } catch {
+      // 隐私模式或存储配额不足时优雅降级为内存态
+    }
+  }
+  return normalized;
+}
+
+function clearPersistedDismissedRewindIds(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(DISMISSED_REWIND_STORAGE_KEY);
+  } catch {
+    // 忽略受限存储环境异常
+  }
+}
+
 /** 过程降噪三档：显示全部 / 隐藏成功步骤 / 专注模式（待处理审批与报错永不隐藏）。 */
 export type ProcessNoiseLevel = 'show_all' | 'hide_successful' | 'zen';
 
@@ -100,6 +166,8 @@ export interface ResumeBannerOverride {
 interface TranscriptState {
   noiseLevel: ProcessNoiseLevel;
   rewindReceipts: Record<string, RewindReceipt | undefined>;
+  /** 会话级已由用户主动确认丢弃的回溯节点 ID，避免重进前重复弹出同一恢复条。 */
+  dismissedRewindIds: Record<string, string | undefined>;
   replyQuotes: Record<string, ReplyQuote | undefined>;
   /** 按 sessionId + 发送顺序/文本记录用户附带 reply_to_node_id 的引用锚点，支持回跳。 */
   sentReplies: Record<string, Record<string, ReplyQuote>>;
@@ -109,6 +177,7 @@ interface TranscriptState {
   dismissedResumeRuns: Record<string, string | undefined>;
   setNoiseLevel: (level: ProcessNoiseLevel) => void;
   setRewindReceipt: (sessionId: string, receipt: RewindReceipt | null) => void;
+  dismissRewind: (sessionId: string, rewindId: string) => void;
   setReplyQuote: (sessionId: string, quote: ReplyQuote | null) => void;
   recordSentReply: (
     sessionId: string,
@@ -125,8 +194,9 @@ interface TranscriptState {
 }
 
 const initialState = {
-  noiseLevel: 'show_all' as ProcessNoiseLevel,
+  noiseLevel: 'hide_successful' as ProcessNoiseLevel,
   rewindReceipts: {} as Record<string, RewindReceipt | undefined>,
+  dismissedRewindIds: {} as Record<string, string | undefined>,
   replyQuotes: {} as Record<string, ReplyQuote | undefined>,
   sentReplies: {} as Record<string, Record<string, ReplyQuote>>,
   handoffOrigins: {} as Record<string, HandoffOrigin | undefined>,
@@ -136,18 +206,52 @@ const initialState = {
 
 export const useTranscriptStore = create<TranscriptState>((set) => ({
   ...initialState,
+  dismissedRewindIds: readPersistedDismissedRewindIds(),
 
   setNoiseLevel: (noiseLevel) => {
     set({ noiseLevel });
   },
 
   setRewindReceipt: (sessionId, receipt) => {
-    set((state) => ({
-      rewindReceipts: {
-        ...state.rewindReceipts,
-        [sessionId]: receipt ?? undefined,
-      },
-    }));
+    set((state) => {
+      if (!receipt) {
+        return {
+          rewindReceipts: {
+            ...state.rewindReceipts,
+            [sessionId]: undefined,
+          },
+        };
+      }
+      const nextDismissed: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(state.dismissedRewindIds)) {
+        if (k !== sessionId && v) nextDismissed[k] = v;
+      }
+      return {
+        rewindReceipts: {
+          ...state.rewindReceipts,
+          [sessionId]: receipt,
+        },
+        dismissedRewindIds: writePersistedDismissedRewindIds(nextDismissed),
+      };
+    });
+  },
+
+  dismissRewind: (sessionId, rewindId) => {
+    set((state) => {
+      // 删除旧键后重插到末尾，确保超过上限时优先淘汰最久未用的记录
+      const nextDismissed: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(state.dismissedRewindIds)) {
+        if (k !== sessionId && v) nextDismissed[k] = v;
+      }
+      nextDismissed[sessionId] = rewindId;
+      return {
+        rewindReceipts: {
+          ...state.rewindReceipts,
+          [sessionId]: undefined,
+        },
+        dismissedRewindIds: writePersistedDismissedRewindIds(nextDismissed),
+      };
+    });
   },
 
   setReplyQuote: (sessionId, quote) => {
@@ -201,9 +305,11 @@ export const useTranscriptStore = create<TranscriptState>((set) => ({
   },
 
   reset: () => {
+    clearPersistedDismissedRewindIds();
     set({
       ...initialState,
       rewindReceipts: {},
+      dismissedRewindIds: {},
       replyQuotes: {},
       sentReplies: {},
       handoffOrigins: {},

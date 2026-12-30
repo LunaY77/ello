@@ -2,6 +2,7 @@ import type { DiffLineAnnotation, SelectedLineRange } from '@pierre/diffs';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Check,
+  ChevronDown,
   ChevronRight,
   Code2,
   Columns2,
@@ -11,6 +12,7 @@ import {
   FolderTree,
   GitCompareArrows,
   MessageSquare,
+  MoreHorizontal,
   Quote,
   RefreshCw,
   Rows2,
@@ -50,6 +52,11 @@ import {
 } from '@/components/diff';
 import { Button } from '@/components/ui/button';
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -67,7 +74,7 @@ import {
   useWorktreeTree,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { CodeComment } from '@/lib/api';
+import type { CodeComment, TreeNode } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
 import {
@@ -86,12 +93,32 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
+const COMPACT_FILE_DROPDOWN_BREAKPOINT_PX = 560;
 const NARROW_DRAWER_BREAKPOINT_PX = 820;
 const SPLIT_DIFF_MIN_WIDTH_PX = 760;
 const DEFAULT_SIDE_DRAWER_WIDTH_PX = 228;
 const VIRTUALIZE_LINE_THRESHOLD = 500;
 const CODE_ROW_HEIGHT_PX = 20;
 const VIRTUAL_OVERSCAN_ROWS = 30;
+
+/** Git Diff 三档基准作用域：未提交、分支累计（`base...HEAD`）与最近提交。 */
+export type DiffBaselineScope = 'uncommitted' | 'branch' | 'latest_turn';
+
+function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
+  if (!nodes || nodes.length === 0) return [];
+  const out: string[] = [];
+  const walk = (list: readonly TreeNode[]) => {
+    for (const node of list) {
+      if (node.kind === 'file') {
+        out.push(node.path);
+      } else if (node.children.length > 0) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return out;
+}
 
 const TOKEN_CLASSES: Record<TokenKind, string> = {
   plain: 'text-foreground',
@@ -127,15 +154,21 @@ export interface CodeBrowserPanelProps {
   /** 可选草稿存储键覆盖（例如未物化草稿子会话 `draft:draft:bot_1:1`）。 */
   draftKeyOverride?: string | null;
   worktreeId?: string | null;
-  /** 初始视图模式（默认 `'code'`，存在未提交 Diff 时可切至 `'diff'`）。 */
+  /** 初始视图模式（默认 `'code'`，存在 Diff 时可切至 `'diff'`）。 */
   defaultViewMode?: 'code' | 'diff';
+  /** 可选初始 Diff 基准档位（缺省为 `'uncommitted'`，工作区干净且分支有提交变更时自动切至 `'branch'`）。 */
+  defaultDiffScope?: DiffBaselineScope;
   /** 仅用于测试/Storybook 覆盖容器实测宽度（px）。 */
   panelWidthOverride?: number;
   onBindWorktree?: () => void;
-  /** 点击左侧文件树或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，.html 直开内置浏览器）。 */
+  /** 点击左侧文件树、窄格下拉或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，Diff 模式内切文件通过 `preserveDiff: true` 保持 Diff 视图）。 */
   onNavigateFile?: (
     filePath: string,
-    options?: { line?: number; openInNewTab?: boolean },
+    options?: {
+      line?: number;
+      openInNewTab?: boolean;
+      preserveDiff?: boolean;
+    },
   ) => void;
 }
 
@@ -176,6 +209,7 @@ export function CodeBrowserPanel({
   draftKeyOverride = null,
   worktreeId: worktreeIdProp,
   defaultViewMode = 'code',
+  defaultDiffScope,
   panelWidthOverride,
   onBindWorktree,
   onNavigateFile,
@@ -217,15 +251,84 @@ export function CodeBrowserPanel({
   const effectiveWorktreeId =
     worktreeIdProp !== undefined ? worktreeIdProp : resolvedFallbackWorktreeId;
 
+  const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
+  const [viewMode, setViewMode] = useState<'code' | 'diff'>(defaultViewMode);
+  const [diffScope, setDiffScope] = useState<DiffBaselineScope>(
+    defaultDiffScope ?? 'uncommitted',
+  );
+  const [userSelectedScope, setUserSelectedScope] = useState(
+    defaultDiffScope !== undefined,
+  );
+  const [compactFileDropdownOpen, setCompactFileDropdownOpen] = useState(false);
+  const [diffStyle, setDiffStyle] = useState<DiffViewMode>('unified');
+  const [selection, setSelection] = useState<LineSelection | null>(null);
+  const [diffSelection, setDiffSelection] = useState<SelectedLineRange | null>(
+    null,
+  );
+  const [isDragging, setIsDragging] = useState(false);
+  const [editing, setEditing] = useState<EditingRange | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [busyHunkIndex, setBusyHunkIndex] = useState<number | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [panelWidth, setPanelWidth] = useState(0);
+  const [panelHeight, setPanelHeight] = useState(600);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [flashingRange, setFlashingRange] = useState<{
+    start: number;
+    end: number;
+  } | null>(null);
+
   const fileQuery = useResolvedWorkspaceFile(effectiveWorktreeId, file);
   const displayFilePath = fileQuery.resolvedPath || file;
   const activeWorktreeId = fileQuery.resolvedWorktreeId ?? effectiveWorktreeId;
   const treeQuery = useWorktreeTree(activeWorktreeId);
   const statusQuery = useWorktreeGitStatus(activeWorktreeId);
+
+  const isWorkingTreeClean =
+    statusQuery.data !== undefined &&
+    statusQuery.data.staged.length === 0 &&
+    statusQuery.data.unstaged.length === 0 &&
+    statusQuery.data.untracked.length === 0;
+
+  // 智能默认档位探测：当子 Worktree 未提交改动为空且用户未手动锁档时，探测 branch (base...HEAD) 是否有已提交变更
+  const branchProbeQuery = useWorktreeGitDiff(
+    activeWorktreeId,
+    { scope: 'branch', include_hunks: false },
+    Boolean(
+      activeWorktreeId &&
+      isWorkingTreeClean &&
+      !userSelectedScope &&
+      diffScope === 'uncommitted' &&
+      !fileQuery.isReadOnlyLocal,
+    ),
+  );
+
+  useEffect(() => {
+    if (
+      !userSelectedScope &&
+      isWorkingTreeClean &&
+      diffScope === 'uncommitted' &&
+      (branchProbeQuery.data?.files.length ?? 0) > 0
+    ) {
+      setDiffScope('branch');
+    }
+  }, [
+    branchProbeQuery.data?.files.length,
+    diffScope,
+    isWorkingTreeClean,
+    userSelectedScope,
+  ]);
+
   const fileDiffQuery = useWorktreeGitDiff(
     activeWorktreeId,
-    { path: displayFilePath, include_hunks: true },
+    { scope: diffScope, path: displayFilePath, include_hunks: true },
     Boolean(activeWorktreeId && displayFilePath && !fileQuery.isReadOnlyLocal),
+  );
+  const scopeFilesDiffQuery = useWorktreeGitDiff(
+    activeWorktreeId,
+    { scope: diffScope, include_hunks: false },
+    Boolean(activeWorktreeId && !fileQuery.isReadOnlyLocal),
   );
   const normalizedSessionId =
     sessionId && sessionId !== '__new__' ? sessionId : null;
@@ -246,27 +349,6 @@ export function CodeBrowserPanel({
   const codeFlash = useCodeFlash();
   const setCodeFlash = useWorkbenchActions().setCodeFlash;
 
-  const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
-  const [viewMode, setViewMode] = useState<'code' | 'diff'>(defaultViewMode);
-  const [diffStyle, setDiffStyle] = useState<DiffViewMode>('unified');
-  const [selection, setSelection] = useState<LineSelection | null>(null);
-  const [diffSelection, setDiffSelection] = useState<SelectedLineRange | null>(
-    null,
-  );
-  const [isDragging, setIsDragging] = useState(false);
-  const [editing, setEditing] = useState<EditingRange | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [busyHunkIndex, setBusyHunkIndex] = useState<number | null>(null);
-  const [copiedPath, setCopiedPath] = useState(false);
-  const [panelWidth, setPanelWidth] = useState(0);
-  const [panelHeight, setPanelHeight] = useState(600);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [flashingRange, setFlashingRange] = useState<{
-    start: number;
-    end: number;
-  } | null>(null);
-
   const rootRef = useRef<HTMLDivElement>(null);
   const dragAnchorRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -274,7 +356,7 @@ export function CodeBrowserPanel({
   const workspaceFile = fileQuery.data ?? null;
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
-  // Observe panel width for narrow overlay drawer (< 460px), with zero-size early exit.
+  // Observe panel width for compact file dropdown (< 560px) and narrow overlay drawer (< 820px), with zero-size early exit.
   useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -404,20 +486,70 @@ export function CodeBrowserPanel({
   const fileStatuses = useMemo(() => {
     const map = new Map<string, FileGitBadge>();
     const st = statusQuery.data;
-    if (!st) return map;
-    for (const item of st.staged) {
-      map.set(item.path, toGitBadge(item.status));
+    if (st) {
+      for (const item of st.staged) {
+        map.set(item.path, toGitBadge(item.status));
+      }
+      for (const item of st.unstaged) {
+        map.set(item.path, toGitBadge(item.status));
+      }
+      for (const untrackedPath of st.untracked) {
+        if (!map.has(untrackedPath)) {
+          map.set(untrackedPath, 'A');
+        }
+      }
     }
-    for (const item of st.unstaged) {
-      map.set(item.path, toGitBadge(item.status));
-    }
-    for (const untrackedPath of st.untracked) {
-      if (!map.has(untrackedPath)) {
-        map.set(untrackedPath, 'A');
+    for (const diffFile of scopeFilesDiffQuery.data?.files ?? []) {
+      if (!map.has(diffFile.path)) {
+        map.set(diffFile.path, toGitBadge(diffFile.status));
       }
     }
     return map;
-  }, [statusQuery.data]);
+  }, [scopeFilesDiffQuery.data?.files, statusQuery.data]);
+
+  const compactFileDropdownItems = useMemo(() => {
+    const out: Array<{
+      path: string;
+      added: number;
+      deleted: number;
+      changed: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    for (const diffFile of scopeFilesDiffQuery.data?.files ?? []) {
+      if (seen.has(diffFile.path)) continue;
+      seen.add(diffFile.path);
+      out.push({
+        path: diffFile.path,
+        added: diffFile.added,
+        deleted: diffFile.deleted,
+        changed: true,
+      });
+    }
+    for (const treePath of flattenTreeFiles(treeQuery.data?.entries)) {
+      if (seen.has(treePath)) continue;
+      seen.add(treePath);
+      out.push({
+        path: treePath,
+        added: 0,
+        deleted: 0,
+        changed: fileStatuses.has(treePath),
+      });
+    }
+    if (displayFilePath && !seen.has(displayFilePath)) {
+      out.unshift({
+        path: displayFilePath,
+        added: 0,
+        deleted: 0,
+        changed: false,
+      });
+    }
+    return out;
+  }, [
+    displayFilePath,
+    fileStatuses,
+    scopeFilesDiffQuery.data?.files,
+    treeQuery.data?.entries,
+  ]);
 
   const modifiedFiles = useMemo(
     () => new Set<string>(fileStatuses.keys()),
@@ -539,9 +671,17 @@ export function CodeBrowserPanel({
       treeQuery.refetch(),
       statusQuery.refetch(),
       fileDiffQuery.refetch(),
+      scopeFilesDiffQuery.refetch(),
       commentsQuery.refetch(),
     ]);
-  }, [commentsQuery, fileDiffQuery, fileQuery, statusQuery, treeQuery]);
+  }, [
+    commentsQuery,
+    fileDiffQuery,
+    fileQuery,
+    scopeFilesDiffQuery,
+    statusQuery,
+    treeQuery,
+  ]);
 
   const handleCopyPath = useCallback(async () => {
     try {
@@ -749,6 +889,7 @@ export function CodeBrowserPanel({
     if (
       !activeWorktreeId ||
       fileQuery.isReadOnlyLocal ||
+      diffScope !== 'uncommitted' ||
       diffHunks.length === 0
     ) {
       return undefined;
@@ -770,6 +911,7 @@ export function CodeBrowserPanel({
     activeWorktreeId,
     busyHunkIndex,
     diffHunks.length,
+    diffScope,
     fileQuery.isReadOnlyLocal,
     hunkActionMode,
     runHunkMutation,
@@ -942,13 +1084,18 @@ export function CodeBrowserPanel({
     [displayFilePath],
   );
   const effectivePanelWidth = panelWidthOverride ?? panelWidth;
+  const isCompactPane =
+    effectivePanelWidth > 0 &&
+    effectivePanelWidth < COMPACT_FILE_DROPDOWN_BREAKPOINT_PX;
   const isNarrowPanel =
     effectivePanelWidth > 0 &&
     effectivePanelWidth < NARROW_DRAWER_BREAKPOINT_PX;
+  const showPermanentTreeDrawer =
+    codeTreeOpen && (!isCompactPane || drawerMode === 'contents');
   const effectiveCodeWidth =
     effectivePanelWidth === 0
       ? 0
-      : codeTreeOpen && !isNarrowPanel
+      : showPermanentTreeDrawer && !isNarrowPanel
         ? Math.max(0, effectivePanelWidth - DEFAULT_SIDE_DRAWER_WIDTH_PX)
         : effectivePanelWidth;
   const canSplitDiff =
@@ -956,6 +1103,27 @@ export function CodeBrowserPanel({
   const effectiveDiffStyle: DiffViewMode = canSplitDiff ? diffStyle : 'unified';
   const showToolbarDiffControls =
     viewMode === 'diff' && !fileDiffEntry?.is_binary && diffHunks.length > 0;
+  const activeBaseRef =
+    fileDiffQuery.data?.base_ref?.trim() ||
+    scopeFilesDiffQuery.data?.base_ref?.trim() ||
+    'base';
+  const hasAnyBranchOrTurnDiff =
+    hasFileDiff || (scopeFilesDiffQuery.data?.files.length ?? 0) > 0;
+  const handleSelectFileFromPanel = useCallback(
+    (targetPath: string) => {
+      if (onNavigateFile) {
+        onNavigateFile(targetPath, { preserveDiff: viewMode === 'diff' });
+      } else {
+        openPanelTab({
+          id: `file:${targetPath}`,
+          kind: 'code',
+          file: targetPath,
+        });
+      }
+      setCompactFileDropdownOpen(false);
+    },
+    [onNavigateFile, openPanelTab, viewMode],
+  );
   const showFloatingPill =
     !isDragging && selBounds !== null && editing === null;
   const pillAnchorLine = selBounds
@@ -1006,90 +1174,249 @@ export function CodeBrowserPanel({
     <div
       ref={rootRef}
       data-testid="code-browser-panel"
+      data-compact-pane={isCompactPane ? 'true' : 'false'}
+      data-diff-scope={diffScope}
       className="flex h-full min-h-0 flex-col bg-card"
     >
-      {/* Top 32px breadcrumb & light actions */}
-      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border bg-card px-2.5 font-mono text-[11px] text-muted-foreground">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant={codeTreeOpen ? 'secondary' : 'ghost'}
-              size="icon-xs"
-              aria-pressed={codeTreeOpen}
-              aria-label={t('code.toggleTree')}
-              onClick={() => {
-                if (!codeTreeOpen) setDrawerMode('files');
-                toggleCodeTree();
-              }}
-              className="shrink-0"
-            >
-              <FolderTree className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('code.toggleTree')}</TooltipContent>
-        </Tooltip>
+      {/* 单行 36px 仪器工具栏：窄格 <560px 自动切为紧凑文件下拉选择器 + 三档 Diff 基准切换 */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-card px-2 font-mono text-2xs text-muted-foreground">
+        {!isCompactPane ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={codeTreeOpen ? 'secondary' : 'ghost'}
+                size="icon-xs"
+                aria-pressed={codeTreeOpen}
+                aria-label={t('code.toggleTree')}
+                onClick={() => {
+                  if (!codeTreeOpen) setDrawerMode('files');
+                  toggleCodeTree();
+                }}
+                className="shrink-0"
+              >
+                <FolderTree className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('code.toggleTree')}</TooltipContent>
+          </Tooltip>
+        ) : null}
 
-        <nav
-          aria-label={file}
-          title={file}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-1"
-        >
-          {breadcrumbParts.map((part, idx) => {
-            const isLast = idx === breadcrumbParts.length - 1;
-            return (
-              <Fragment key={`${part}-${idx}`}>
-                {idx > 0 && (
-                  <ChevronRight
-                    aria-hidden
-                    className="size-3 shrink-0 opacity-60"
-                  />
-                )}
-                <span
-                  className={cn(
-                    'truncate',
-                    isLast &&
-                      'max-w-[55%] shrink-0 font-medium text-foreground',
-                  )}
-                >
-                  {part}
+        {isCompactPane ? (
+          <Popover
+            open={compactFileDropdownOpen}
+            onOpenChange={setCompactFileDropdownOpen}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="code-compact-file-dropdown-trigger"
+                aria-expanded={compactFileDropdownOpen}
+                title={displayFilePath}
+                className="inline-flex h-6 max-w-[200px] min-w-[110px] flex-1 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/50 px-2 font-mono text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <FolderTree
+                  aria-hidden
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {baseName(displayFilePath) || displayFilePath}
                 </span>
-              </Fragment>
-            );
-          })}
-        </nav>
+                <ChevronDown
+                  aria-hidden
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              sideOffset={4}
+              data-testid="code-compact-file-dropdown"
+              className="w-72 overflow-hidden p-1"
+            >
+              <div className="max-h-64 overflow-y-auto">
+                {compactFileDropdownItems.length === 0 ? (
+                  <p className="px-2 py-3 text-center font-sans text-xs text-muted-foreground">
+                    {pick({ zh: '当前目录暂无文件', en: 'No files available' })}
+                  </p>
+                ) : (
+                  compactFileDropdownItems.map((entry) => {
+                    const isActiveEntry = entry.path === displayFilePath;
+                    return (
+                      <button
+                        key={entry.path}
+                        type="button"
+                        data-testid="code-compact-file-option"
+                        data-file-path={entry.path}
+                        onClick={() => {
+                          handleSelectFileFromPanel(entry.path);
+                        }}
+                        className={cn(
+                          'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-sm px-2 text-left font-mono text-xs transition-colors hover:bg-accent',
+                          isActiveEntry
+                            ? 'bg-accent font-medium text-foreground'
+                            : 'text-foreground/85',
+                        )}
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {entry.path}
+                        </span>
+                        {(entry.added > 0 || entry.deleted > 0) && (
+                          <span className="flex shrink-0 items-center gap-1 text-2xs tabular-nums">
+                            {entry.added > 0 && (
+                              <span className="text-diff-add-fg">
+                                +{entry.added}
+                              </span>
+                            )}
+                            {entry.deleted > 0 && (
+                              <span className="text-diff-del-fg">
+                                -{entry.deleted}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <nav
+            aria-label={file}
+            title={file}
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-1"
+          >
+            {breadcrumbParts.map((part, idx) => {
+              const isLast = idx === breadcrumbParts.length - 1;
+              return (
+                <Fragment key={`${part}-${idx}`}>
+                  {idx > 0 && (
+                    <ChevronRight
+                      aria-hidden
+                      className="size-3 shrink-0 opacity-60"
+                    />
+                  )}
+                  <span
+                    className={cn(
+                      'truncate',
+                      isLast &&
+                        'max-w-[55%] shrink-0 font-medium text-foreground',
+                    )}
+                  >
+                    {part}
+                  </span>
+                </Fragment>
+              );
+            })}
+          </nav>
+        )}
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
+          {viewMode === 'diff' && !fileQuery.isReadOnlyLocal ? (
+            <div
+              role="group"
+              data-testid="code-diff-scope-switcher"
+              aria-label={pick({ zh: 'Diff 基准范围', en: 'Diff baseline' })}
+              className="inline-flex h-6 shrink-0 items-center rounded-sm border border-border bg-muted p-0.5 font-sans text-2xs"
+            >
+              {(
+                [
+                  {
+                    value: 'uncommitted',
+                    label: pick({ zh: '未提交', en: 'Uncommitted' }),
+                    title: pick({
+                      zh: '工作区未提交更改',
+                      en: 'Uncommitted working tree changes',
+                    }),
+                  },
+                  {
+                    value: 'branch',
+                    label: isCompactPane
+                      ? pick({ zh: '分支累计', en: 'Branch' })
+                      : pick({
+                          zh: `分支累计 (${activeBaseRef}...HEAD)`,
+                          en: `Branch (${activeBaseRef}...HEAD)`,
+                        }),
+                    title: pick({
+                      zh: `分支累计变更 (${activeBaseRef}...HEAD)`,
+                      en: `Cumulative branch diff (${activeBaseRef}...HEAD)`,
+                    }),
+                  },
+                  {
+                    value: 'latest_turn',
+                    label: pick({ zh: '最近提交', en: 'Latest' }),
+                    title: pick({
+                      zh: '最近一次提交变更',
+                      en: 'Latest commit diff',
+                    }),
+                  },
+                ] as const
+              ).map((opt) => {
+                const selected = diffScope === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`diff-scope-${opt.value}`}
+                    aria-pressed={selected}
+                    title={opt.title}
+                    onClick={() => {
+                      setUserSelectedScope(true);
+                      setDiffScope(opt.value);
+                      setDiffSelection(null);
+                      setSelection(null);
+                    }}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center rounded-xs px-1.5 font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                      selected
+                        ? 'bg-background text-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
           {showToolbarDiffControls && (
             <>
-              <DiffStats added={diffStats.added} removed={diffStats.removed} />
-              <div
-                role="group"
-                data-testid="code-browser-diff-layout-toggle"
-                aria-label={pick({
-                  zh: '差异视图模式',
-                  en: 'Diff layout mode',
-                })}
-                className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
-              >
-                <button
-                  type="button"
-                  aria-pressed={effectiveDiffStyle === 'unified'}
-                  data-testid="diff-mode-unified"
-                  onClick={() => {
-                    setDiffStyle('unified');
-                  }}
-                  className={cn(
-                    'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                    effectiveDiffStyle === 'unified'
-                      ? 'bg-background text-foreground'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
+              {!isCompactPane && (
+                <DiffStats
+                  added={diffStats.added}
+                  removed={diffStats.removed}
+                />
+              )}
+              {canSplitDiff && (
+                <div
+                  role="group"
+                  data-testid="code-browser-diff-layout-toggle"
+                  aria-label={pick({
+                    zh: '差异视图模式',
+                    en: 'Diff layout mode',
+                  })}
+                  className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
                 >
-                  <Rows2 aria-hidden className="size-3" />
-                  <span>{pick({ zh: '统一', en: 'Unified' })}</span>
-                </button>
-                {canSplitDiff && (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveDiffStyle === 'unified'}
+                    data-testid="diff-mode-unified"
+                    onClick={() => {
+                      setDiffStyle('unified');
+                    }}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                      effectiveDiffStyle === 'unified'
+                        ? 'bg-background text-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Rows2 aria-hidden className="size-3" />
+                    <span>{pick({ zh: '统一', en: 'Unified' })}</span>
+                  </button>
                   <button
                     type="button"
                     aria-pressed={effectiveDiffStyle === 'split'}
@@ -1107,12 +1434,12 @@ export function CodeBrowserPanel({
                     <Columns2 aria-hidden className="size-3" />
                     <span>{pick({ zh: '并排', en: 'Split' })}</span>
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </>
           )}
 
-          {(hasFileDiff || viewMode === 'diff') && (
+          {(hasAnyBranchOrTurnDiff || viewMode === 'diff') && (
             <div
               role="tablist"
               data-testid="code-browser-mode-tabs"
@@ -1129,13 +1456,13 @@ export function CodeBrowserPanel({
                   setDiffSelection(null);
                 }}
                 className={cn(
-                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-xs px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   viewMode === 'code'
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <Code2 aria-hidden className="size-3" />
+                {!isCompactPane && <Code2 aria-hidden className="size-3" />}
                 <span>{pick({ zh: '源码', en: 'Code' })}</span>
               </button>
               <button
@@ -1149,57 +1476,63 @@ export function CodeBrowserPanel({
                   setEditing(null);
                 }}
                 className={cn(
-                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-xs px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   viewMode === 'diff'
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <GitCompareArrows aria-hidden className="size-3" />
+                {!isCompactPane && (
+                  <GitCompareArrows aria-hidden className="size-3" />
+                )}
                 <span>Diff</span>
               </button>
             </div>
           )}
 
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
+          {isCompactPane ? (
+            <Popover>
+              <PopoverTrigger asChild>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  data-testid="code-compact-actions-trigger"
                   aria-label={pick({
-                    zh: '复制文件路径',
-                    en: 'Copy file path',
+                    zh: '更多代码操作',
+                    en: 'More code actions',
                   })}
+                  className="shrink-0"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={4}
+                className="w-40 overflow-hidden p-1 font-sans"
+              >
+                <button
+                  type="button"
                   onClick={() => {
                     void handleCopyPath();
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
                   {copiedPath ? (
-                    <Check className="size-3.5 text-success" />
+                    <Check aria-hidden className="size-3.5 text-success" />
                   ) : (
-                    <Copy className="size-3.5" />
+                    <Copy
+                      aria-hidden
+                      className="size-3.5 text-muted-foreground"
+                    />
                   )}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {pick({ zh: '复制文件路径', en: 'Copy file path' })}
-              </TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
+                  <span>
+                    {pick({ zh: '复制文件路径', en: 'Copy file path' })}
+                  </span>
+                </button>
+                <button
                   type="button"
-                  variant={
-                    codeTreeOpen && drawerMode === 'contents'
-                      ? 'secondary'
-                      : 'ghost'
-                  }
-                  size="icon-xs"
-                  aria-pressed={codeTreeOpen && drawerMode === 'contents'}
-                  aria-label={t('code.tabContents')}
                   onClick={() => {
                     if (codeTreeOpen && drawerMode === 'contents') {
                       setCodeTreeOpen(false);
@@ -1208,36 +1541,108 @@ export function CodeBrowserPanel({
                       setCodeTreeOpen(true);
                     }
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  <Search className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('code.tabContents')}</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
+                  <Search
+                    aria-hidden
+                    className="size-3.5 text-muted-foreground"
+                  />
+                  <span>{t('code.tabContents')}</span>
+                </button>
+                <button
                   type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('code.refresh')}
                   onClick={() => {
                     void handleRefresh();
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  <RefreshCw className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('code.refresh')}</TooltipContent>
-            </Tooltip>
-          </div>
+                  <RefreshCw
+                    aria-hidden
+                    className="size-3.5 text-muted-foreground"
+                  />
+                  <span>{t('code.refresh')}</span>
+                </button>
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={pick({
+                      zh: '复制文件路径',
+                      en: 'Copy file path',
+                    })}
+                    onClick={() => {
+                      void handleCopyPath();
+                    }}
+                  >
+                    {copiedPath ? (
+                      <Check className="size-3.5 text-success" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {pick({ zh: '复制文件路径', en: 'Copy file path' })}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant={
+                      codeTreeOpen && drawerMode === 'contents'
+                        ? 'secondary'
+                        : 'ghost'
+                    }
+                    size="icon-xs"
+                    aria-pressed={codeTreeOpen && drawerMode === 'contents'}
+                    aria-label={t('code.tabContents')}
+                    onClick={() => {
+                      if (codeTreeOpen && drawerMode === 'contents') {
+                        setCodeTreeOpen(false);
+                      } else {
+                        setDrawerMode('contents');
+                        setCodeTreeOpen(true);
+                      }
+                    }}
+                  >
+                    <Search className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('code.tabContents')}</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('code.refresh')}
+                    onClick={() => {
+                      void handleRefresh();
+                    }}
+                  >
+                    <RefreshCw className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('code.refresh')}</TooltipContent>
+              </Tooltip>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Main split: LEFT collapsible resizable file tree (or left-edge overlay when < 820px), RIGHT code viewer */}
+      {/* Main split: LEFT collapsible file tree (auto-hidden under <560px in favor of compact top-bar dropdown), RIGHT code viewer */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-background">
-        {codeTreeOpen && (
+        {showPermanentTreeDrawer && (
           <CodeTreeDrawer
             worktreeId={activeWorktreeId}
             tree={treeQuery.data?.entries ?? []}
@@ -1249,7 +1654,10 @@ export function CodeBrowserPanel({
             onModeChange={setDrawerMode}
             onSelectFile={(path, opts) => {
               if (onNavigateFile) {
-                onNavigateFile(path, { openInNewTab: opts?.openInNewTab });
+                onNavigateFile(path, {
+                  openInNewTab: opts?.openInNewTab,
+                  preserveDiff: viewMode === 'diff',
+                });
               } else {
                 openPanelTab({
                   id: `file:${path}`,
@@ -1336,10 +1744,22 @@ export function CodeBrowserPanel({
               renderAnnotation={renderDiffAnnotation}
               renderFallbackAnnotation={renderFallbackDiffAnnotation}
               hunkActions={hunkActions}
-              emptyLabel={pick({
-                zh: '当前文件无未提交差异',
-                en: 'No uncommitted diff for this file',
-              })}
+              emptyLabel={
+                diffScope === 'branch'
+                  ? pick({
+                      zh: '当前文件在当前分支无累计差异',
+                      en: 'No cumulative branch diff for this file',
+                    })
+                  : diffScope === 'latest_turn'
+                    ? pick({
+                        zh: '当前文件在最近提交中无差异',
+                        en: 'No diff in latest commit for this file',
+                      })
+                    : pick({
+                        zh: '当前文件无未提交差异',
+                        en: 'No uncommitted diff for this file',
+                      })
+              }
             />
           </div>
         ) : (

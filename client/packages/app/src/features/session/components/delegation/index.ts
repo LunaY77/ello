@@ -14,6 +14,7 @@ export {
   isElementInertOrHidden,
   isImeComposingKeyboardEvent,
   isToggleDelegationShortcutEvent,
+  localizeDelegationActivity,
   normalizeDelegationStatus,
   partitionDelegations,
   selectStackedDelegationAvatars,

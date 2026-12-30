@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   screen,
   waitFor,
@@ -30,7 +31,11 @@ vi.mock('./composer/Composer', async (importOriginal) => {
 import { NewSessionView } from './NewSessionView';
 import { SessionView } from './SessionView';
 import { getSideChatState } from './transcript/side-chat-store';
-import { getTranscriptState } from './transcript/transcript-state';
+import {
+  getTranscriptState,
+  readPersistedDismissedRewindIds,
+  useTranscriptStore,
+} from './transcript/transcript-state';
 
 import { Toaster } from '@/components/ui/sonner';
 import { ConnectionBanner } from '@/features/connection';
@@ -160,10 +165,6 @@ describe('SessionView', () => {
         },
       },
     );
-    expect(
-      await within(log).findByRole('button', { name: /^read/ }),
-    ).toBeInTheDocument();
-
     backend.appendItem(session.id, {
       type: 'message',
       role: 'assistant',
@@ -171,6 +172,15 @@ describe('SessionView', () => {
     });
     backend.endRun(session.id);
     expect(await within(log).findByText('整理好了。')).toBeInTheDocument();
+    // 默认 hide_successful 折叠为一行可展开摘要，点击后可展开查看 read 工具详情
+    const foldSummary = await within(log).findByTestId(
+      'process-trace-expand-summary',
+    );
+    expect(foldSummary).toHaveTextContent(/已完成 1 步操作/);
+    await user.click(foldSummary);
+    expect(
+      await within(log).findByRole('button', { name: /^read/ }),
+    ).toBeInTheDocument();
   });
 
   it('retries a failed send with the same Idempotency-Key', async () => {
@@ -300,6 +310,7 @@ describe('SessionView', () => {
   });
 
   it('streams Per-Session SSE thinking & text deltas as a draft and swaps to records on completion', async () => {
+    getTranscriptState().setNoiseLevel('show_all');
     const backend = new FakeBackend();
     const session = backend.addSession();
     backend.startRun(session.id, 'run-stream');
@@ -544,7 +555,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     const restoreBanner = await screen.findByRole('region', { name: '恢复' });
     expect(restoreBanner).toHaveAttribute('data-rewind-id');
     await user.click(
-      within(restoreBanner).getByRole('button', { name: '恢复' }),
+      within(restoreBanner).getByRole('button', { name: '恢复对话' }),
     );
     expect(
       await within(log).findByText('好的，已经完成初步拆分。'),
@@ -1184,5 +1195,402 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     expect(draft).toHaveTextContent('delta-1 delta-2 delta-3 delta-4');
     // 流式 Token 增量仅驱动 Transcript 内部刷新，绝不触发外层 SessionPane / Composer 陪跑重渲染
     expect(composerRenderCount).toBe(rendersBeforeStreaming);
+  });
+
+  it('hydrates server-persisted active_rewind on session mount and allows restoring or discarding', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess_active_rewind_hydrate',
+      title: '回溯水合会话',
+    });
+    session.active_rewind = {
+      rewind_id: 'rw_persisted_99',
+      discarded_count: 4,
+      created_at: '2026-12-30T10:00:00.000Z',
+    };
+    backend.startRun(session.id);
+    backend.appendOwnerMessage(session.id, '保留的第一轮问题');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '保留的第一轮回答' }],
+    });
+    backend.endRun(session.id);
+
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      if (!origFetch) {
+        throw new Error('missing origFetch');
+      }
+      const res = await origFetch(input, init);
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (
+        res.ok &&
+        new URL(url, 'http://127.0.0.1').pathname ===
+          `/v1/sessions/${session.id}` &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        const body = (await res.json()) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            ...body,
+            active_rewind: {
+              rewind_id: 'rw_persisted_99',
+              discarded_count: 4,
+              created_at: '2026-12-30T10:00:00.000Z',
+            },
+          }),
+          {
+            status: res.status,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+      return res;
+    };
+
+    renderWithProviders(<SessionView sessionId={session.id} />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+
+    const banner = await screen.findByTestId('rewind-restore-banner');
+    expect(banner).toHaveAttribute('data-rewind-id', 'rw_persisted_99');
+    expect(banner).toHaveTextContent(
+      '已回溯至此节点（暂存了被撤回的 4 轮对话）',
+    );
+    expect(
+      within(banner).getByRole('button', { name: '恢复对话' }),
+    ).toBeInTheDocument();
+
+    const dismissBtn = within(banner).getByTestId('rewind-dismiss-btn');
+    // P0-1: accessible name must match visible label (zero label-content-name-mismatch)
+    expect(dismissBtn).toHaveAccessibleName('确认丢弃');
+
+    // Clicking Confirm Discard hides the hydrated banner and persists across simulated reload
+    await user.click(dismissBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('rewind-restore-banner')).toBeNull();
+    });
+    expect(readPersistedDismissedRewindIds()[session.id]).toBe(
+      'rw_persisted_99',
+    );
+
+    // Simulate full page reload: clear in-memory receipts and rehydrate dismissed ids from localStorage
+    cleanup();
+    useTranscriptStore.setState({
+      rewindReceipts: {},
+      dismissedRewindIds: readPersistedDismissedRewindIds(),
+    });
+    renderWithProviders(<SessionView sessionId={session.id} />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+    await screen.findByText('保留的第一轮回答');
+    expect(screen.queryByTestId('rewind-restore-banner')).toBeNull();
+  });
+
+  it('optimistically clears cached active_rewind on Restore without flash-back', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess_restore_no_flash',
+      title: '恢复无闪回验证',
+    });
+    backend.appendOwnerMessage(session.id, '第一轮');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '第一轮回答' }],
+    });
+    backend.endRun(session.id);
+
+    let restoredOnServer = false;
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      if (!origFetch) throw new Error('missing origFetch');
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const pathname = new URL(url, 'http://127.0.0.1').pathname;
+      if (
+        pathname === `/v1/sessions/${session.id}/restore` &&
+        init?.method === 'POST'
+      ) {
+        restoredOnServer = true;
+        return new Response(JSON.stringify({ restored_count: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const res = await origFetch(input, init);
+      if (
+        res.ok &&
+        pathname === `/v1/sessions/${session.id}` &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        const body = (await res.json()) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            ...body,
+            active_rewind: restoredOnServer
+              ? null
+              : {
+                  rewind_id: 'rw_restore_once',
+                  discarded_count: 2,
+                  created_at: '2026-12-30T10:00:00.000Z',
+                },
+          }),
+          {
+            status: res.status,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+      return res;
+    };
+
+    renderWithProviders(<SessionView sessionId={session.id} />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+
+    const banner = await screen.findByTestId('rewind-restore-banner');
+    await user.click(within(banner).getByTestId('rewind-restore-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('rewind-restore-banner')).toBeNull();
+    });
+    expect(getTranscriptState().dismissedRewindIds[session.id]).toBe(
+      'rw_restore_once',
+    );
+  });
+
+  it('stacks Docked Rim approval slot above delegation strip with clean corners and advances queued command approvals via keyed remount', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess_docked_queue_order',
+      title: '双审批队列与叠层顺序',
+    });
+    backend.startRun(session.id, 'run-q-1');
+    if (session.active_run) {
+      session.active_run.status = 'waiting_for_user';
+    }
+    backend.appendOwnerMessage(session.id, '依次执行两条命令并委派子任务');
+    backend.inbox.unshift(
+      {
+        id: 'inb-q-1',
+        kind: 'cmd',
+        state: 'pending',
+        bot_id: session.bot_id,
+        session_id: session.id,
+        run_id: 'run-q-1',
+        title: '执行第一条命令',
+        summary: 'echo step-one',
+        payload: {
+          tool: 'bash',
+          command: 'echo step-one',
+          arguments: { command: 'echo step-one' },
+        },
+        resolution: null,
+        args_hash: 'sha256:step-one',
+        created_at: new Date(Date.now() - 40_000).toISOString(),
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: 'inb-q-2',
+        kind: 'cmd',
+        state: 'pending',
+        bot_id: session.bot_id,
+        session_id: session.id,
+        run_id: 'run-q-1',
+        title: '执行第二条命令',
+        summary: 'echo step-two',
+        payload: {
+          tool: 'bash',
+          command: 'echo step-two',
+          arguments: { command: 'echo step-two' },
+        },
+        resolution: null,
+        args_hash: 'sha256:step-two',
+        created_at: new Date(Date.now() - 20_000).toISOString(),
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    );
+
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      if (!origFetch) throw new Error('missing origFetch');
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (new URL(url, 'http://127.0.0.1').pathname.endsWith('/delegations')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'del_1',
+                session_id: 'sess_child_1',
+                bot_id: session.bot_id,
+                bot_name: 'qa-mac',
+                bot_avatar_ref: null,
+                title: '并行巡检',
+                status: 'running',
+                current_activity: '正在验证界面',
+                elapsed_seconds: 12,
+                started_at: new Date(Date.now() - 12_000).toISOString(),
+                branch: null,
+                sub_worker_count: 0,
+                origin_bot_name: null,
+                brief: null,
+                pending_decision: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    };
+
+    renderWithProviders(<SessionView sessionId={session.id} />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+
+    const dockedRim = await screen.findByTestId('composer-docked-rim');
+    const approvalSlot = await within(dockedRim).findByTestId(
+      'composer-docked-approval-slot',
+    );
+    const delegationSlot = await within(dockedRim).findByTestId(
+      'session-live-delegation-pill-slot',
+    );
+
+    // P1-4: approval slot sits strictly ABOVE delegation strip; lower strip has no top corner radius
+    expect(
+      Boolean(
+        approvalSlot.compareDocumentPosition(delegationSlot) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      within(delegationSlot).getByTestId('live-delegation-dock'),
+    ).toHaveClass('rounded-none');
+
+    // Queue shows 1 / 2 for first command; resolving advances cleanly to second command via keyed remount
+    const firstCard = within(approvalSlot).getByTestId('approval-call-card');
+    expect(firstCard).toHaveTextContent('echo step-one');
+    expect(firstCard).toHaveTextContent('1 / 2');
+
+    await user.click(
+      within(firstCard).getByRole('button', { name: '允许 #inb-q-1' }),
+    );
+
+    await waitFor(() => {
+      const nextCard = within(approvalSlot).getByTestId('approval-call-card');
+      expect(nextCard).toHaveTextContent('echo step-two');
+    });
+    const secondCard = within(approvalSlot).getByTestId('approval-call-card');
+    const secondAllowBtn = within(secondCard).getByRole('button', {
+      name: '允许 #inb-q-2',
+    });
+    expect(secondAllowBtn).toBeEnabled();
+    await user.click(secondAllowBtn);
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === 'inb-q-2')?.state).toBe(
+        'resolved',
+      );
+    });
+  });
+
+  it('renders static amber awaiting_approval state, single docked ApprovalCallCard without fake 120s countdown, and embedded 32px delegation strip inside Composer Docked Rim', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess_awaiting_docked',
+      title: '审批挂起会话',
+    });
+    backend.startRun(session.id, 'run-wait-1');
+    if (session.active_run) {
+      session.active_run.status = 'waiting_for_user';
+    }
+    backend.appendOwnerMessage(session.id, '部署预览环境');
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'call_bash_wait',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'pnpm build', timeout: 120 }),
+    });
+    backend.appendItem(
+      session.id,
+      {
+        type: 'function_call_output',
+        call_id: 'call_bash_wait',
+        output: '等待审批',
+      },
+      { outcome: 'success', metadata: { approval_id: 'inb-docked-1' } },
+    );
+    backend.inbox.unshift({
+      id: 'inb-docked-1',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: session.bot_id,
+      session_id: session.id,
+      run_id: 'run-wait-1',
+      title: '执行命令 pnpm build',
+      summary: 'pnpm build',
+      payload: {
+        tool: 'bash',
+        command: 'pnpm build',
+        arguments: { command: 'pnpm build', timeout: 120 },
+      },
+      resolution: null,
+      args_hash: 'sha256:pnpm-build',
+      created_at: new Date(Date.now() - 65_000).toISOString(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+
+    open(backend, `/s/${session.id}`);
+
+    // Composer Docked Rim hosts the single .security-surface ApprovalCallCard
+    const dockedRim = await screen.findByTestId('composer-docked-rim');
+    const approvalSlot = within(dockedRim).getByTestId(
+      'composer-docked-approval-slot',
+    );
+    const card = within(approvalSlot).getByTestId('approval-call-card');
+    expect(card).toHaveClass('security-surface');
+    expect(card).toHaveAttribute('data-approval-variant', 'docked');
+    expect(card).toHaveTextContent('批准后执行超时上限 120s');
+    expect(
+      within(card).getByTestId('approval-paused-status'),
+    ).toHaveTextContent(/等待你批准命令/);
+
+    // Transcript renders a quiet frameless single-line awaiting row (zero double-box ghosting)
+    const log = screen.getByRole('log', { name: '对话' });
+    expect(within(log).queryByTestId('approval-call-card')).toBeNull();
+    const inlineRow = within(log).getByTestId('awaiting-approval-inline-row');
+    expect(inlineRow).toHaveTextContent('pnpm build');
+    expect(inlineRow).toHaveTextContent('等待批准');
+    expect(log.querySelectorAll('.ello-tl-spinner')).toHaveLength(0);
   });
 });

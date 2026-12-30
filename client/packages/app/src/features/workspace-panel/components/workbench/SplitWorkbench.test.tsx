@@ -2243,4 +2243,99 @@ describe('SplitWorkbench components', () => {
       screen.getByTestId(`sync-content-${PROMOTED_TERM_ID}`),
     ).toBeVisible();
   });
+
+  it('renders seamless 0px radius panes, 1px split dividers, and single-row 36px headers with delegation origin, persistent preview badge, and inline terminal actions', async () => {
+    const user = userEvent.setup();
+    const onNavParent = vi.fn();
+    const onOpenPreview = vi.fn();
+
+    const layout: LayoutNode = {
+      type: 'split',
+      id: 's-seamless',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-chat',
+        tabs: [SESSION_ID],
+        active: SESSION_ID,
+      },
+      b: {
+        type: 'group',
+        id: 'g-term',
+        tabs: [TERM_ID],
+        active: TERM_ID,
+      },
+    };
+
+    const baseSessionTab = BASE_TABS[SESSION_ID];
+    const baseTermTab = BASE_TABS[TERM_ID];
+    if (!baseSessionTab || !baseTermTab) {
+      throw new Error('missing base tabs');
+    }
+    const tabs: Record<string, SplitWorkbenchTab> = {
+      [SESSION_ID]: {
+        ...baseSessionTab,
+        delegationParent: {
+          label: '来自 主会话',
+          onNavigate: onNavParent,
+        },
+        previewReady: {
+          label: '预览就绪 :5173',
+          url: 'http://localhost:5173',
+          onOpen: onOpenPreview,
+        },
+      },
+      [TERM_ID]: {
+        ...baseTermTab,
+        title: 'zsh · feat/demo',
+        headerTooltip: '/Users/dev/code/ello',
+        headerActions: (
+          <span data-testid="inline-term-port">localhost:5173</span>
+        ),
+      },
+    };
+
+    renderWithTooltip(
+      <SplitWorkbenchCanvas
+        layout={layout}
+        onLayoutChange={() => undefined}
+        tabs={tabs}
+        protectedSessionTabId={SESSION_ID}
+        viewportOverride={{ width: 1280, height: 800 }}
+        renderTabContent={(tab) => <div>{tab.id}</div>}
+      />,
+    );
+
+    const canvas = screen.getByTestId('split-workbench-canvas');
+    expect(canvas).toHaveClass('p-0');
+    const divider = screen.getByTestId('split-resizer-s-seamless');
+    expect(divider).toHaveClass('w-px', 'bg-border');
+
+    // Both headers are single-row 36px (h-9) and panes are seamless 0px radius
+    const chatHeader = screen.getByTestId('pane-header-g-chat');
+    const termHeader = screen.getByTestId('pane-header-g-term');
+    expect(chatHeader).toHaveClass('h-9');
+    expect(termHeader).toHaveClass('h-9');
+    expect(
+      screen
+        .getByTestId('split-pane-g-chat')
+        .querySelector('[data-pane-surface="seamless"]'),
+    ).toHaveClass('rounded-none', 'shadow-none');
+
+    // Chat 36px header hosts delegation parent chip + persistent emerald preview badge
+    await user.click(screen.getByTestId('pane-header-delegation-origin'));
+    expect(onNavParent).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId('pane-header-preview-ready'));
+    expect(onOpenPreview).toHaveBeenCalledTimes(1);
+
+    // Terminal 36px header carries full cwd tooltip attribute + inline port actions
+    expect(screen.getByTestId(`pane-tab-${TERM_ID}`)).toHaveAttribute(
+      'data-full-path',
+      '/Users/dev/code/ello',
+    );
+    expect(screen.getByTestId('inline-term-port')).toHaveTextContent(
+      'localhost:5173',
+    );
+  });
 });

@@ -307,6 +307,8 @@ export interface WorkbenchState {
   pendingItemDetailId: string | null;
   /** 跨 Space 后台铺场完成顶部非打断轻提示条（焦点礼仪）。 */
   stageReadyNotice: StageReadyNotice | null;
+  /** 各 Space 最近一次铺场就绪记录（`StageReadyBanner` 8s 自动收起后依然常驻对话格 `36px` 顶栏可点）。 */
+  stagePreviewBySpaceKey: Record<SpaceKey, StageReadyNotice>;
   /** ⌘W 请求关闭当前聚焦分屏非主会话标签的强类型一次性指令。 */
   closeSplitTabRequest: CloseSplitTabRequest | null;
   /** 新建标签页 Omnibox 幂等聚焦序列号（重复点击 `+` 或 `⌘T` 递增并重新选中输入框）。 */
@@ -434,6 +436,7 @@ export interface WorkbenchActions {
   closeTabsByLease: (spaceKey: SpaceKey, leaseId: string) => number;
   setStageReadyNotice: (notice: StageReadyNotice | null) => void;
   dismissStageReadyNotice: (id?: string) => void;
+  clearSpaceStagePreview: (spaceKey: SpaceKey) => void;
   jumpToStageReadyNotice: () => StageReadyNotice | null;
   toggleSplit: (spaceKey: SpaceKey) => void;
   updateSpaceTab: (
@@ -794,6 +797,7 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
     mcUrgentJumpSeq: 0,
     pendingItemDetailId: null,
     stageReadyNotice: null,
+    stagePreviewBySpaceKey: {},
     closeSplitTabRequest: null,
     launcherFocusSeq: 0,
     expanded: {},
@@ -2116,11 +2120,26 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             closedTab = prevTab;
             disposedTabs.push(prevTab);
           }
+          const staleStagePreview =
+            state.stagePreviewBySpaceKey[spaceKey]?.tabId === tabId;
+          const staleStageNotice =
+            state.stageReadyNotice?.spaceKey === spaceKey &&
+            state.stageReadyNotice.tabId === tabId;
           return {
             spacesByKey: {
               ...state.spacesByKey,
               [spaceKey]: nextSpace,
             },
+            ...(staleStagePreview
+              ? {
+                  stagePreviewBySpaceKey: Object.fromEntries(
+                    Object.entries(state.stagePreviewBySpaceKey).filter(
+                      ([k]) => k !== spaceKey,
+                    ),
+                  ),
+                }
+              : {}),
+            ...(staleStageNotice ? { stageReadyNotice: null } : {}),
           };
         });
         if (disposedTabs.length > 0) {
@@ -2149,11 +2168,28 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             }
           }
           if (closedCount === 0) return null;
+          const currentPreview = state.stagePreviewBySpaceKey[spaceKey];
+          const staleStagePreview = Boolean(
+            currentPreview && removedById.has(currentPreview.tabId),
+          );
+          const staleStageNotice =
+            state.stageReadyNotice?.spaceKey === spaceKey &&
+            removedById.has(state.stageReadyNotice.tabId);
           return {
             spacesByKey: {
               ...state.spacesByKey,
               [spaceKey]: nextSpace,
             },
+            ...(staleStagePreview
+              ? {
+                  stagePreviewBySpaceKey: Object.fromEntries(
+                    Object.entries(state.stagePreviewBySpaceKey).filter(
+                      ([k]) => k !== spaceKey,
+                    ),
+                  ),
+                }
+              : {}),
+            ...(staleStageNotice ? { stageReadyNotice: null } : {}),
           };
         });
         if (removedById.size > 0) {
@@ -2163,7 +2199,15 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
 
       setStageReadyNotice: (notice) => {
-        set({ stageReadyNotice: notice });
+        set((state) => ({
+          stageReadyNotice: notice,
+          stagePreviewBySpaceKey: notice
+            ? {
+                ...state.stagePreviewBySpaceKey,
+                [notice.spaceKey]: notice,
+              }
+            : state.stagePreviewBySpaceKey,
+        }));
       },
 
       dismissStageReadyNotice: (id) => {
@@ -2171,6 +2215,18 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           if (!state.stageReadyNotice) return state;
           if (id && state.stageReadyNotice.id !== id) return state;
           return { stageReadyNotice: null };
+        });
+      },
+
+      clearSpaceStagePreview: (spaceKey) => {
+        set((state) => {
+          if (!state.stagePreviewBySpaceKey[spaceKey]) return state;
+          const next = Object.fromEntries(
+            Object.entries(state.stagePreviewBySpaceKey).filter(
+              ([k]) => k !== spaceKey,
+            ),
+          );
+          return { stagePreviewBySpaceKey: next };
         });
       },
 
@@ -2716,6 +2772,10 @@ export const usePendingItemDetailId = () =>
   useWorkbenchStore((s) => s.pendingItemDetailId);
 export const useStageReadyNotice = () =>
   useWorkbenchStore((s) => s.stageReadyNotice);
+export const useSpaceStagePreview = (spaceKey: SpaceKey | null) =>
+  useWorkbenchStore((s) =>
+    spaceKey ? (s.stagePreviewBySpaceKey[spaceKey] ?? null) : null,
+  );
 export const useCloseSplitTabRequest = () =>
   useWorkbenchStore((s) => s.closeSplitTabRequest);
 export const useLauncherFocusSeq = () =>

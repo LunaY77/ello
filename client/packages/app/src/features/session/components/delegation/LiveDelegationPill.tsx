@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronUp, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -56,6 +56,7 @@ import { cn } from '@/utils/cn';
  */
 export function LiveDelegationPill({
   delegations,
+  variant = 'floating',
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
@@ -70,7 +71,8 @@ export function LiveDelegationPill({
   onClearCompleted,
   className,
 }: LiveDelegationPillProps) {
-  const { t } = useChromeI18n();
+  const { t, pick } = useChromeI18n();
+  const isDocked = variant === 'docked';
   const popoverId = useId();
   const popoverHostRef = useRef<HTMLDivElement>(null);
   const triggerWrapRef = useRef<HTMLDivElement>(null);
@@ -370,9 +372,26 @@ export function LiveDelegationPill({
 
   if (!hasDelegations) {
     if (!leadingSlot) return null;
+    if (isDocked) {
+      return (
+        <div
+          data-testid="live-delegation-dock"
+          data-variant="docked"
+          className={cn(
+            '@container relative flex h-8 w-full items-center justify-between gap-2 border-b border-border-subtle bg-paper-inset/75 px-3 text-xs',
+            className,
+          )}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {leadingSlot}
+          </div>
+        </div>
+      );
+    }
     return (
       <div
         data-testid="live-delegation-dock"
+        data-variant="floating"
         className={cn(
           '@container relative mx-auto w-full max-w-[600px]',
           className,
@@ -404,6 +423,245 @@ export function LiveDelegationPill({
       ? t('delegation.allDoneSingular')
       : t('delegation.allDonePlural', { count: counts.completed });
   const compactAllDoneLabel = `${counts.completed} ${t('delegation.doneShort')}`;
+  const primaryPeekTarget = activeItems[0] ?? completedItems[0] ?? null;
+  const isPrimaryPeeking = Boolean(
+    primaryPeekTarget && openSessionIds?.has(primaryPeekTarget.sessionId),
+  );
+
+  if (isDocked) {
+    return (
+      <div
+        data-testid="live-delegation-dock"
+        data-variant="docked"
+        className={cn(
+          '@container relative w-full border-b border-border-subtle bg-paper-inset/75',
+          className,
+        )}
+      >
+        {isOpen && (
+          <div
+            ref={popoverHostRef}
+            className="absolute inset-x-0 bottom-[calc(100%+6px)] z-[var(--z-overlay)] flex justify-center px-1"
+          >
+            <LiveDelegationPopover
+              id={popoverId}
+              delegations={delegations}
+              openSessionIds={openSessionIds}
+              highlightedIndex={safeHighlightedIndex}
+              scrollHighlightSeq={scrollHighlightSeq}
+              showEarlierCompleted={showEarlierCompleted}
+              onToggleShowEarlierCompleted={() => {
+                setShowEarlierCompleted(true);
+              }}
+              onHighlightIndexChange={setHighlightedIndex}
+              onSelectDelegation={handleSelect}
+              onOpenFullSession={handleOpenFull}
+              onReviewDecision={handleReview}
+              onDismissDelegation={
+                onDismissDelegation ? handleDismiss : undefined
+              }
+              onClearCompleted={
+                onClearCompleted ? handleClearCompleted : undefined
+              }
+            />
+          </div>
+        )}
+
+        <div
+          ref={triggerWrapRef}
+          className="flex h-8 w-full min-w-0 items-center justify-between gap-2 px-3"
+        >
+          <button
+            ref={triggerRef}
+            type="button"
+            data-testid="live-delegation-pill"
+            data-variant="docked"
+            data-state={isOpen ? 'open' : 'closed'}
+            data-mode={allCompleted ? 'completed' : 'active'}
+            aria-expanded={isOpen}
+            aria-haspopup="dialog"
+            aria-controls={isOpen ? popoverId : undefined}
+            title={triggerTitle}
+            onClick={handleToggle}
+            className={cn(
+              'ello-press inline-flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-xs whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+              allCompleted
+                ? 'font-normal text-muted-foreground hover:text-foreground'
+                : 'font-medium text-foreground',
+            )}
+          >
+            <span className="sr-only">{t('delegation.srPrefix')}</span>
+
+            {allCompleted ? (
+              <>
+                <Check
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-success"
+                  strokeWidth={2.4}
+                />
+                <span className="min-w-0 truncate tabular-nums">
+                  <span className={fullQuietLabelClass}>
+                    {fullAllDoneLabel}
+                  </span>
+                  <span aria-hidden="true" className={compactQuietLabelClass}>
+                    {compactAllDoneLabel}
+                  </span>
+                </span>
+              </>
+            ) : (
+              <>
+                {stackedAvatars.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="live-delegation-avatar-stack"
+                    className="inline-flex shrink-0 items-center"
+                  >
+                    {stackedAvatars.map((peer, idx) => (
+                      <BotAvatar
+                        key={peer.id}
+                        botId={peer.botId}
+                        avatar={peer.botAvatar}
+                        name={
+                          stripLeadingAtPrefix(peer.botName) ||
+                          t('delegation.teammateFallback')
+                        }
+                        size="2xs"
+                        className={cn('ring-1 ring-card', idx > 0 && '-ml-1')}
+                      />
+                    ))}
+                  </span>
+                )}
+
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate tabular-nums">
+                  {counts.running > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-foreground">
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 animate-breathe rounded-full bg-running"
+                      />
+                      <span>
+                        {counts.running}
+                        <span className={compactVerbClass}>
+                          {' '}
+                          {t('delegation.running')}
+                        </span>
+                      </span>
+                    </span>
+                  )}
+
+                  {counts.needsYou > 0 && (
+                    <>
+                      {counts.running > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 text-muted-foreground"
+                        >
+                          ·
+                        </span>
+                      )}
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-warning">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                        />
+                        <span>
+                          {counts.needsYou}
+                          <span className={compactVerbClass}>
+                            {' '}
+                            {t('delegation.needsYou')}
+                          </span>
+                        </span>
+                      </span>
+                    </>
+                  )}
+
+                  {counts.failed > 0 && (
+                    <>
+                      {(counts.running > 0 || counts.needsYou > 0) && (
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 text-muted-foreground"
+                        >
+                          ·
+                        </span>
+                      )}
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-destructive">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-destructive"
+                        />
+                        <span>
+                          {counts.failed}
+                          <span className={compactVerbClass}>
+                            {' '}
+                            {t('delegation.failed')}
+                          </span>
+                        </span>
+                      </span>
+                    </>
+                  )}
+                </span>
+              </>
+            )}
+
+            <span
+              aria-hidden="true"
+              className="inline-flex shrink-0 text-muted-foreground"
+            >
+              {isOpen ? (
+                <ChevronDown className="size-3.5" />
+              ) : (
+                <ChevronUp className="size-3.5" />
+              )}
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {leadingSlot}
+
+            {primaryPeekTarget && onSelectDelegation && !allCompleted && (
+              <button
+                type="button"
+                data-delegation-secondary-action="true"
+                data-testid="live-delegation-peek-toggle"
+                onClick={() => {
+                  handleSelect(primaryPeekTarget);
+                }}
+                className="ello-press inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span>
+                  {isPrimaryPeeking
+                    ? pick({ zh: '同屏监工中', en: 'Peeking' })
+                    : pick({ zh: '右侧监工', en: 'Peek' })}
+                </span>
+                <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
+              </button>
+            )}
+
+            {allCompleted && onClearCompleted && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-delegation-secondary-action="true"
+                    data-testid="live-delegation-quiet-dismiss"
+                    aria-label={t('delegation.dismissAllCompletedAria')}
+                    onClick={handleClearCompleted}
+                    className="ello-press inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <X aria-hidden="true" className="size-3" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {t('delegation.dismissCompletedTooltip')}
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

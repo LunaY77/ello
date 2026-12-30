@@ -31,7 +31,7 @@ export function ComposerFrame({
           'ello-composer-inner mx-auto w-full',
           flush
             ? 'px-0'
-            : 'ello-composer-inner--dock max-w-[calc(720rem/14+72rem/14)] px-9 pb-4 @max-[440px]:px-3 @max-[401px]:px-2',
+            : 'ello-composer-inner--dock max-w-[clamp(760px,64vw,960px)] px-9 pb-4 @max-[440px]:px-3 @max-[401px]:px-2',
         )}
       >
         {children}
@@ -45,6 +45,8 @@ export interface ComposerCardProps {
   focusModality: 'pointer' | 'keyboard';
   dragging?: boolean;
   disabled?: boolean;
+  /** 停靠在输入框外框正上方的 Docked Rim 槽位（待批命令安全卡、委派监工条等）。 */
+  dockedTopSlot?: ReactNode;
   onPointerDownCapture?: (event: PointerEvent<HTMLDivElement>) => void;
   onKeyDownCapture?: (event: KeyboardEvent<HTMLDivElement>) => void;
   onDragEnter?: (event: DragEvent<HTMLDivElement>) => void;
@@ -54,12 +56,13 @@ export interface ComposerCardProps {
   children: ReactNode;
 }
 
-/** 组合原语：Composer 卡片容器（焦点模态追踪与可选文件拖拽高亮）。 */
+/** 组合原语：Composer 卡片容器（焦点模态追踪、Docked Rim 停靠槽与可选文件拖拽高亮）。 */
 export function ComposerCard({
   cardRef,
   focusModality,
   dragging = false,
   disabled = false,
+  dockedTopSlot,
   onPointerDownCapture,
   onKeyDownCapture,
   onDragEnter,
@@ -73,6 +76,7 @@ export function ComposerCard({
       ref={cardRef}
       data-testid="composer-card"
       data-focus-modality={focusModality}
+      data-has-docked-rim={dockedTopSlot ? 'true' : undefined}
       onPointerDownCapture={onPointerDownCapture}
       onKeyDownCapture={onKeyDownCapture}
       onDragEnter={onDragEnter}
@@ -85,6 +89,14 @@ export function ComposerCard({
         disabled && 'pointer-events-none opacity-60',
       )}
     >
+      {dockedTopSlot && (
+        <div
+          data-testid="composer-docked-rim"
+          className="overflow-visible rounded-t-xl [&>*:first-child]:rounded-t-xl"
+        >
+          {dockedTopSlot}
+        </div>
+      )}
       {children}
     </div>
   );

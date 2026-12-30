@@ -86,7 +86,7 @@ export function ResumeBanner({
     return (
       <div
         data-testid="resume-banner-resolved"
-        className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-6 pb-2"
+        className="mx-auto w-full max-w-[clamp(760px,64vw,960px)] px-6 pb-2"
       >
         <div className="flex items-center gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
           <Check aria-hidden className="size-3.5 shrink-0 text-success" />
@@ -113,7 +113,7 @@ export function ResumeBanner({
         aria-label={authTitle}
         data-testid="resume-banner"
         data-resume-kind="auth_required"
-        className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-6 pb-2"
+        className="mx-auto w-full max-w-[clamp(760px,64vw,960px)] px-6 pb-2"
       >
         <div className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -251,7 +251,7 @@ export function ResumeBanner({
       aria-label={title}
       data-testid="resume-banner"
       data-resume-kind={kind}
-      className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-6 pb-2"
+      className="mx-auto w-full max-w-[clamp(760px,64vw,960px)] px-6 pb-2"
     >
       <div
         className={cn(

@@ -26,8 +26,10 @@
  */
 
 import {
+  ArrowUpRight,
   Ban,
   Columns2,
+  CornerDownRight,
   FileDiff,
   Globe,
   Layers,
@@ -253,13 +255,13 @@ function getPaperGiveInsetClass(edge: DropEdge | null): string {
 function getDropSlotPositionClass(edge: Exclude<DropEdge, 'center'>): string {
   switch (edge) {
     case 'left':
-      return 'top-0 bottom-0 left-0 w-[calc(42%-8px)]';
+      return 'top-0 bottom-0 left-0 w-[calc(42%-1px)]';
     case 'right':
-      return 'top-0 right-0 bottom-0 w-[calc(42%-8px)]';
+      return 'top-0 right-0 bottom-0 w-[calc(42%-1px)]';
     case 'top':
-      return 'top-0 right-0 left-0 h-[calc(42%-8px)]';
+      return 'top-0 right-0 left-0 h-[calc(42%-1px)]';
     case 'bottom':
-      return 'right-0 bottom-0 left-0 h-[calc(42%-8px)]';
+      return 'right-0 bottom-0 left-0 h-[calc(42%-1px)]';
   }
 }
 
@@ -429,15 +431,16 @@ function LeafPane({
         isObscuredByMax && 'pointer-events-none invisible',
       )}
     >
-      {/* 独立纸面容器：拖拽到四边且合法时以 180ms var(--ease-out) 真正让出空间 */}
+      {/* 无缝平铺面板容器（0px 圆角、无投影沟壑）：拖拽到四边且合法时以 180ms var(--ease-out) 真正让出空间 */}
       <div
+        data-pane-surface="seamless"
         className={cn(
-          'absolute flex flex-col overflow-hidden rounded-[var(--radius-paper)] shadow-[var(--paper-lift)] transition-[inset,box-shadow] duration-[180ms] ease-[var(--ease-out)]',
+          '@container absolute flex flex-col overflow-hidden rounded-none shadow-none transition-[inset] duration-[180ms] ease-[var(--ease-out)]',
           isSideQuestionActive ? 'bg-paper-inset' : 'bg-paper',
           getPaperGiveInsetClass(giveEdge),
         )}
       >
-        {/* 单会话极简模式隐藏标签头；多格或有工具标签时展示纸面顶栏（空白处双击可放大/还原） */}
+        {/* 单会话极简模式隐藏标签头；多格或有工具标签时展示单行 36px 仪器顶栏（空白处双击可放大/还原） */}
         {!hideHeader ? (
           <header
             ref={headerRef}
@@ -454,10 +457,10 @@ function LeafPane({
               }
             }}
             className={cn(
-              'flex h-10 shrink-0 items-center gap-1 border-b px-1.5',
+              'flex h-9 shrink-0 items-center gap-1.5 border-b px-2',
               isSideQuestionActive
                 ? 'border-foreground/12 bg-paper-inset'
-                : 'border-border/60 bg-paper',
+                : 'border-border bg-card',
             )}
           >
             <div
@@ -465,7 +468,7 @@ function LeafPane({
               role="group"
               data-pane-tablist="true"
               aria-label={pick(SPLIT_WORKBENCH_COPY.paneTablistLabel)}
-              className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+              className="relative flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden"
             >
               {group.tabs.map((tabId) => {
                 const tab = getOwnTab(tabs, tabId);
@@ -477,12 +480,44 @@ function LeafPane({
                 const isBeingDragged =
                   isRealDragActive && visualDragTabId === tabId;
 
+                const tabTriggerButton = (
+                  <button
+                    type="button"
+                    aria-current={isSelected ? 'page' : undefined}
+                    onClick={() => {
+                      onSelectTab(group.id, tabId);
+                    }}
+                    className={cn(
+                      'flex h-full min-w-0 items-center gap-1.5 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring',
+                      isProtected ? 'px-2' : 'pr-1.5 pl-2',
+                    )}
+                  >
+                    {renderTabLeadingVisual(tab, titleText)}
+                    <span className="min-w-0 truncate font-medium">
+                      {titleText}
+                    </span>
+                    {badgeText ? (
+                      <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-2xs text-muted-foreground">
+                        {badgeText}
+                      </span>
+                    ) : null}
+                    {tab.running ? <Breathing /> : null}
+                    {tab.needsAttention ? (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                      />
+                    ) : null}
+                  </button>
+                );
+
                 return (
                   <div
                     key={tabId}
                     data-testid={`pane-tab-${tabId}`}
                     data-tab-id={tabId}
                     data-tab-kind={tab.kind}
+                    data-full-path={tab.headerTooltip || undefined}
                     onPointerDown={(event) => {
                       onPointerDownTab(event, group.id, tabId);
                     }}
@@ -492,7 +527,7 @@ function LeafPane({
                       }
                     }}
                     className={cn(
-                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-md text-xs transition-colors duration-[180ms] ease-[var(--ease-tab)] select-none',
+                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-sm text-xs transition-colors duration-[180ms] ease-[var(--ease-tab)] select-none',
                       isSelected
                         ? group.tabs.length > 1
                           ? 'bg-accent text-foreground'
@@ -501,34 +536,22 @@ function LeafPane({
                       isBeingDragged && 'opacity-50',
                     )}
                   >
-                    <button
-                      type="button"
-                      aria-current={isSelected ? 'page' : undefined}
-                      onClick={() => {
-                        onSelectTab(group.id, tabId);
-                      }}
-                      className={cn(
-                        'flex h-full min-w-0 items-center gap-1.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring',
-                        isProtected ? 'px-2.5' : 'pr-1.5 pl-2.5',
-                      )}
-                    >
-                      {renderTabLeadingVisual(tab, titleText)}
-                      <span className="min-w-0 truncate font-medium">
-                        {titleText}
-                      </span>
-                      {badgeText ? (
-                        <span className="shrink-0 rounded-xs bg-secondary px-1 py-px text-2xs text-muted-foreground">
-                          {badgeText}
-                        </span>
-                      ) : null}
-                      {tab.running ? <Breathing /> : null}
-                      {tab.needsAttention ? (
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-warning-dot"
-                        />
-                      ) : null}
-                    </button>
+                    {tab.headerTooltip ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          {tabTriggerButton}
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="bottom"
+                          align="start"
+                          className="max-w-md font-mono text-2xs break-all"
+                        >
+                          {tab.headerTooltip}
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      tabTriggerButton
+                    )}
 
                     {/* 主会话标签永不渲染关闭按钮 */}
                     {!isProtected ? (
@@ -592,6 +615,64 @@ function LeafPane({
               ) : null}
             </div>
 
+            {/* 单行 36px 面板头右侧按需扩展区：委派来源回跳芯片、常驻预览就绪微标、终端活跃端口胶囊 */}
+            {(activeTab?.delegationParent ||
+              activeTab?.previewReady ||
+              activeTab?.headerActions) && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeTab.delegationParent ? (
+                  <button
+                    type="button"
+                    data-testid="pane-header-delegation-origin"
+                    onClick={activeTab.delegationParent.onNavigate}
+                    className="ello-press inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/60 px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <CornerDownRight
+                      aria-hidden="true"
+                      className="size-3 shrink-0"
+                    />
+                    <span className="truncate">
+                      {activeTab.delegationParent.label}
+                    </span>
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className="size-2.5 shrink-0"
+                    />
+                  </button>
+                ) : null}
+
+                {activeTab.previewReady ? (
+                  <button
+                    type="button"
+                    data-testid="pane-header-preview-ready"
+                    onClick={activeTab.previewReady.onOpen}
+                    className="ello-press inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-success/10 px-2 text-2xs font-medium whitespace-nowrap text-success transition-colors hover:bg-success/15 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-success"
+                    />
+                    <span className="font-mono tabular-nums">
+                      {activeTab.previewReady.label}
+                    </span>
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className="size-3 shrink-0"
+                    />
+                  </button>
+                ) : null}
+
+                {activeTab.headerActions ? (
+                  <div
+                    data-testid="pane-header-actions"
+                    className="flex shrink-0 items-center gap-1"
+                  >
+                    {activeTab.headerActions}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
             {canMaximize ? (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -632,9 +713,9 @@ function LeafPane({
         {isCenterAllowed ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[calc(var(--radius-paper)-4px)] bg-[color-mix(in_srgb,var(--running)_8%,transparent)]"
+            className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-none bg-[color-mix(in_srgb,var(--running)_8%,transparent)]"
           >
-            <span className="mx-3 rounded-lg border border-border bg-popover px-3 py-1 text-center text-xs font-medium text-foreground shadow-sm">
+            <span className="mx-3 rounded-md border border-border bg-popover px-3 py-1 text-center text-xs font-medium text-foreground shadow-sm">
               {pick(SPLIT_WORKBENCH_COPY.dropMergeHere)}
             </span>
           </div>
@@ -645,9 +726,9 @@ function LeafPane({
           <div
             role="status"
             data-testid={`pane-drop-reject-${group.id}`}
-            className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[calc(var(--radius-paper)-4px)] bg-[color-mix(in_srgb,var(--destructive)_7%,transparent)]"
+            className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-none bg-[color-mix(in_srgb,var(--destructive)_7%,transparent)]"
           >
-            <span className="mx-3 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-destructive/40 bg-popover px-2.5 py-1.5 text-center text-xs font-medium text-destructive shadow-sm">
+            <span className="mx-3 inline-flex max-w-full items-center gap-1.5 rounded-md border border-destructive/40 bg-popover px-2.5 py-1.5 text-center text-xs font-medium text-destructive shadow-sm">
               <Ban aria-hidden="true" className="size-3.5 shrink-0" />
               <span>
                 {pick(getDropRejectLabel(dropRejectReason, maxPanes))}
@@ -662,12 +743,12 @@ function LeafPane({
             aria-hidden="true"
             data-testid={`pane-border-overlay-${group.id}`}
             className={cn(
-              'pointer-events-none absolute inset-0 z-20 rounded-[var(--radius-paper)] ring-inset',
+              'pointer-events-none absolute inset-0 z-20 rounded-none ring-inset',
               isRejected
                 ? 'ring-[1.5px] ring-destructive/70'
                 : isCenterAllowed
                   ? 'ring-[1.5px] ring-running/70'
-                  : 'ring-1 ring-foreground/18',
+                  : 'ring-1 ring-foreground/15',
             )}
           />
         ) : null}
@@ -679,7 +760,7 @@ function LeafPane({
           aria-hidden="true"
           data-testid={`pane-drop-slot-${group.id}-${giveEdge}`}
           className={cn(
-            'pointer-events-none absolute z-10 flex flex-col items-center justify-center gap-1 rounded-[var(--radius-paper)] bg-[color-mix(in_srgb,var(--running)_10%,transparent)] px-3 text-center ring-[1.5px] ring-running/55 ring-inset',
+            'pointer-events-none absolute z-10 flex flex-col items-center justify-center gap-1 rounded-none bg-[color-mix(in_srgb,var(--running)_10%,transparent)] px-3 text-center ring-[1.5px] ring-running/55 ring-inset',
             getDropSlotPositionClass(giveEdge),
           )}
         >
@@ -890,7 +971,7 @@ function SplitBranch({
         />
       </div>
 
-      {/* 拖拽 0ms 贴手分割线；双击平滑回弹 50/50（220ms var(--ease-drawer)） */}
+      {/* 无缝 1px 分割线（中心保留 6px 透明拖拽热区，0ms 贴手，双击平滑回弹 50/50） */}
       <div
         role="separator"
         tabIndex={maximizedGroupId ? -1 : 0}
@@ -915,11 +996,21 @@ function SplitBranch({
           onKeyboardResizeSplit(node, event);
         }}
         className={cn(
-          'group/sep relative shrink-0 outline-none select-none',
-          isRow ? 'w-2 cursor-col-resize' : 'h-2 cursor-row-resize',
+          'group/sep relative z-10 shrink-0 bg-border outline-none select-none',
+          isRow ? 'w-px cursor-col-resize' : 'h-px cursor-row-resize',
+          isResizingThis && 'bg-ring',
           maximizedGroupId && 'pointer-events-none invisible',
         )}
       >
+        <span
+          aria-hidden="true"
+          className={cn(
+            'absolute',
+            isRow
+              ? 'inset-y-0 -left-[3px] w-[6px] cursor-col-resize'
+              : 'inset-x-0 -top-[3px] h-[6px] cursor-row-resize',
+          )}
+        />
         <span
           aria-hidden="true"
           className={cn(
@@ -2780,7 +2871,7 @@ export function SplitWorkbenchCanvas({
       data-pane-count={viewportMode === 'narrow' ? 1 : paneCount}
       data-single-session-only={hideSingleHeader ? 'true' : 'false'}
       className={cn(
-        'relative h-full min-h-0 w-full min-w-0 overflow-hidden bg-floor p-2',
+        'relative h-full min-h-0 w-full min-w-0 overflow-hidden bg-background p-0',
         className,
       )}
     >
@@ -2791,10 +2882,10 @@ export function SplitWorkbenchCanvas({
             data-testid="narrow-main-session-pane"
             aria-hidden={showNarrowOverlay || undefined}
             inert={showNarrowOverlay || undefined}
-            className="flex h-full w-full flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]"
+            className="flex h-full w-full flex-col overflow-hidden rounded-none bg-paper shadow-none"
           >
             {sideTabIds.length > 0 && !showNarrowOverlay ? (
-              <div className="flex shrink-0 items-center justify-end border-b border-border/60 px-3 py-1.5">
+              <div className="flex h-9 shrink-0 items-center justify-end border-b border-border bg-card px-3">
                 <Button
                   type="button"
                   size="xs"
@@ -2827,23 +2918,23 @@ export function SplitWorkbenchCanvas({
                 onClick={() => {
                   setNarrowOverlayDismissed(true);
                 }}
-                className="absolute inset-0 z-[var(--z-deck)] rounded-[var(--radius-paper)] bg-overlay"
+                className="absolute inset-0 z-[var(--z-deck)] rounded-none bg-overlay"
               />
               <aside
                 role="region"
                 aria-label={pick(SPLIT_WORKBENCH_COPY.sideOverlayRegion)}
                 data-testid="narrow-side-overlay"
                 className={cn(
-                  'absolute inset-y-0 right-0 z-[var(--z-overlay)] flex w-[min(460px,calc(100%-24px))] flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg',
+                  'absolute inset-y-0 right-0 z-[var(--z-overlay)] flex w-[min(460px,calc(100%-24px))] flex-col overflow-hidden rounded-none border-l border-border shadow-lg',
                   isNarrowSideBtw ? 'bg-paper-inset' : 'bg-paper',
                 )}
               >
                 <header
                   className={cn(
-                    'flex h-10 shrink-0 items-center gap-1 border-b px-1.5',
+                    'flex h-9 shrink-0 items-center gap-1 border-b px-1.5',
                     isNarrowSideBtw
-                      ? 'border-foreground/12'
-                      : 'border-border/60',
+                      ? 'border-foreground/12 bg-paper-inset'
+                      : 'border-border bg-card',
                   )}
                 >
                   <div

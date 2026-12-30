@@ -33,7 +33,7 @@ export function AnswerButtons({
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         {hint ? (
-          <span className="text-[11.5px] text-[var(--sec-muted,var(--muted-foreground))]">
+          <span className="text-2xs text-[var(--sec-muted,var(--muted-foreground))]">
             {hint}
           </span>
         ) : null}
@@ -45,7 +45,7 @@ export function AnswerButtons({
             disabled={working}
             aria-label={t('approval.rejectAria', { id })}
             onClick={() => void answer('deny')}
-            className="h-[30px] rounded-[7px] border-[var(--sec-border,var(--border))] bg-transparent px-3 text-[12px] font-medium whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] transition-[background-color,color,transform] duration-[120ms] hover:bg-[var(--sec-hover,var(--secondary))] hover:text-[var(--sec-fg,var(--foreground))] active:scale-[0.97]"
+            className="h-[30px] rounded-[var(--radius-sm)] border-[var(--sec-border,var(--border))] bg-transparent px-3 text-xs font-medium whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] transition-[background-color,color,transform] duration-[120ms] hover:bg-[var(--sec-hover,var(--secondary))] hover:text-[var(--sec-fg,var(--foreground))] active:scale-[0.97]"
           >
             {t('approval.reject')}
           </Button>
@@ -55,7 +55,7 @@ export function AnswerButtons({
             disabled={working}
             aria-label={t('approval.allowAria', { id })}
             onClick={() => void answer('allow')}
-            className="h-[30px] rounded-[7px] bg-[var(--sec-primary-bg,var(--primary))] px-3 text-[12px] font-medium whitespace-nowrap text-[var(--sec-primary-fg,var(--primary-foreground))] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
+            className="h-[30px] rounded-[var(--radius-sm)] bg-[var(--sec-primary-bg,var(--primary))] px-3 text-xs font-medium whitespace-nowrap text-[var(--sec-primary-fg,var(--primary-foreground))] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
           >
             {t('approval.allow')}
           </Button>

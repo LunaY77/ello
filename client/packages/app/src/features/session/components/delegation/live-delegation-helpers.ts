@@ -437,17 +437,133 @@ export function hasVisibleExternalOverlay(
 }
 
 /**
- * 将子 worker 数量格式化为紧凑标签（如 `1 worker` / `3 workers`）；无效或非正数返回 `null`。
+ * 将子 worker 数量格式化为本地化紧凑标签（中文：`N 个子任务`；英文：`1 worker` / `N workers`）；
+ * 无效或非正数返回 `null`。
  */
 export function formatSubWorkerCount(
   count: number | null | undefined,
+  locale: 'zh' | 'zh-CN' | 'en' = 'zh-CN',
 ): string | null {
   if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) {
     return null;
   }
   const whole = Math.floor(count);
   if (whole <= 0) return null;
-  return whole === 1 ? '1 worker' : `${whole} workers`;
+  return locale === 'en'
+    ? whole === 1
+      ? '1 worker'
+      : `${whole} workers`
+    : `${whole} 个子任务`;
+}
+
+const DELEGATION_ACTIVITY_RULES: ReadonlyArray<{
+  pattern: RegExp;
+  zh: string;
+  en: string;
+}> = [
+  {
+    pattern: /^waiting for approval(?:\.\.\.|…)?$/i,
+    zh: '等待批准…',
+    en: 'Waiting for approval…',
+  },
+  {
+    pattern: /^waiting for (?:user|owner|confirmation|decision)(?:\.\.\.|…)?$/i,
+    zh: '等待你的确认…',
+    en: 'Waiting for your confirmation…',
+  },
+  {
+    pattern: /^waiting for (?:peer|teammate|worker)(?:\.\.\.|…)?$/i,
+    zh: '等待队友回复…',
+    en: 'Waiting for teammate…',
+  },
+  {
+    pattern: /^running(?:\.\.\.|…)?$/i,
+    zh: '正在执行…',
+    en: 'Running…',
+  },
+  {
+    pattern: /^queued(?:\.\.\.|…)?$/i,
+    zh: '排队等待执行…',
+    en: 'Queued…',
+  },
+  {
+    pattern: /^thinking(?:\.\.\.|…)?$/i,
+    zh: '正在思考…',
+    en: 'Thinking…',
+  },
+  {
+    pattern: /^working(?:\.\.\.|…)?$/i,
+    zh: '正在处理…',
+    en: 'Working…',
+  },
+  {
+    pattern: /^completed$/i,
+    zh: '已完成',
+    en: 'Completed',
+  },
+  {
+    pattern: /^failed$/i,
+    zh: '执行失败',
+    en: 'Failed',
+  },
+  {
+    pattern: /^cancelled$/i,
+    zh: '已取消',
+    en: 'Cancelled',
+  },
+  {
+    pattern: /^interrupted$/i,
+    zh: '已中断',
+    en: 'Interrupted',
+  },
+  {
+    pattern: /^idle$/i,
+    zh: '空闲',
+    en: 'Idle',
+  },
+];
+
+const WAITING_FOR_APPROVAL_DETAIL_RE = /^waiting for approval[:\s]+(.+)$/i;
+const WAITING_FOR_USER_DETAIL_RE =
+  /^waiting for (?:user|owner|confirmation|decision)[:\s]+(.+)$/i;
+const SUB_WORKERS_TEXT_RE = /^(\d+)\s+workers?$/i;
+
+/**
+ * 将后端下发的常见英文委派活动短语（如 `Waiting for approval...`、`1 worker`、`Working`）
+ * 按当前界面语言规范化为自然中文或英文，避免中文工作台残留英文状态词。
+ */
+export function localizeDelegationActivity(
+  activity: string,
+  locale: 'zh' | 'zh-CN' | 'en' = 'zh-CN',
+): string {
+  const trimmed = activity.trim();
+  if (!trimmed) return '';
+  if (locale === 'en') return trimmed;
+
+  for (const rule of DELEGATION_ACTIVITY_RULES) {
+    if (rule.pattern.test(trimmed)) {
+      return rule.zh;
+    }
+  }
+
+  const approvalDetail = WAITING_FOR_APPROVAL_DETAIL_RE.exec(trimmed);
+  if (approvalDetail?.[1]) {
+    return `等待批准：${approvalDetail[1].trim()}`;
+  }
+
+  const userDetail = WAITING_FOR_USER_DETAIL_RE.exec(trimmed);
+  if (userDetail?.[1]) {
+    return `等待确认：${userDetail[1].trim()}`;
+  }
+
+  const workersMatch = SUB_WORKERS_TEXT_RE.exec(trimmed);
+  if (workersMatch?.[1]) {
+    const count = Number.parseInt(workersMatch[1], 10);
+    const formatted = formatSubWorkerCount(count, locale);
+    if (formatted) return formatted;
+  }
+
+  return trimmed;
 }
 
 /** 将焦点温和归还给当前活跃会话的 `SessionComposer` 输入框。 */

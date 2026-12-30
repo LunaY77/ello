@@ -36,6 +36,8 @@ export interface BrowserViewportStageProps {
   devServers: readonly BrowserDevServer[];
   /** 可选静态冻结帧 `data:image/*` URL（侧栏/分屏过渡动画期间覆盖原生视图避免缩放穿帮）。 */
   freezeFrameDataUrl?: string | null;
+  /** 页面加载完成后回填读取到的 `document.title`（消除空标题 Tab）。 */
+  onDocumentTitle?: (title: string) => void;
   onJumpToUrl: (url: string) => void;
   onRetry: () => void;
   onStopLoading: () => void;
@@ -62,6 +64,7 @@ export function BrowserViewportStage({
   error,
   devServers,
   freezeFrameDataUrl = null,
+  onDocumentTitle,
   onJumpToUrl,
   onRetry,
   onStopLoading,
@@ -362,6 +365,17 @@ export function BrowserViewportStage({
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           src={url}
+          onLoad={(event) => {
+            if (!onDocumentTitle) return;
+            let resolvedTitle = '';
+            try {
+              resolvedTitle =
+                event.currentTarget.contentDocument?.title.trim() ?? '';
+            } catch {
+              // 跨源 iframe 忽略访问异常，下方按 URL 兜底
+            }
+            onDocumentTitle(resolvedTitle || formatCompactHost(url));
+          }}
           className="block h-full min-h-0 w-full flex-1 border-0 bg-background"
         />
       ) : (

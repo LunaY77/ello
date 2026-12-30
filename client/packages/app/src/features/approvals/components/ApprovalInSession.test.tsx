@@ -347,9 +347,19 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       'transcript-anchored-approval',
     );
     expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
-    const card =
-      await within(anchoredContainer).findByTestId('approval-call-card');
+    // 时间线内仅渲染安静克制的单行等待步骤行，完整安全卡停靠在 Composer Docked Rim（消除双框重影）
+    expect(
+      within(anchoredContainer).getByTestId('awaiting-approval-inline-row'),
+    ).toHaveTextContent('echo hi');
+    expect(
+      within(anchoredContainer).queryByTestId('approval-call-card'),
+    ).toBeNull();
+    const dockedSlot = await screen.findByTestId(
+      'composer-docked-approval-slot',
+    );
+    const card = await within(dockedSlot).findByTestId('approval-call-card');
     expect(card).toHaveClass('security-surface');
+    expect(card).toHaveAttribute('data-approval-variant', 'docked');
     // 大写 "Bash" 归一为命令视图（而非 raw JSON）
     expect(within(card).getByText('运行一条命令')).toBeInTheDocument();
     expect(within(card).getByText('echo hi')).toBeInTheDocument();

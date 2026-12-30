@@ -493,4 +493,98 @@ describe('PromptContextTab & dual entry points', () => {
     expect(agySub).not.toHaveTextContent('/ 1 ·');
     expect(agySub).not.toHaveTextContent('100.0%');
   });
+
+  it('draws honest linear width without 28% floor, reconciles reserved output + harness-base tools, and expands FTS5 delta memory layer', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      title: '冻结前缀与增量记忆',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      harness_id: 'agy',
+      context: {
+        tokens: 2_000,
+        prev_tokens: 2_000,
+        window: 1_000_000,
+      },
+    });
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/prompt-preview')) {
+        return new Response(
+          JSON.stringify({
+            bot_id: SEED_BOT_IDS.devLead,
+            session_id: session.id,
+            harness_id: 'agy',
+            engine_channel: 'agy:first_turn_host_context',
+            channel_label: 'AGY · 首轮附注',
+            total_prompt_tokens: 1_620,
+            prompt_frozen: true,
+            frozen_prompt_tokens: 1_620,
+            delta_memory_tokens: 380,
+            delta_memory_entries: 3,
+            pending_context_delta_preview:
+              '# FTS5 Recall\n- memory/ux.md: 保持 36px 顶栏',
+            reserved_output_tokens: 33_000,
+            tools_included_in_harness_base: true,
+            layers: [
+              {
+                id: 'soul',
+                category: 'soul',
+                label: 'SOUL.md',
+                monospace_label: true,
+                editable: true,
+                edit_target: 'bot_soul',
+                tokens: 1_620,
+                content: '# developer',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!origFetch) {
+        throw new Error('missing origFetch');
+      }
+      return origFetch(input, init);
+    };
+
+    renderWithProviders(
+      <PromptContextTab botId={SEED_BOT_IDS.devLead} sessionId={session.id} />,
+      { shell },
+    );
+
+    const promptBar = await screen.findByTestId('prompt-context-bar-prompt');
+    // 2_000 / 1_000_000 = 0.20% (never inflated to fake 28%)
+    expect(promptBar).toHaveStyle({ width: '0.20%' });
+    expect(screen.getByTestId('prompt-context-bar-reserved')).toHaveStyle({
+      width: '3.30%',
+    });
+    expect(screen.getByTestId('prompt-context-frozen-badge')).toHaveTextContent(
+      '前缀已冻结',
+    );
+    expect(screen.getByTestId('prompt-context-tools-row')).toHaveTextContent(
+      '含于引擎底座',
+    );
+    expect(screen.getByTestId('prompt-context-reserved-row')).toHaveTextContent(
+      '输出预留',
+    );
+    expect(
+      screen.getByTestId('prompt-context-messages-tokens'),
+    ).toHaveTextContent('0');
+
+    const deltaLayer = screen.getByTestId('prompt-layer-delta-memory');
+    expect(deltaLayer).toHaveTextContent('FTS5 记忆按需增量（3 条）');
+    await user.click(screen.getByTestId('prompt-layer-toggle-delta-memory'));
+    expect(
+      screen.getByTestId('prompt-layer-content-delta-memory'),
+    ).toHaveTextContent('memory/ux.md: 保持 36px 顶栏');
+  });
 });

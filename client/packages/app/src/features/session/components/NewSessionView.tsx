@@ -143,7 +143,7 @@ export function NewSessionView(props: NewSessionViewProps) {
   return (
     <SessionFrame banner={<ConnectionBanner />}>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex h-full max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8">
+        <div className="mx-auto flex h-full max-w-[clamp(760px,64vw,960px)] flex-col px-6 pt-6 pb-8">
           {pending.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
               <p className="text-base">

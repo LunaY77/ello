@@ -189,7 +189,7 @@ function LinkConfirm({ isOpen, onClose, url }: LinkSafetyModalProps) {
           <DialogTitle>
             {pick({ zh: '打开外部链接', en: 'Open external link' })}
           </DialogTitle>
-          <DialogDescription className="font-mono text-xs break-all text-foreground">
+          <DialogDescription className="font-mono text-xs break-normal [overflow-wrap:break-word] text-foreground">
             {url}
           </DialogDescription>
         </DialogHeader>

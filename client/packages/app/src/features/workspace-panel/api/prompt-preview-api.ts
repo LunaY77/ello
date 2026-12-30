@@ -42,6 +42,26 @@ export interface PromptPreviewResponse {
   channel_label: string;
   total_prompt_tokens: number;
   layers: PromptPreviewLayer[];
+  /** 当前会话系统提示词前缀是否已冻结（保护前缀 KV Cache）。 */
+  prompt_frozen?: boolean;
+  /** 冻结的系统提示词前缀 Token 数。 */
+  frozen_prompt_tokens?: number;
+  /** 冻结的完整系统提示词快照文本。 */
+  frozen_prompt_text?: string | null;
+  /** 冻结快照的元信息。 */
+  frozen_prompt_meta?: Record<string, unknown> | null;
+  /** 按需 FTS5 记忆增量层 Token 数。 */
+  delta_memory_tokens?: number;
+  /** 按需 FTS5 记忆增量层条目数。 */
+  delta_memory_entries?: number;
+  /** 最近一次已同步至会话的上下文元信息。 */
+  last_synced_context_meta?: Record<string, unknown> | null;
+  /** 待随下轮按需注入的增量上下文预览文本。 */
+  pending_context_delta_preview?: string | null;
+  /** 为模型输出预留的上下文缓冲区 Token 数。 */
+  reserved_output_tokens?: number;
+  /** 工具定义是否含于引擎底座（未由引擎独立拆报 Token）。 */
+  tools_included_in_harness_base?: boolean;
 }
 
 /** 全局规则文档（`$ELLO_HOME/RULES.md`）。 */
