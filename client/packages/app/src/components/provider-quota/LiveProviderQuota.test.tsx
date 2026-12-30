@@ -813,4 +813,84 @@ describe('LiveProviderQuota', () => {
     expect(CJK_RE.test(container.textContent)).toBe(false);
     expect(CJK_RE.test(dialog.textContent)).toBe(false);
   });
+
+  it('shows cold-start probing skeleton before initial harness probe resolves and refreshes 24h cost live when a Run finishes without switching sessions', async () => {
+    const { backend, api, queryClient } = createLiveHarness();
+    activeClients.push(queryClient);
+
+    let resolveHarnesses!: (
+      value: Awaited<ReturnType<ApiClient['listHarnesses']>>,
+    ) => void;
+    let currentClaudeCost = 0.92;
+
+    const controlledApi: ProviderQuotaApiClient = {
+      listHarnesses: vi.fn(
+        () =>
+          new Promise<Awaited<ReturnType<ApiClient['listHarnesses']>>>(
+            (resolve) => {
+              resolveHarnesses = resolve;
+            },
+          ),
+      ),
+      getAgyQuota: api.getAgyQuota,
+      refreshAgyQuota: api.refreshAgyQuota,
+      getAgyAuthStatus: api.getAgyAuthStatus,
+      startAgyAuthLogin: api.startAgyAuthLogin,
+      getUsage: vi.fn(
+        async (
+          query: Parameters<ApiClient['getUsage']>[0],
+          signal?: AbortSignal,
+        ) => {
+          const base = await api.getUsage(query, signal);
+          return {
+            ...base,
+            by_harness: base.by_harness.map((row) =>
+              row.harness === 'claude'
+                ? { ...row, cost_usd_est: currentClaudeCost }
+                : row,
+            ),
+          };
+        },
+      ),
+    };
+
+    renderWithQueryClient(
+      <LiveProviderQuota api={controlledApi} activeProviderId="claude" />,
+      queryClient,
+    );
+
+    // 1. 冷启动首次探活尚未返回前：渲染中性脉冲骨架条，严禁闪现「未配置供应商」
+    const probingTrigger = screen.getByTestId(
+      'provider-quota-trigger-expanded',
+    );
+    expect(probingTrigger).toHaveAttribute('data-quota-provider', 'probing');
+    expect(probingTrigger).toHaveTextContent('探测中');
+    expect(probingTrigger.textContent).not.toContain('未配置供应商');
+
+    // 2. 探活返回后显示初始 24h 费用 $0.92
+    resolveHarnesses({ items: backend.harnesses });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('provider-quota-trigger-expanded'),
+      ).toHaveTextContent('$0.92');
+    });
+
+    // 3. 模拟 Run 计费完成（不切会话，SSE 触发 session 失效）：近 24h 费用即时刷新为 $1.42
+    currentClaudeCost = 1.42;
+    queryClient.setQueryData(['session', 'sess-live-1'], {
+      id: 'sess-live-1',
+      active_run: null,
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['session', 'sess-live-1'],
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('provider-quota-trigger-expanded'),
+      ).toHaveTextContent('$1.42');
+    });
+  });
 });

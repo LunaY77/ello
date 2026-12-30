@@ -713,3 +713,25 @@ function InteractiveDemoShowcase() {
 export const InteractiveDemo: Story = {
   render: () => <InteractiveDemoShowcase />,
 };
+
+export const ColdStartProbingSkeleton: Story = {
+  render: () => (
+    <div className="flex flex-col gap-4">
+      <div className="w-[260px] rounded-[var(--r-md)] border border-border bg-sidebar p-2">
+        <ProviderQuotaTrigger
+          variant="expanded"
+          providers={[]}
+          loading
+          nowMsOverride={FIXED_NOW_MS}
+        />
+      </div>
+      <div className="rounded-[var(--r-md)] border border-border bg-popover shadow-[var(--shadow-float)]">
+        <ProviderQuotaPopoverPanel
+          providers={[]}
+          loading
+          nowMsOverride={FIXED_NOW_MS}
+        />
+      </div>
+    </div>
+  ),
+};

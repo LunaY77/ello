@@ -275,9 +275,12 @@ export function createElloDesktopApp(
 ): ElloDesktopAppHandle {
   const runtime = options.runtime ?? loadElectronRuntime();
   const platform = options.platform ?? process.platform;
+  const userDataDir =
+    runtime.app.getPath?.('userData') ?? path.join(homedir(), '.ello');
   const windowManager = new WindowManager(runtime, {
     platform,
     elloHome: options.elloHome,
+    userDataDir,
     maxIdlePooledViews: options.maxIdlePooledViews,
   });
   const keepAwake = new KeepAwakeController(runtime.powerSaveBlocker);
@@ -289,8 +292,6 @@ export function createElloDesktopApp(
     },
   });
 
-  const userDataDir =
-    runtime.app.getPath?.('userData') ?? path.join(homedir(), '.ello');
   const tokenStore = new DesktopTokenStore({
     userDataDir,
     safeStorage: runtime.safeStorage,
@@ -391,6 +392,7 @@ export function createElloDesktopApp(
     if (!allowed) {
       return;
     }
+    windowManager.flushWindowState();
     windowManager.setQuitting(true);
     if (managedServer.hasOwnedProcess()) {
       event.preventDefault();
@@ -515,6 +517,7 @@ export function createElloDesktopApp(
         },
         onQuit: () => {
           quitHold.confirmQuit();
+          windowManager.flushWindowState();
           windowManager.setQuitting(true);
           runtime.app.quit();
         },
@@ -560,6 +563,7 @@ export function createElloDesktopApp(
     }
     disposed = true;
     disposePromise = (async () => {
+      windowManager.flushWindowState();
       windowManager.setQuitting(true);
 
       runtime.app.removeListener('before-quit', handleBeforeQuit);

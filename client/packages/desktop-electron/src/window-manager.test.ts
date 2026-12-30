@@ -34,11 +34,17 @@ import {
 import { createMockElectronRuntime } from './test-helpers.js';
 import {
   WindowManager,
+  WINDOW_STATE_CACHE_FILENAME,
   buildProfilePartitionKey,
+  computeDefaultWindowBounds,
   isErrAborted,
   isForbiddenLocalRoot,
   isLocalFileUrlAllowed,
+  isWindowBoundsVisibleOnDisplays,
   normalizeAllowedLocalRoot,
+  persistWindowState,
+  readPersistedWindowState,
+  resolveInitialMainWindowState,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   scaleCssBoundsToDip,
@@ -1929,5 +1935,224 @@ describe('WindowManager', () => {
 
     winManager.disposeAllTabs();
     macManager.disposeAllTabs();
+  });
+
+  it('computes 88% workArea capped at 1600x1000 centered on first launch and enforces 720x480 minimums', async () => {
+    // 大屏（2560x1400）：上限钳位 1600x1000 并居中
+    const large = computeDefaultWindowBounds({
+      x: 0,
+      y: 25,
+      width: 2560,
+      height: 1400,
+    });
+    expect(large).toEqual({
+      bounds: { x: 480, y: 225, width: 1600, height: 1000 },
+      centeredOnWorkArea: true,
+    });
+
+    // 1440x900 笔记本屏：按 88% 取整（1267x792）并居中
+    const laptop = computeDefaultWindowBounds({
+      x: 0,
+      y: 25,
+      width: 1440,
+      height: 900,
+    });
+    expect(laptop).toEqual({
+      bounds: { x: 87, y: 79, width: 1267, height: 792 },
+      centeredOnWorkArea: true,
+    });
+
+    // 小屏（800x520）：不低于 minWidth=720 / minHeight=480（800*0.88=704 -> 720, 520*0.88=458 -> 480）
+    const small = computeDefaultWindowBounds({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 520,
+    });
+    expect(small.bounds).toEqual({ x: 40, y: 20, width: 720, height: 480 });
+
+    // WindowManager 首次启动无持久化文件时自动应用 88% 上限 1600x1000 与 minWidth=720, minHeight=480
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'ello-winstate-init-'));
+    try {
+      const mock = createMockElectronRuntime({
+        userDataDir,
+        displays: [{ workArea: { x: 0, y: 25, width: 2056, height: 1304 } }],
+      });
+      const manager = new WindowManager(mock.runtime, {
+        platform: 'darwin',
+        userDataDir,
+      });
+      await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+      expect(mock.lastCreatedWindowOptions).toMatchObject({
+        width: 1600,
+        height: 1000,
+        x: 228,
+        y: 177,
+        minWidth: 720,
+        minHeight: 480,
+      });
+      manager.disposeAllTabs();
+    } finally {
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists normal bounds, isMaximized, and macOS isFullScreen to window-state.json and falls back centered when display is disconnected', async () => {
+    vi.useFakeTimers();
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'ello-winstate-io-'));
+    try {
+      const primaryDisplay = {
+        workArea: { x: 0, y: 25, width: 1920, height: 1055 },
+      };
+      const externalDisplay = {
+        workArea: { x: 1920, y: 0, width: 2560, height: 1440 },
+      };
+
+      // 1. 首次启动 -> 拖到外接屏、调整尺寸、进入全屏 -> 防抖落盘并退出前同步保存
+      const mock1 = createMockElectronRuntime({
+        userDataDir,
+        displays: [primaryDisplay, externalDisplay],
+      });
+      const manager1 = new WindowManager(mock1.runtime, {
+        platform: 'darwin',
+        userDataDir,
+        windowStateDebounceMs: 250,
+      });
+      await manager1.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+      mock1.setMainWindowBounds({ x: 2100, y: 120, width: 1400, height: 900 });
+      mock1.emitMainWindowEvent('move');
+      mock1.emitMainWindowEvent('resize');
+      // 未满防抖时间尚不写盘
+      expect(readPersistedWindowState(userDataDir)).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(readPersistedWindowState(userDataDir)).toEqual({
+        bounds: { x: 2100, y: 120, width: 1400, height: 900 },
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      // 进入 macOS 全屏后 normalBounds 保持 1400x900，退出前同步落盘 isFullScreen=true
+      mock1.emitMainWindowEvent('enter-full-screen');
+      manager1.setQuitting(true);
+      expect(readPersistedWindowState(userDataDir)).toEqual({
+        bounds: { x: 2100, y: 120, width: 1400, height: 900 },
+        isMaximized: false,
+        isFullScreen: true,
+      });
+
+      // 2. 外接屏仍连接时重启：精确恢复外接屏坐标与 macOS 全屏态
+      const mock2 = createMockElectronRuntime({
+        userDataDir,
+        displays: [primaryDisplay, externalDisplay],
+      });
+      const manager2 = new WindowManager(mock2.runtime, {
+        platform: 'darwin',
+        userDataDir,
+      });
+      await manager2.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+      expect(mock2.lastCreatedWindowOptions).toMatchObject({
+        x: 2100,
+        y: 120,
+        width: 1400,
+        height: 900,
+      });
+      expect(mock2.mainWindowFullScreen).toBe(true);
+      expect(mock2.mainWindowMaximized).toBe(false);
+
+      // 3. 拔掉外接屏后重启（bounds x=2100 越界）：安全回退至主屏居中，并保留合法尺寸与最大化态
+      persistWindowState(userDataDir, {
+        bounds: { x: 2400, y: 200, width: 1360, height: 860 },
+        isMaximized: true,
+        isFullScreen: false,
+      });
+      expect(
+        isWindowBoundsVisibleOnDisplays(
+          { x: 2400, y: 200, width: 1360, height: 860 },
+          [primaryDisplay],
+        ),
+      ).toBe(false);
+
+      const mock3 = createMockElectronRuntime({
+        userDataDir,
+        displays: [primaryDisplay],
+      });
+      const manager3 = new WindowManager(mock3.runtime, {
+        platform: 'win32',
+        userDataDir,
+      });
+      await manager3.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+      expect(mock3.lastCreatedWindowOptions).toMatchObject({
+        x: 280,
+        y: 123,
+        width: 1360,
+        height: 860,
+      });
+      expect(mock3.mainWindowMaximized).toBe(true);
+      expect(mock3.mainWindowFullScreen).toBe(false);
+
+      // 4. 外接 4K 大屏拔除后在笔记本单屏重启（bounds 2400x1500 命中主屏但超出 workArea）：钳位宽高并确保左上角在 workArea 内
+      const laptopDisplay = {
+        workArea: { x: 0, y: 25, width: 1440, height: 875 },
+      };
+      const clampedFrom4k = resolveInitialMainWindowState({
+        persisted: {
+          bounds: { x: 120, y: 40, width: 2400, height: 1500 },
+          isMaximized: false,
+          isFullScreen: false,
+        },
+        primaryWorkArea: laptopDisplay.workArea,
+        displays: [laptopDisplay],
+      });
+      expect(clampedFrom4k).toEqual({
+        bounds: { x: 0, y: 25, width: 1440, height: 875 },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      const clampedNegOrigin = resolveInitialMainWindowState({
+        persisted: {
+          bounds: { x: -40, y: 10, width: 1200, height: 800 },
+          isMaximized: false,
+          isFullScreen: false,
+        },
+        primaryWorkArea: laptopDisplay.workArea,
+        displays: [laptopDisplay],
+      });
+      expect(clampedNegOrigin).toEqual({
+        bounds: { x: 0, y: 25, width: 1200, height: 800 },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      // 5. 损坏 JSON 或符号链接安全回退首次默认几何
+      writeFileSync(
+        path.join(userDataDir, WINDOW_STATE_CACHE_FILENAME),
+        '{bad-json',
+        'utf8',
+      );
+      expect(readPersistedWindowState(userDataDir)).toBeNull();
+      const fallbackResolved = resolveInitialMainWindowState({
+        persisted: readPersistedWindowState(userDataDir),
+        primaryWorkArea: primaryDisplay.workArea,
+        displays: [primaryDisplay],
+      });
+      expect(fallbackResolved).toEqual({
+        bounds: { x: 160, y: 89, width: 1600, height: 928 },
+        hasExplicitPosition: true,
+        isMaximized: false,
+        isFullScreen: false,
+      });
+
+      manager1.disposeAllTabs();
+      manager2.disposeAllTabs();
+      manager3.disposeAllTabs();
+    } finally {
+      vi.useRealTimers();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 });

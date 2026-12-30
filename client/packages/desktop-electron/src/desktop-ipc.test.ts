@@ -706,10 +706,10 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     expect(setTheme?.(mainEvent, 'dark')).toEqual({
       themeSource: 'dark',
       shouldUseDarkColors: true,
-      backgroundColor: '#0a0a0b',
+      backgroundColor: '#111215',
     });
     expect(mock.nativeThemeState.themeSource).toBe('dark');
-    expect(mock.mainWindowBackgroundColor).toBe('#0a0a0b');
+    expect(mock.mainWindowBackgroundColor).toBe('#111215');
 
     expect(setTheme?.(mainEvent, 'light')).toEqual({
       themeSource: 'light',

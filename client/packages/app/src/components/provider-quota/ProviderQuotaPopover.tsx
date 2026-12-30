@@ -189,12 +189,12 @@ export function ProviderQuotaPopoverPanel({
       data-testid="provider-quota-popover"
       data-display-mode={mode}
       className={cn(
-        'w-[376px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-xl)] bg-popover text-popover-foreground tabular-nums',
+        'w-[376px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--r-md)] bg-popover text-popover-foreground tabular-nums',
         className,
       )}
     >
       {!hideHeader && (
-        <div className="flex h-[44px] items-center justify-between gap-2 border-b border-border pr-3 pl-3.5">
+        <div className="flex h-[44px] items-center justify-between gap-2 border-b border-border bg-popover pr-3 pl-3.5">
           <div className="flex min-w-0 items-center gap-[7px]">
             <span className="truncate text-sm font-semibold text-foreground">
               {pick({ zh: '模型额度', en: 'Provider Quotas' })}
@@ -216,7 +216,7 @@ export function ProviderQuotaPopoverPanel({
                 zh: '额度显示口径',
                 en: 'Quota display mode',
               })}
-              className="inline-flex h-6 items-center rounded-[var(--radius-sm)] bg-muted p-0.5 text-2xs dark:bg-background/60"
+              className="inline-flex h-6 items-center rounded-[var(--r-sm)] bg-muted p-0.5 text-2xs"
             >
               <button
                 type="button"
@@ -277,11 +277,29 @@ export function ProviderQuotaPopoverPanel({
         </div>
       )}
 
-      <div className="max-h-[420px] divide-y divide-border-subtle overflow-y-auto dark:divide-border">
-        {sortedProviders.length === 0 ? (
+      <div className="max-h-[420px] divide-y divide-border-subtle overflow-y-auto bg-popover dark:divide-border">
+        {loading && sortedProviders.length === 0 ? (
+          <div
+            role="status"
+            data-testid="provider-quota-loading-skeleton"
+            className="flex flex-col gap-2.5 bg-popover px-3.5 py-4"
+          >
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                {pick({
+                  zh: '探测中…',
+                  en: 'Probing…',
+                })}
+              </span>
+              <span className="h-[10px] w-12 animate-breathe rounded-[var(--r-sm)] bg-muted" />
+            </div>
+            <div className="h-[10px] w-3/4 animate-breathe rounded-[var(--r-sm)] bg-muted" />
+            <div className="h-[10px] w-1/2 animate-breathe rounded-[var(--r-sm)] bg-muted" />
+          </div>
+        ) : sortedProviders.length === 0 ? (
           <div
             data-testid="provider-quota-empty"
-            className="px-3.5 py-5 text-center text-xs text-muted-foreground"
+            className="bg-popover px-3.5 py-5 text-center text-xs text-muted-foreground"
           >
             {pick({
               zh: '暂未配置可用模型供应商。',
@@ -310,7 +328,7 @@ export function ProviderQuotaPopoverPanel({
       </div>
 
       {!hideFooter && (
-        <div className="flex h-[38px] items-center justify-between gap-2 border-t border-border bg-card/70 px-2.5">
+        <div className="flex h-[38px] items-center justify-between gap-2 border-t border-border bg-popover px-2.5">
           <button
             type="button"
             data-testid="provider-quota-open-usage"
@@ -967,7 +985,7 @@ export function ProviderQuotaPopover({
       sideOffset={8}
       aria-label={pick({ zh: '模型额度', en: 'Provider Quotas' })}
       className={cn(
-        'z-[var(--z-overlay)] w-auto rounded-[var(--radius-xl)] p-0 shadow-lg',
+        'z-[var(--z-overlay)] w-auto rounded-[var(--r-md)] border border-border bg-popover p-0 shadow-[var(--shadow-float)]',
         className,
       )}
     >
@@ -1009,6 +1027,7 @@ export function ProviderQuotaPopover({
           providers={providers}
           activeProviderId={activeProviderId}
           displayMode={displayMode}
+          loading={loading}
           diagnostic={diagnostic}
           host={host}
           dndEnabled={dndEnabled}
@@ -1036,6 +1055,7 @@ export function ProviderQuotaPopover({
           providers={providers}
           activeProviderId={activeProviderId}
           displayMode={displayMode}
+          loading={loading}
           active={open}
           nowMsOverride={nowMsOverride}
           className={triggerClassName}

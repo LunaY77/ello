@@ -531,7 +531,7 @@ describe('token contrast & security-surface palette', () => {
     );
   });
 
-  it('defines ascending 4-tier z-index layers, subtree [data-bot-floor] scope, and desktop floor/paper tokens in index.css', () => {
+  it('defines ascending 5-tier z-index layers, integer type/radius tokens, and neutral paper-ink / obsidian-graphite floor/paper tokens in index.css', () => {
     const root = rawTokens(':root');
     const dark = rawTokens('.dark');
     const subtreeLight = rawTokens('[data-bot-floor]');
@@ -539,37 +539,70 @@ describe('token contrast & security-surface palette', () => {
     expect(css).toContain('.dark [data-bot-floor]');
 
     const zSidebar = Number(root['z-sidebar']);
+    const zFloatingRail = Number(root['z-floating-rail']);
     const zDeck = Number(root['z-deck']);
     const zOverlay = Number(root['z-overlay']);
     const zToast = Number(root['z-toast']);
     expect(Number.isInteger(zSidebar)).toBe(true);
+    expect(Number.isInteger(zFloatingRail)).toBe(true);
     expect(Number.isInteger(zDeck)).toBe(true);
     expect(Number.isInteger(zOverlay)).toBe(true);
     expect(Number.isInteger(zToast)).toBe(true);
-    expect(zSidebar).toBeLessThan(zDeck);
+    expect(zFloatingRail).toBe(28);
+    expect(zSidebar).toBeLessThan(zFloatingRail);
+    expect(zFloatingRail).toBeLessThan(zDeck);
     expect(zDeck).toBeLessThan(zOverlay);
     expect(zOverlay).toBeLessThan(zToast);
     // 与现有 Radix 浮层（z-50）对齐，避免破坏既有弹窗层级
     expect(zOverlay).toBeGreaterThanOrEqual(50);
 
+    // 5 档整像素字号与 4 档圆角 Token
+    expect(root['fs-2xs']).toBe('11px');
+    expect(root['fs-xs']).toBe('12px');
+    expect(root['fs-sm']).toBe('13px');
+    expect(root['fs-base']).toBe('14px');
+    expect(root['fs-lg']).toBe('16px');
+    expect(root['r-0']).toBe('0px');
+    expect(root['r-sm']).toBe('6px');
+    expect(root['r-md']).toBe('10px');
+    expect(root['r-full']).toBe('9999px');
+    expect(root['radius-paper']).toBe('10px');
+    expect(root['radius-deck']).toBe('10px');
+
+    // Light 温暖亚麻底架 × Dark 纯黑曜石墨（暗色彻底停用 --bot-hue 染色）
     expect(root['bot-hue']).toBe('260');
     expect(root['bot-chroma']).toBe('0');
+    expect(root.floor).toBe('#f3f1ed');
+    expect(root.sidebar).toBe('#f3f1ed');
     expect(root.paper).toBe('#ffffff');
-    expect(dark.paper).toBe('#1a1a1d');
-    expect(root['paper-inset']).toBe('var(--muted)');
-    expect(dark['paper-inset']).toBe(
-      'color-mix(in srgb, var(--foreground) 7.5%, var(--paper))',
-    );
+    expect(root['paper-inset']).toBe('#f7f6f3');
+    expect(dark.floor).toBe('#111215');
+    expect(dark.sidebar).toBe('#111215');
+    expect(dark.paper).toBe('#16181d');
+    expect(dark['paper-inset']).toBe('#121419');
+    expect(dark.card).toBe('#1a1d24');
+    expect(dark.popover).toBe('#1d2027');
+    expect(dark.border).toBe('#2a2e38');
+    expect(dark.foreground).toBe('#eceef3');
     expect(css).toContain('--color-paper-inset: var(--paper-inset);');
     expect(root['paper-lift']).toBeTruthy();
     expect(dark['paper-lift']).toBeTruthy();
-    expect(root['radius-paper']).toBe('14px');
-    expect(root['radius-deck']).toBe('18px');
-    expect(resolveThemeToken(':root', 'floor')).toBe('oklch(0.935 0 260)');
-    expect(resolveThemeToken('.dark', 'floor')).toBe('oklch(0.155 0 260)');
-    // 子树 [data-bot-floor] 作用域与顶层声明同一套 --floor 公式
+    expect(resolveThemeToken(':root', 'floor')).toBe('#f3f1ed');
+    expect(resolveThemeToken('.dark', 'floor')).toBe('#111215');
+    // 暗色模式下无论 --bot-hue / --bot-chroma 如何变化，--floor 恒定为纯黑曜石墨
+    expect(
+      resolveThemeToken('.dark', 'floor', { 'bot-hue': 12, 'bot-chroma': 1.2 }),
+    ).toBe('#111215');
     expect(subtreeLight.floor).toBe(root.floor);
     expect(subtreeDark.floor).toBe(dark.floor);
+
+    // 全局行内 code 整词换行保护与表单控件继承字号
+    expect(css).toMatch(
+      /button,\s*input,\s*select,\s*textarea\s*\{[\s\S]*font-size:\s*inherit;/,
+    );
+    expect(css).toMatch(
+      /:not\(pre\)\s*>\s*code\s*\{[\s\S]*word-break:\s*normal;[\s\S]*overflow-wrap:\s*break-word;/,
+    );
   });
 
   it.each([':root', '.dark'] as const)(
@@ -613,12 +646,13 @@ describe('token contrast & security-surface palette', () => {
   );
 
   it.each([':root', '.dark'] as const)(
-    'meets WCAG AA (>= 4.5:1) for --paper and --paper-inset against foreground, muted, link, and status text in %s',
+    'meets WCAG AA (>= 4.5:1) for --paper, --paper-inset, and --popover against foreground, muted, link, and status text in %s',
     (selector) => {
       const palette = tokens(selector);
       const surfaces = [
         ['paper', resolveThemeToken(selector, 'paper')],
         ['paper-inset', resolveThemeToken(selector, 'paper-inset')],
+        ['popover', resolveThemeToken(selector, 'popover')],
       ] as const;
       const violations: string[] = [];
 

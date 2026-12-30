@@ -4,6 +4,7 @@ import type {
   ElectronBeforeQuitEvent,
   ElectronBeforeRequestDetails,
   ElectronBrowserWindow,
+  ElectronDisplay,
   ElectronDownloadItem,
   ElectronIpcMain,
   ElectronPowerSaveBlocker,
@@ -346,6 +347,21 @@ export interface MockElectronRuntimeHandle {
   mainWindowFocusCount: number;
   mainWindowBackgroundColor: string;
   mainWindowTitle: string;
+  mainWindowBounds: ElectronRectangle;
+  mainWindowMaximized: boolean;
+  mainWindowFullScreen: boolean;
+  lastCreatedWindowOptions: {
+    width: number;
+    height: number;
+    x?: number;
+    y?: number;
+    center?: boolean;
+    minWidth?: number;
+    minHeight?: number;
+    backgroundColor?: string;
+    preloadPath?: string;
+    platform?: NodeJS.Platform;
+  } | null;
   nativeThemeState: {
     themeSource: 'system' | 'light' | 'dark';
     shouldUseDarkColors: boolean;
@@ -358,6 +374,9 @@ export interface MockElectronRuntimeHandle {
     ) => void
   >;
   setSingleInstanceLockResult(acquired: boolean): void;
+  setDisplays(displays: ElectronDisplay[]): void;
+  setMainWindowBounds(bounds: ElectronRectangle): void;
+  emitMainWindowEvent(event: string, ...args: unknown[]): void;
   triggerBeforeQuit(): { prevented: boolean };
   triggerMainWindowClose(): { prevented: boolean };
   triggerSecondInstance(): void;
@@ -375,6 +394,7 @@ export function createMockElectronRuntime(options?: {
   userDataDir?: string;
   systemDark?: boolean;
   appLocale?: string;
+  displays?: ElectronDisplay[];
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -416,8 +436,22 @@ export function createMockElectronRuntime(options?: {
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
-  let mainWindowBackgroundColor = '#0a0a0b';
+  let mainWindowBackgroundColor = '#111215';
   let mainWindowTitle = 'Ello';
+  let mainWindowBounds: ElectronRectangle = {
+    x: 0,
+    y: 0,
+    width: 1440,
+    height: 900,
+  };
+  let mainWindowNormalBounds: ElectronRectangle = { ...mainWindowBounds };
+  let mainWindowMaximized = false;
+  let mainWindowFullScreen = false;
+  let lastCreatedWindowOptions: MockElectronRuntimeHandle['lastCreatedWindowOptions'] =
+    null;
+  let mockDisplays: ElectronDisplay[] = options?.displays ?? [
+    { workArea: { x: 0, y: 25, width: 1920, height: 1055 } },
+  ];
   const systemDark = options?.systemDark ?? true;
   const nativeThemeState: {
     themeSource: 'system' | 'light' | 'dark';
@@ -573,6 +607,13 @@ export function createMockElectronRuntime(options?: {
     shell,
     safeStorage,
     nativeTheme: nativeThemeState,
+    screen: {
+      getPrimaryDisplay: () =>
+        mockDisplays[0] ?? {
+          workArea: { x: 0, y: 25, width: 1920, height: 1055 },
+        },
+      getAllDisplays: () => [...mockDisplays],
+    },
     session: {
       fromPartition: (partition) => {
         createdPartitions.push(partition);
@@ -597,8 +638,18 @@ export function createMockElectronRuntime(options?: {
       const wc = createMockWebContents();
       mainWebContents = wc;
       mainWindowVisible = true;
-      mainWindowBackgroundColor = winOpts.backgroundColor ?? '#0a0a0b';
+      mainWindowBackgroundColor = winOpts.backgroundColor ?? '#111215';
       mainWindowTitle = 'Ello';
+      lastCreatedWindowOptions = { ...winOpts };
+      mainWindowBounds = {
+        x: winOpts.x ?? 0,
+        y: winOpts.y ?? 0,
+        width: winOpts.width,
+        height: winOpts.height,
+      };
+      mainWindowNormalBounds = { ...mainWindowBounds };
+      mainWindowMaximized = false;
+      mainWindowFullScreen = false;
       let destroyed = false;
       mainWindowListeners = new Map<
         string,
@@ -643,6 +694,25 @@ export function createMockElectronRuntime(options?: {
           mainWindowFocusCount += 1;
         },
         isMinimized: () => false,
+        isMaximized: () => mainWindowMaximized,
+        maximize: () => {
+          mainWindowMaximized = true;
+        },
+        unmaximize: () => {
+          mainWindowMaximized = false;
+        },
+        isFullScreen: () => mainWindowFullScreen,
+        setFullScreen: (flag: boolean) => {
+          mainWindowFullScreen = flag;
+        },
+        getBounds: () => ({ ...mainWindowBounds }),
+        getNormalBounds: () => ({ ...mainWindowNormalBounds }),
+        setBounds: (nextBounds) => {
+          mainWindowBounds = { ...nextBounds };
+          if (!mainWindowMaximized && !mainWindowFullScreen) {
+            mainWindowNormalBounds = { ...nextBounds };
+          }
+        },
         restore: () => {
           mainWindowVisible = true;
         },
@@ -771,9 +841,39 @@ export function createMockElectronRuntime(options?: {
     get mainWindowTitle() {
       return mainWindowTitle;
     },
+    get mainWindowBounds() {
+      return { ...mainWindowBounds };
+    },
+    get mainWindowMaximized() {
+      return mainWindowMaximized;
+    },
+    get mainWindowFullScreen() {
+      return mainWindowFullScreen;
+    },
+    get lastCreatedWindowOptions() {
+      return lastCreatedWindowOptions ? { ...lastCreatedWindowOptions } : null;
+    },
     nativeThemeState,
     setSingleInstanceLockResult: (acquired: boolean) => {
       singleInstanceLockResult = acquired;
+    },
+    setDisplays: (displays: ElectronDisplay[]) => {
+      mockDisplays = [...displays];
+    },
+    setMainWindowBounds: (bounds: ElectronRectangle) => {
+      mainWindowBounds = { ...bounds };
+      if (!mainWindowMaximized && !mainWindowFullScreen) {
+        mainWindowNormalBounds = { ...bounds };
+      }
+    },
+    emitMainWindowEvent: (event: string, ...args: unknown[]) => {
+      if (event === 'maximize') mainWindowMaximized = true;
+      if (event === 'unmaximize') mainWindowMaximized = false;
+      if (event === 'enter-full-screen') mainWindowFullScreen = true;
+      if (event === 'leave-full-screen') mainWindowFullScreen = false;
+      for (const listener of [...(mainWindowListeners.get(event) ?? [])]) {
+        listener(...args);
+      }
     },
     triggerBeforeQuit: () => {
       let prevented = false;

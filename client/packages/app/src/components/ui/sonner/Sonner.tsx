@@ -10,15 +10,35 @@ import {
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
 
 import { useResolvedTheme } from '@/components/theme';
+import { useSidebarPrefs } from '@/store/prefs';
 
-const Toaster = ({ ...props }: ToasterProps) => {
-  // 主题来自偏好 store（不引入 next-themes）。
+/** 根据侧栏收起态计算左上主列安全偏移，物理避让右侧原生 `WebContentsView`。 */
+export function resolveToasterSafeOffset(collapsed: boolean): {
+  top: number;
+  left: number;
+} {
+  return {
+    top: 48,
+    left: collapsed ? 72 : 272,
+  };
+}
+
+/**
+ * 全局反馈 Toast 容器：
+ * - 默认锚定于左主列顶部安全区（`top-left` + `top: 48px`、`left: 72px / 272px` 跟随侧栏展收），
+ *   层级锁定 `var(--z-toast)`，与双栏/四栏右侧原生 `WebContentsView` 物理零交叠。
+ */
+const Toaster = ({ offset, style, ...props }: ToasterProps) => {
+  // 主题与侧栏状态均来自本地偏好 store（不引入 next-themes）。
   const theme = useResolvedTheme();
+  const sidebarPrefs = useSidebarPrefs();
+  const safeOffset = offset ?? resolveToasterSafeOffset(sidebarPrefs.collapsed);
 
   return (
     <Sonner
       theme={theme}
-      position="bottom-right"
+      position="top-left"
+      offset={safeOffset}
       visibleToasts={3}
       duration={4000}
       className="toaster group"
@@ -31,10 +51,12 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       style={
         {
+          zIndex: 'var(--z-toast)',
           '--normal-bg': 'var(--popover)',
           '--normal-text': 'var(--popover-foreground)',
           '--normal-border': 'var(--border)',
           '--border-radius': 'var(--radius)',
+          ...style,
         } as React.CSSProperties
       }
       {...props}

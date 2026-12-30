@@ -19,13 +19,17 @@ import {
 } from './chrome-live-queries';
 import { setChromeHoverPeek, useChromeHoverPeek } from './chrome-shell-state';
 import {
+  classifySidebarBreakpoint,
+  cycleThemeMode,
   deriveSidebarVisualState,
+  shouldAutoCollapseSidebar,
   type AppSidebarProps,
   type HostStatus,
   type NeedsYouItem,
   type QuotaSlotContext,
   type SidebarBot,
   type SidebarBotSession,
+  type SidebarBreakpointBand,
   type SidebarNavItemId,
   type SidebarVisualState,
 } from './chrome-types';
@@ -58,6 +62,7 @@ import {
 } from '@/store/overlays';
 import {
   deriveDefaultHostName,
+  getPrefsState,
   HOST_PROFILE_ID_LOCAL,
   useActiveHostProfile,
   useCollapsedFolderIds,
@@ -66,6 +71,7 @@ import {
   usePrefsActions,
   useSidebarCollapsedBotIds,
   useSidebarPrefs,
+  useTheme,
   type SavedHostProfile,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
@@ -100,11 +106,18 @@ export interface LiveAppSidebarProps {
   onAnimationTransition?: (phase: 'start' | 'end') => void;
   onSelectNav?: (id: SidebarNavItemId) => void;
   onSelectBot?: (bot: SidebarBot) => void;
+  onCreateBotSession?: (bot: SidebarBot) => void;
+  onOpenBotProfile?: (bot: SidebarBot) => void;
   onSelectSession?: (session: SidebarBotSession, bot: SidebarBot) => void;
   onSelectNeedsYou?: (item: NeedsYouItem) => void;
   onViewAllNeedsYou?: () => void;
+  onOpenDeck?: () => void;
   onCreateBot?: () => void;
   onOpenSettings?: () => void;
+  /** 当前工作台分屏面板数（用于 `< 1440px && paneCount >= 3` 自动收起为 `56px` 窄轨）。 */
+  paneCount?: number;
+  /** 显式关闭视口断点自动收起（默认 `false` 开启）。 */
+  disableResponsiveAutoCollapse?: boolean;
   /** 切换已保存主机书签的回调（支持同步或异步 Promise，由连接层注入）。 */
   onSwitchHostProfile?: (profile: SavedHostProfile) => void | Promise<void>;
   /** 打开添加主机流程的回调。 */
@@ -165,11 +178,16 @@ function LiveAppSidebarInner({
   onAnimationTransition,
   onSelectNav,
   onSelectBot,
+  onCreateBotSession,
+  onOpenBotProfile,
   onSelectSession,
   onSelectNeedsYou,
   onViewAllNeedsYou,
+  onOpenDeck,
   onCreateBot,
   onOpenSettings,
+  paneCount = 1,
+  disableResponsiveAutoCollapse = false,
   onSwitchHostProfile,
   onAddHost,
   probeFetchOverride,
@@ -190,6 +208,7 @@ function LiveAppSidebarInner({
   const collapsedFolderIds = useCollapsedFolderIds();
   const collapsedBotIds = useSidebarCollapsedBotIds();
   const dndActive = useIsDndActive();
+  const themeMode = useTheme();
   const hostProfiles = useHostProfiles();
   const activeHostProfile = useActiveHostProfile();
   const prefsActions = usePrefsActions();
@@ -198,8 +217,85 @@ function LiveAppSidebarInner({
   const deckOverlay = useDeckOverlay();
   const overlaysActions = useOverlaysActions();
 
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  const breakpointBand: SidebarBreakpointBand = classifySidebarBreakpoint(
+    viewportWidth,
+    paneCount,
+  );
+  const autoCollapseActive =
+    !disableResponsiveAutoCollapse &&
+    shouldAutoCollapseSidebar(viewportWidth, paneCount);
+
+  // 首帧挂载若已处于窄/拥挤断点且 store 尚未写入 collapsed=true，先以 collapsed 态渲染，
+  // 避免冷启动首帧 260px -> 56px 闪烁与误触发 190ms 动画遮挡；mount effect 立刻将 store 落盘并永久交还单一真相源。
+  const [hasSyncedInitialBand, setHasSyncedInitialBand] = useState<boolean>(
+    () =>
+      controlledPinned !== undefined ||
+      disableResponsiveAutoCollapse ||
+      !autoCollapseActive ||
+      sidebarPrefs.collapsed,
+  );
+
+  // 单一原子响应式断点同步：
+  // 1. 以全局 `prefs.sidebar.collapsed` 为唯一真相源，杜绝与组件局部 state 撕裂（TopBar / ⌘B / Sonner / WebContentsView 严格同态）。
+  // 2. 仅在首帧挂起评估与跨越断点（`prev.band !== breakpointBand`）时同步收起/恢复；
+  //    同断点区间内的任何手动展开/收起（来自 Sidebar 按钮、TopBar 按钮或 ⌘B）绝不被反向覆写。
+  const responsiveSyncRef = useRef<{
+    initialized: boolean;
+    band: SidebarBreakpointBand;
+  }>({
+    initialized: false,
+    band: breakpointBand,
+  });
+
+  useEffect(() => {
+    if (controlledPinned !== undefined || disableResponsiveAutoCollapse) {
+      responsiveSyncRef.current = { initialized: false, band: breakpointBand };
+      return;
+    }
+
+    const prev = responsiveSyncRef.current;
+    if (!prev.initialized) {
+      responsiveSyncRef.current = { initialized: true, band: breakpointBand };
+      if (autoCollapseActive && !getPrefsState().sidebar.collapsed) {
+        prefsActions.setSidebarCollapsed(true);
+      }
+      setHasSyncedInitialBand(true);
+      return;
+    }
+
+    if (prev.band !== breakpointBand) {
+      responsiveSyncRef.current = { initialized: true, band: breakpointBand };
+      const targetCollapsed = breakpointBand !== 'wide';
+      if (getPrefsState().sidebar.collapsed !== targetCollapsed) {
+        prefsActions.setSidebarCollapsed(targetCollapsed);
+      }
+    }
+  }, [
+    autoCollapseActive,
+    breakpointBand,
+    controlledPinned,
+    disableResponsiveAutoCollapse,
+    prefsActions,
+  ]);
+
   const sharedHoverPeek = useChromeHoverPeek();
-  const pinned = controlledPinned ?? !sidebarPrefs.collapsed;
+  const effectiveCollapsed =
+    !hasSyncedInitialBand && autoCollapseActive ? true : sidebarPrefs.collapsed;
+  const pinned = controlledPinned ?? !effectiveCollapsed;
   const hoverPeek = controlledHoverPeek ?? sharedHoverPeek;
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
@@ -412,9 +508,36 @@ function LiveAppSidebarInner({
         onSelectBot(bot);
         return;
       }
-      navigateHref(paths.bot.getHref(bot.id));
+      const targetSessionId = bot.latestSessionId ?? bot.homeSessionId ?? null;
+      if (targetSessionId) {
+        navigateHref(paths.session.getHref(targetSessionId));
+        return;
+      }
+      navigateHref(paths.newChat.getHref(bot.id));
     },
     [navigateHref, onSelectBot],
+  );
+
+  const handleCreateBotSession = useCallback(
+    (bot: SidebarBot) => {
+      if (onCreateBotSession) {
+        onCreateBotSession(bot);
+        return;
+      }
+      navigateHref(paths.newChat.getHref(bot.id));
+    },
+    [navigateHref, onCreateBotSession],
+  );
+
+  const handleOpenBotProfile = useCallback(
+    (bot: SidebarBot) => {
+      if (onOpenBotProfile) {
+        onOpenBotProfile(bot);
+        return;
+      }
+      navigateHref(paths.bot.getHref(bot.id));
+    },
+    [navigateHref, onOpenBotProfile],
   );
 
   const handleSelectSession = useCallback(
@@ -454,6 +577,38 @@ function LiveAppSidebarInner({
       overlaysActions,
     ],
   );
+
+  const handleOpenDeck = useCallback(() => {
+    if (onOpenDeck) {
+      onOpenDeck();
+      return;
+    }
+    const firstWorkItemId = attention.workItemQueueOrder[0];
+    if (firstWorkItemId) {
+      overlaysActions.openDeckItem(
+        firstWorkItemId,
+        attention.workItemQueueOrder,
+      );
+      return;
+    }
+    const firstItem = attention.items[0];
+    if (firstItem?.sessionId) {
+      navigateHref(paths.session.getHref(firstItem.sessionId));
+      return;
+    }
+    if (onViewAllNeedsYou) {
+      onViewAllNeedsYou();
+      return;
+    }
+    navigateHref(paths.missionControl.getHref());
+  }, [
+    attention.items,
+    attention.workItemQueueOrder,
+    navigateHref,
+    onOpenDeck,
+    onViewAllNeedsYou,
+    overlaysActions,
+  ]);
 
   const handleViewAllNeedsYou = useCallback(() => {
     if (onViewAllNeedsYou) {
@@ -544,6 +699,10 @@ function LiveAppSidebarInner({
       untilIso: null,
     });
   }, [dndActive, prefsActions]);
+
+  const handleToggleTheme = useCallback(() => {
+    prefsActions.setTheme(cycleThemeMode(themeMode));
+  }, [prefsActions, themeMode]);
 
   const handleOpenSettings = useCallback(() => {
     if (onOpenSettings) {
@@ -757,10 +916,13 @@ function LiveAppSidebarInner({
       needsYouItems={attention.items}
       onSelectNeedsYou={handleSelectNeedsYou}
       onViewAllNeedsYou={handleViewAllNeedsYou}
+      onOpenDeck={handleOpenDeck}
       ungroupedBots={workspace.ungroupedBots}
       groups={workspace.groups}
       activeBotId={activeBotId}
       onSelectBot={handleSelectBot}
+      onCreateBotSession={handleCreateBotSession}
+      onOpenBotProfile={handleOpenBotProfile}
       onSelectSession={handleSelectSession}
       collapsedBotIds={collapsedBotIds}
       onToggleBotCollapsed={handleToggleBotCollapsed}
@@ -770,13 +932,16 @@ function LiveAppSidebarInner({
       host={{
         id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
         label:
-          resolvedHostProfile?.name ?? pick({ zh: '本机', en: 'This Mac' }),
+          resolvedHostProfile?.name ??
+          pick({ zh: '本机服务', en: 'Local service' }),
         status: activeHostStatus,
       }}
       hostMenuOpen={hostMenuOpen}
       hostSlot={renderHostSlot}
       dndEnabled={dndActive}
       onToggleDnd={handleToggleDnd}
+      themeMode={themeMode}
+      onToggleTheme={handleToggleTheme}
       onOpenSettings={handleOpenSettings}
       simulateMacTrafficLights={simulateMacTrafficLights}
       isMac={isMac}
