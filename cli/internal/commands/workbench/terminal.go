@@ -21,8 +21,10 @@ var (
 )
 
 const (
-	defaultTerminalLines = 80
-	maxTerminalLines     = 2000
+	defaultTerminalLines       = 80
+	maxTerminalLines           = 2000
+	terminalKillMinTimeout     = 15 * time.Second
+	terminalCleanupHTTPTimeout = 30 * time.Second
 )
 
 type terminalRunOpts struct {
@@ -143,7 +145,7 @@ func newTerminalRunCmd(rt *clictx.Runtime) *cobra.Command {
 		lease:      "run",
 		split:      "right",
 	}
-	const hint = "ello terminal run --command '<shell>' [--wait-exit | --ready-port <p> | --ready-http <url> | --ready-regex <re>] [--timeout 30] [--dry-run]"
+	const hint = "ello terminal run --command '<shell>' [--wait-exit | --ready-port <p> | --ready-http <url> | --ready-regex <re>] [--timeout 30] [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run a shell command in a managed PTY with readiness probes or exit wait",
@@ -247,6 +249,9 @@ func runTerminalRun(cmd *cobra.Command, rt *clictx.Runtime, opts *terminalRunOpt
 	if err != nil {
 		return err
 	}
+	if !caller.IsAgentRun && (strings.TrimSpace(payload.BotId) == "" || strings.TrimSpace(payload.SessionId) == "") {
+		return clictx.HostIdentityErr("--bot <name> --session <session_id>", "ello terminal run --bot <name> --session <session_id> --command '<shell>'")
+	}
 	payload.BotId, err = resolveHostBotID(cmd, client, caller, payload.BotId)
 	if err != nil {
 		return err
@@ -297,7 +302,7 @@ func newTerminalReadCmd(rt *clictx.Runtime) *cobra.Command {
 		sessionID  string
 		worktreeID string
 	)
-	const hint = "ello terminal read <terminal_id> [--lines 80] [--cursor <line_offset>] [--fields <cols>]"
+	const hint = "ello terminal read <terminal_id> [--lines 80] [--cursor <line_offset>] [--bot <name> --session <session_id>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "read <terminal_id>",
 		Short: "Read redacted tail output, exit code, and ports of a managed terminal",
@@ -327,6 +332,9 @@ func newTerminalReadCmd(rt *clictx.Runtime) *cobra.Command {
 			client, caller, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
+			}
+			if !caller.IsAgentRun && (strings.TrimSpace(botID) == "" || strings.TrimSpace(sessionID) == "") {
+				return clictx.HostIdentityErr("--bot <name> --session <session_id>", fmt.Sprintf("ello terminal read %s --bot <name> --session <session_id>", tid))
 			}
 			resolvedBot, err := resolveHostBotID(cmd, client, caller, botID)
 			if err != nil {
@@ -416,7 +424,7 @@ func newTerminalWaitCmd(rt *clictx.Runtime) *cobra.Command {
 		timeoutSec: 30.0,
 		lines:      defaultTerminalLines,
 	}
-	const hint = "ello terminal wait <terminal_id> [--for exit|port|http|regex] [--wait-exit | --ready-port <p> | --ready-http <url> | --ready-regex <re>] [--timeout 30]"
+	const hint = "ello terminal wait <terminal_id> [--for exit|port|http|regex] [--wait-exit | --ready-port <p> | --ready-http <url> | --ready-regex <re>] [--timeout 30] [--bot <name> --session <session_id>]"
 	cmd := &cobra.Command{
 		Use:   "wait <terminal_id>",
 		Short: "Wait for a managed terminal to become ready or exit",
@@ -493,6 +501,9 @@ func runTerminalWait(cmd *cobra.Command, rt *clictx.Runtime, args []string, opts
 	if err != nil {
 		return err
 	}
+	if !caller.IsAgentRun && (strings.TrimSpace(payload.BotId) == "" || strings.TrimSpace(payload.SessionId) == "") {
+		return clictx.HostIdentityErr("--bot <name> --session <session_id>", fmt.Sprintf("ello terminal wait %s --bot <name> --session <session_id> --wait-exit", tid))
+	}
 	payload.BotId, err = resolveHostBotID(cmd, client, caller, payload.BotId)
 	if err != nil {
 		return err
@@ -526,7 +537,7 @@ func newTerminalKillCmd(rt *clictx.Runtime) *cobra.Command {
 		sessionID  string
 		worktreeID string
 	)
-	const hint = "ello terminal kill <terminal_id> [--grace <sec>] [--dry-run]"
+	const hint = "ello terminal kill <terminal_id> [--grace <sec>] [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "kill <terminal_id>",
 		Short: "Terminate a managed terminal process group and release its lease",
@@ -551,11 +562,16 @@ func newTerminalKillCmd(rt *clictx.Runtime) *cobra.Command {
 			if graceSec > 0 {
 				payload.GraceSeconds = api.Ptr(graceSec)
 			}
+			killTimeout := max(terminalKillMinTimeout, time.Duration(graceSec*float64(time.Second))+clictx.WaitTimeoutBuffer)
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/v1/workbench/terminals/kill",
-				Body:   payload,
+				Method:  http.MethodPost,
+				Path:    "/v1/workbench/terminals/kill",
+				Body:    payload,
+				Timeout: killTimeout,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				if !caller.IsAgentRun && (strings.TrimSpace(payload.BotId) == "" || strings.TrimSpace(payload.SessionId) == "") {
+					return nil, clictx.HostIdentityErr("--bot <name> --session <session_id>", fmt.Sprintf("ello terminal kill %s --bot <name> --session <session_id>", tid))
+				}
 				var bErr error
 				payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 				if bErr != nil {
@@ -579,7 +595,7 @@ func newTerminalListCmd(rt *clictx.Runtime) *cobra.Command {
 		botID      string
 		sessionID  string
 	)
-	const hint = "ello terminal list [--all] [--fields <cols>]"
+	const hint = "ello terminal list [--all] [--bot <name> --session <session_id>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List active managed terminals, leases, and listening ports",
@@ -591,6 +607,9 @@ func newTerminalListCmd(rt *clictx.Runtime) *cobra.Command {
 			client, caller, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
+			}
+			if !caller.IsAgentRun && strings.TrimSpace(botID) == "" {
+				return clictx.HostIdentityErr("--bot <name>", "ello terminal list --bot <name> [--session <session_id>]")
 			}
 			resolvedBot, err := resolveHostBotID(cmd, client, caller, botID)
 			if err != nil {
@@ -618,7 +637,7 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 		botID      string
 		sessionID  string
 	)
-	const hint = "ello terminal cleanup (--id <tid> | --lease-id <lid> | --all-owned) [--dry-run]"
+	const hint = "ello terminal cleanup (--id <tid> | --lease-id <lid> | --all-owned) [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "cleanup",
 		Short: "Clean up leased terminals and prune exited records",
@@ -644,10 +663,14 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 					SessionId:  strings.TrimSpace(sessionID),
 				}
 				return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-					Method: http.MethodPost,
-					Path:   "/v1/workbench/terminals/kill",
-					Body:   killPayload,
+					Method:  http.MethodPost,
+					Path:    "/v1/workbench/terminals/kill",
+					Body:    killPayload,
+					Timeout: terminalCleanupHTTPTimeout,
 				}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+					if !caller.IsAgentRun && (strings.TrimSpace(killPayload.BotId) == "" || strings.TrimSpace(killPayload.SessionId) == "") {
+						return nil, clictx.HostIdentityErr("--bot <name> --session <session_id>", fmt.Sprintf("ello terminal cleanup --id %s --bot <name> --session <session_id>", tid))
+					}
 					var bErr error
 					killPayload.BotId, bErr = resolveHostBotID(cmd, client, caller, killPayload.BotId)
 					if bErr != nil {
@@ -664,10 +687,14 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 				SessionId: strings.TrimSpace(sessionID),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/v1/workbench/cleanup",
-				Body:   payload,
+				Method:  http.MethodPost,
+				Path:    "/v1/workbench/cleanup",
+				Body:    payload,
+				Timeout: terminalCleanupHTTPTimeout,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+				if !caller.IsAgentRun && (strings.TrimSpace(payload.BotId) == "" || strings.TrimSpace(payload.SessionId) == "") {
+					return nil, clictx.HostIdentityErr("--bot <name> --session <session_id>", "ello terminal cleanup --all-owned --bot <name> --session <session_id>")
+				}
 				var bErr error
 				payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 				if bErr != nil {
@@ -694,7 +721,7 @@ func newTerminalStageCmd(rt *clictx.Runtime) *cobra.Command {
 		reuseOrigin: true,
 		focus:       false,
 	}
-	const hint = "ello terminal stage --command '<shell>' [--ready-port <p> | --ready-http <url>] [--url http://127.0.0.1:<p>] [--no-open] [--dry-run]"
+	const hint = "ello terminal stage --command '<shell>' [--ready-port <p> | --ready-http <url>] [--url http://127.0.0.1:<p>] [--no-open] [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "stage",
 		Short: "Start a service, probe readiness, and open GUI preview in background",
@@ -787,6 +814,9 @@ func runTerminalStage(cmd *cobra.Command, rt *clictx.Runtime, opts *terminalStag
 		Body:    payload,
 		Timeout: time.Duration(opts.timeoutSec*float64(time.Second)) + clictx.WaitTimeoutBuffer,
 	}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
+		if !caller.IsAgentRun && (strings.TrimSpace(payload.BotId) == "" || strings.TrimSpace(payload.SessionId) == "") {
+			return nil, clictx.HostIdentityErr("--bot <name> --session <session_id>", "ello terminal stage --bot <name> --session <session_id> --command '<shell>'")
+		}
 		var bErr error
 		payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 		if bErr != nil {

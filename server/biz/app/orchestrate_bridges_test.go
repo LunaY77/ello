@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,8 @@ import (
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
+	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	harnesscore "github.com/LunaY77/ello/server/biz/service/harness/core"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
@@ -32,6 +35,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type stubFeishuLoopbackAPI struct {
@@ -1739,5 +1743,69 @@ func TestRunDBMaintenanceSweepPurgesExpiredIdempotencyAndOldChangeEvents(t *test
 	evRows, err := db.ReaderQuery.ChangeEvent.WithContext(ctx).Find()
 	if err != nil || len(evRows) != 1 || evRows[0].EntityID != "bot_fresh" {
 		t.Fatalf("expected only bot_fresh remaining after sweep, got (%+v, %v)", evRows, err)
+	}
+}
+
+type stubAGYPoolAdapter struct {
+	models []harnesscore.ModelCapabilitySchema
+}
+
+func (a stubAGYPoolAdapter) ID() sse.HarnessID { return sse.HarnessAgy }
+func (a stubAGYPoolAdapter) Capabilities() harnesscore.Capabilities {
+	return harnesscore.Capabilities{}
+}
+
+func (a stubAGYPoolAdapter) Probe(_ context.Context) (harnesscore.ProbeResult, error) {
+	auth := true
+	return harnesscore.ProbeResult{
+		HarnessID:     sse.HarnessAgy,
+		Installed:     true,
+		Healthy:       true,
+		Authenticated: &auth,
+		Models:        a.models,
+	}, nil
+}
+
+func (a stubAGYPoolAdapter) Start(_ context.Context, _ harnesscore.RunRequest) (harnesscore.RunHandle, error) {
+	return nil, errors.New("stub adapter does not start runs")
+}
+func (a stubAGYPoolAdapter) Close() error { return nil }
+
+func TestHarnessModelPoolValidatorAGYSuffixFoldingAnd422(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	reg := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{})
+	reg.Register(stubAGYPoolAdapter{
+		models: []harnesscore.ModelCapabilitySchema{
+			{ModelID: "claude-sonnet-5-5"},
+			{ModelID: "gemini-4-helium"},
+		},
+	})
+	validator := &harnessModelPoolValidator{registry: reg}
+
+	for _, validModel := range []string{
+		"claude-sonnet-5-5",
+		"claude-sonnet-5-5-low",
+		"claude-sonnet-5-5-medium",
+		"claude-sonnet-5-5-high",
+		"claude-sonnet-5-5-xhigh",
+		"GEMINI-4-HELIUM-LOW",
+	} {
+		if err := validator.ValidateSessionModel(ctx, "agy", validModel); err != nil {
+			t.Fatalf("ValidateSessionModel(agy, %q) unexpected error: %v", validModel, err)
+		}
+	}
+
+	err := validator.ValidateSessionModel(ctx, "agy", "nonexistent-agy-model")
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("ValidateSessionModel(agy, unknown) = %v, want errno.ValidationError", err)
+	}
+	appErr := errno.FromError(err)
+	if appErr.HTTPStatus() != 422 || appErr.Code() != "common.validation_error" || appErr.Retryable() {
+		t.Fatalf("unexpected error shape: status=%d code=%q retryable=%v", appErr.HTTPStatus(), appErr.Code(), appErr.Retryable())
+	}
+	if !strings.Contains(appErr.Detail(), "claude-sonnet-5-5") || !strings.Contains(appErr.Hint(), "gemini-4-helium") || !strings.Contains(appErr.Details()["available_models"], "claude-sonnet-5-5") {
+		t.Fatalf("expected available AGY models in detail/hint/details, got detail=%q hint=%q details=%+v", appErr.Detail(), appErr.Hint(), appErr.Details())
 	}
 }

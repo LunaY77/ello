@@ -20,8 +20,10 @@ import (
 	"time"
 )
 
-// DefaultTimeout is applied when Config.Timeout is zero.
-const DefaultTimeout = 30 * time.Second
+// DefaultTimeout is applied when Config.Timeout is zero. Kept strictly under
+// 10s so synchronous control-plane calls settle before host command runners
+// push slow commands into background tasks.
+const DefaultTimeout = 8 * time.Second
 
 // Config configures a transport Client targeting either loopback/HTTPS HTTP
 // or a local Unix Domain Socket (unix://...).
@@ -167,6 +169,14 @@ type Client struct {
 	token      string
 	headers    map[string]string
 	httpClient *http.Client
+}
+
+// Timeout returns the configured per-request HTTP timeout for this client.
+func (c *Client) Timeout() time.Duration {
+	if c == nil || c.httpClient == nil {
+		return 0
+	}
+	return c.httpClient.Timeout
 }
 
 // NewClient validates cfg against URL smuggling and cleartext token leakage

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -695,7 +696,7 @@ func newItemsAttachmentCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			client, _, err := rt.V1Client(cmd, hint)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, 60*time.Second)
 			if err != nil {
 				return err
 			}

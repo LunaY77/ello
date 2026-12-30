@@ -31,6 +31,8 @@ ello terminal kill term_01ABC --grace 5
 
 - **Strict `--wait-exit` exit-code semantics**:
   - When `--wait-exit` finishes and the child process exits non-zero (`command_ok:false` or `exit_code != 0`), `ello terminal run` and `ello terminal wait` still print the full JSON payload (`command_ok`, `exit_code`, `tail_output`) to `stdout` and exit with CLI exit code **`1`**. Never assume exit `0` without checking.
+- **PTY `\r\n` (CRLF) line-ending translation**:
+  - Managed PTY output streams undergo OS terminal-driver `\r\n` (CRLF) line-ending translation. When auditing or verifying actual source-file line endings (LF vs CRLF), read the workspace file directly or inspect it with `git diff` / `file` — **never** rely on `cat -A` output captured inside a PTY terminal, which falsely renders LF files as CRLF.
 - **Readiness & lease defaults**:
   - Readiness probes: `--ready-port <port>`, `--ready-http <url|/path>`, `--ready-regex <pattern>`, or `--wait-exit`.
   - Lease levels (`--lease`): `run` (auto-reclaimed when the run ends), `session`, `acceptance`, or `manual`.

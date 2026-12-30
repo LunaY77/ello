@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -109,9 +110,10 @@ func newItemsArtifactsRegisterCmd(rt *clictx.Runtime) *cobra.Command {
 				"has_data":     dataB64 != "",
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/v1/items/" + itemID + "/artifacts",
-				Body:   preview,
+				Method:  http.MethodPost,
+				Path:    "/v1/items/" + itemID + "/artifacts",
+				Body:    preview,
+				Timeout: 60 * time.Second,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				return client.RegisterWorkItemArtifact(cmd.Context(), req)
 			})

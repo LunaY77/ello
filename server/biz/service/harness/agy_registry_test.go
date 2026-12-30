@@ -14,6 +14,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/harness"
 	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/harness/claude"
@@ -1257,6 +1258,52 @@ func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T)
 	}
 	if !got.Boundary.AllowFullAccess || len(got.Boundary.Roots) != 2 {
 		t.Fatalf("expected Boundary roots and AllowFullAccess forwarded, got %+v", got.Boundary)
+	}
+
+	// 3. SessionRunnerBridge forwards EffortExplicit faithfully from scheduler.ResolveEffectiveConfig.
+	modelStr := "claude-sonnet-5-5-high"
+	botRow := &model.Bot{DefaultEffort: "medium"}
+	implicitEff := scheduler.ResolveEffectiveConfig(&model.Session{ModelOverride: &modelStr}, botRow)
+	hImp, err := bridge.StartRun(ctx, scheduler.RunExecRequest{
+		RunID:          "run_eff_implicit",
+		SessionID:      "sess_eff_implicit",
+		BotID:          "bot_1",
+		HarnessID:      sse.HarnessNative,
+		Model:          *implicitEff.Model,
+		Effort:         implicitEff.Effort,
+		EffortExplicit: implicitEff.EffortExplicit,
+	})
+	if err != nil {
+		t.Fatalf("StartRun implicit effort: %v", err)
+	}
+	_, _ = hImp.Wait(ctx)
+	capRunner.mu.Lock()
+	gotImp := capRunner.lastReq
+	capRunner.mu.Unlock()
+	if gotImp.Effort != "medium" || gotImp.EffortExplicit {
+		t.Fatalf("expected Effort=medium EffortExplicit=false, got (%q, %v)", gotImp.Effort, gotImp.EffortExplicit)
+	}
+
+	lowStr := "low"
+	explicitEff := scheduler.ResolveEffectiveConfig(&model.Session{ModelOverride: &modelStr, EffortOverride: &lowStr}, botRow)
+	hExp, err := bridge.StartRun(ctx, scheduler.RunExecRequest{
+		RunID:          "run_eff_explicit",
+		SessionID:      "sess_eff_explicit",
+		BotID:          "bot_1",
+		HarnessID:      sse.HarnessNative,
+		Model:          *explicitEff.Model,
+		Effort:         explicitEff.Effort,
+		EffortExplicit: explicitEff.EffortExplicit,
+	})
+	if err != nil {
+		t.Fatalf("StartRun explicit effort: %v", err)
+	}
+	_, _ = hExp.Wait(ctx)
+	capRunner.mu.Lock()
+	gotExp := capRunner.lastReq
+	capRunner.mu.Unlock()
+	if gotExp.Effort != "low" || !gotExp.EffortExplicit {
+		t.Fatalf("expected Effort=low EffortExplicit=true, got (%q, %v)", gotExp.Effort, gotExp.EffortExplicit)
 	}
 }
 

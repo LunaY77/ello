@@ -24,8 +24,31 @@ type TruncateOptions struct {
 }
 
 var (
-	primaryCollectionKeys = []string{"items", "entries", "tasks", "terminals", "leases", "worktrees", "hits", "checks"}
-	envelopeMetaKeys      = map[string]struct{}{
+	primaryCollectionKeys = []string{
+		"items",
+		"entries",
+		"bots",
+		"sessions",
+		"runs",
+		"events",
+		"files",
+		"tasks",
+		"terminals",
+		"leases",
+		"worktrees",
+		"hits",
+		"checks",
+		"messages",
+		"artifacts",
+		"automations",
+		"waits",
+		"devices",
+		"projects",
+		"references",
+		"schemas",
+		"results",
+	}
+	envelopeMetaKeys = map[string]struct{}{
 		"ok":             {},
 		"next_cursor":    {},
 		"has_more":       {},
@@ -104,9 +127,20 @@ func validateFieldPath(field string) error {
 }
 
 // ProjectFields filters a JSON-encodable payload down to the requested field
-// paths. On list envelopes (objects containing a primary array such as
-// `items`, `tasks`, or `terminals`), item-level field paths are projected
-// across each element while preserving envelope pagination metadata.
+// paths.
+//
+// Container & dot-path projection invariants:
+//   - Explicitly naming a container key (e.g. `--fields items,count,has_more`
+//     or `--fields bots,total`) without subpaths preserves 100% of that
+//     container's elements and nested keys verbatim (never hollowing objects
+//     out into `[{}]` or `{}`).
+//   - Dot-separated paths (e.g. `--fields items.id,items.owner.name,count` or
+//     `--fields bots.tags.name`) descend through both nested objects and slices
+//     to retain only the requested subfields at every depth.
+//   - When no requested path addresses a top-level array container directly,
+//     bare element paths on list envelopes (e.g. `--fields id,title` on an
+//     envelope carrying `items` or `bots`) project each element while
+//     preserving pagination metadata for backward compatibility.
 func ProjectFields(v any, fields []string) (any, error) {
 	if len(fields) == 0 {
 		return v, nil
@@ -115,49 +149,138 @@ func ProjectFields(v any, fields []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	obj, ok := norm.(map[string]any)
-	if !ok {
+
+	tree := buildFieldTree(fields)
+	switch root := norm.(type) {
+	case []any:
+		projected, _ := projectValue(root, tree)
+		return projected, nil
+	case map[string]any:
+		return projectRootObject(root, fields, tree), nil
+	default:
 		return norm, nil
 	}
+}
 
-	listKey := detectPrimaryCollectionKey(obj)
-	if listKey != "" && shouldProjectCollectionElements(obj, listKey, fields) {
-		elemFields := stripCollectionPrefix(fields, listKey)
-		arr, _ := obj[listKey].([]any)
-		projected := make([]any, 0, len(arr))
-		for _, elem := range arr {
-			if elemObj, isObj := elem.(map[string]any); isObj {
-				projected = append(projected, projectObject(elemObj, elemFields))
-			} else {
-				projected = append(projected, elem)
+type fieldTreeNode struct {
+	includeAll bool
+	children   map[string]*fieldTreeNode
+}
+
+func buildFieldTree(fields []string) *fieldTreeNode {
+	root := &fieldTreeNode{}
+	for _, f := range fields {
+		insertFieldPath(root, strings.Split(f, "."))
+	}
+	return root
+}
+
+func insertFieldPath(node *fieldTreeNode, segs []string) {
+	if len(segs) == 0 {
+		node.includeAll = true
+		return
+	}
+	if node.children == nil {
+		node.children = make(map[string]*fieldTreeNode, 4)
+	}
+	child, ok := node.children[segs[0]]
+	if !ok {
+		child = &fieldTreeNode{}
+		node.children[segs[0]] = child
+	}
+	insertFieldPath(child, segs[1:])
+}
+
+func projectRootObject(obj map[string]any, fields []string, tree *fieldTreeNode) map[string]any {
+	if !hasExplicitTopArrayPath(obj, fields) {
+		listKey := detectPrimaryCollectionKey(obj)
+		if listKey != "" && shouldImplicitlyProjectCollection(obj, listKey, fields) {
+			arr, _ := obj[listKey].([]any)
+			projected := make([]any, 0, len(arr))
+			for _, elem := range arr {
+				if elemObj, isObj := elem.(map[string]any); isObj {
+					if val, ok := projectValue(elemObj, tree); ok {
+						projected = append(projected, val)
+					} else {
+						projected = append(projected, map[string]any{})
+					}
+				} else {
+					projected = append(projected, elem)
+				}
 			}
-		}
-		out := make(map[string]any, 8)
-		for k, val := range obj {
-			if _, isMeta := envelopeMetaKeys[k]; isMeta {
-				out[k] = val
+			out := make(map[string]any, len(envelopeMetaKeys))
+			for k, val := range obj {
+				if _, isMeta := envelopeMetaKeys[k]; isMeta {
+					out[k] = val
+				}
 			}
+			for _, f := range fields {
+				segs := strings.Split(f, ".")
+				if val, found := lookupPath(obj, segs); found {
+					assignPath(out, segs, val)
+				}
+			}
+			out[listKey] = projected
+			return out
 		}
-		for _, f := range fields {
-			if f == listKey || strings.HasPrefix(f, listKey+".") {
+	}
+
+	projected, _ := projectValue(obj, tree)
+	out, ok := projected.(map[string]any)
+	if !ok {
+		out = make(map[string]any)
+	}
+	if okVal, exists := obj["ok"]; exists {
+		if _, hasOK := out["ok"]; !hasOK {
+			out["ok"] = okVal
+		}
+	}
+	return out
+}
+
+func projectValue(val any, node *fieldTreeNode) (any, bool) {
+	if node == nil || node.includeAll {
+		return val, true
+	}
+	switch tv := val.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(node.children))
+		for k, child := range node.children {
+			rawChild, exists := tv[k]
+			if !exists {
 				continue
 			}
-			segs := strings.Split(f, ".")
-			if val, found := lookupPath(obj, segs); found {
-				assignPath(out, segs, val)
+			if projChild, keep := projectValue(rawChild, child); keep {
+				out[k] = projChild
 			}
 		}
-		out[listKey] = projected
-		return out, nil
+		return out, true
+	case []any:
+		out := make([]any, 0, len(tv))
+		for _, elem := range tv {
+			if projElem, keep := projectValue(elem, node); keep {
+				out = append(out, projElem)
+			} else {
+				out = append(out, elem)
+			}
+		}
+		return out, true
+	default:
+		return nil, false
 	}
+}
 
-	projected := projectObject(obj, fields)
-	if okVal, exists := obj["ok"]; exists {
-		if _, hasOK := projected["ok"]; !hasOK {
-			projected["ok"] = okVal
+func hasExplicitTopArrayPath(obj map[string]any, fields []string) bool {
+	for _, f := range fields {
+		rootSeg := f
+		if idx := strings.IndexByte(f, '.'); idx >= 0 {
+			rootSeg = f[:idx]
+		}
+		if _, isArr := obj[rootSeg].([]any); isArr {
+			return true
 		}
 	}
-	return projected, nil
+	return false
 }
 
 func detectPrimaryCollectionKey(obj map[string]any) string {
@@ -166,16 +289,61 @@ func detectPrimaryCollectionKey(obj map[string]any) string {
 			return key
 		}
 	}
-	return ""
+	var uniqueKey string
+	for k, v := range obj {
+		if _, isMeta := envelopeMetaKeys[k]; isMeta {
+			continue
+		}
+		arr, isArr := v.([]any)
+		if !isArr {
+			continue
+		}
+		if !looksLikeRecordCollection(obj, k, arr) {
+			continue
+		}
+		if uniqueKey != "" {
+			return ""
+		}
+		uniqueKey = k
+	}
+	return uniqueKey
 }
 
-func shouldProjectCollectionElements(obj map[string]any, listKey string, fields []string) bool {
-	prefix := listKey + "."
-	arr, _ := obj[listKey].([]any)
-	for _, f := range fields {
-		if f == listKey || strings.HasPrefix(f, prefix) {
-			return true
+func looksLikeRecordCollection(obj map[string]any, arrKey string, arr []any) bool {
+	if len(arr) > 0 {
+		for _, elem := range arr {
+			if _, isObj := elem.(map[string]any); isObj {
+				return true
+			}
 		}
+		return false
+	}
+	for k := range obj {
+		if k == arrKey {
+			continue
+		}
+		if _, isMeta := envelopeMetaKeys[k]; !isMeta {
+			return false
+		}
+	}
+	return true
+}
+
+func shouldImplicitlyProjectCollection(obj map[string]any, listKey string, fields []string) bool {
+	arr, _ := obj[listKey].([]any)
+	if len(arr) > 0 {
+		hasObjectElem := false
+		for _, elem := range arr {
+			if _, isObj := elem.(map[string]any); isObj {
+				hasObjectElem = true
+				break
+			}
+		}
+		if !hasObjectElem {
+			return false
+		}
+	}
+	for _, f := range fields {
 		rootSeg := f
 		if idx := strings.IndexByte(f, '.'); idx >= 0 {
 			rootSeg = f[:idx]
@@ -202,33 +370,6 @@ func collectionElementsHaveField(arr []any, field string) bool {
 		}
 	}
 	return false
-}
-
-func stripCollectionPrefix(fields []string, listKey string) []string {
-	prefix := listKey + "."
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if f == listKey {
-			continue
-		}
-		out = append(out, strings.TrimPrefix(f, prefix))
-	}
-	return out
-}
-
-func projectObject(src map[string]any, fields []string) map[string]any {
-	if len(fields) == 0 {
-		return src
-	}
-	out := make(map[string]any, len(fields))
-	for _, path := range fields {
-		val, found := lookupPath(src, strings.Split(path, "."))
-		if !found {
-			continue
-		}
-		assignPath(out, strings.Split(path, "."), val)
-	}
-	return out
 }
 
 func lookupPath(cur any, segs []string) (any, bool) {

@@ -114,7 +114,7 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 			var botID string
 			if target == "" {
 				if !caller.IsAgentRun {
-					return clictx.ValidationErr("--bot <name|id> is required outside an active Agent Run.")
+					return clictx.HostIdentityErr("--bot <name>", "ello bot soul show --bot <name>")
 				}
 				if err := rt.ResolveCallerIdentity(cmd.Context(), client, &caller); err != nil {
 					return err
@@ -298,6 +298,7 @@ func newBotDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:        "/v1/bots/" + target,
 				Body:        dryBody,
 				HostOnlyCmd: "ello bot delete",
+				Timeout:     30 * time.Second,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				botID, err := clictx.ResolveBotExact(cmd.Context(), client, target)
 				if err != nil {

@@ -41,7 +41,7 @@ When investigating failures on the host (including when `ello-server` is stopped
 
 ```sh
 # Tail newest operational entries or filter to the dedicated ERROR+ stream
-ello logs --tail 50
+ello logs --limit 50
 ello logs --errors --since 15m
 
 # Correlate all log lines for a failing request using X-Trace-ID / trace_id
@@ -49,7 +49,7 @@ ello logs --trace-id <32-hex-trace-id>
 ello logs --errors --trace-id <32-hex-trace-id> --since 1h
 ```
 
-- Supports `--request`, `--run`, `--session`, `--level debug|info|warn|error`, `--event`, `--since <duration|RFC3339>`, `--tail 1..1000`, `--cursor`, and `--fields`.
+- Supports `--request`, `--run`, `--session`, `--level debug|info|warn|error`, `--event`, `--since <duration|RFC3339>`, `--limit 1..1000` (alias `--tail`), `--cursor`, and `--fields`.
 - Rejects symlinks, junctions, and traversal paths fail-closed, and returns `auth.host_token_required` (exit `3`) inside Agent Runs.
 
 When sharing diagnostic output in issues or chat, include the `trace_id` and `request_id` from the flat RFC 9457 `stderr` envelope (or `X-Trace-ID` / `X-Request-ID` HTTP response headers), and redact bearer tokens, `ert_*` run tokens, `ello_dev_*` device tokens, API keys, and absolute user paths containing sensitive names.

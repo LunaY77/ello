@@ -68,18 +68,28 @@ func newSchemaCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			res, suggestions, err := idx.Query(query, tag, cursor, limit)
+			res, candidates, err := idx.Query(query, tag, cursor, limit)
 			if err != nil {
 				if errors.Is(err, schemadata.ErrSchemaNotFound) {
 					notFoundHint := "Run 'ello schema' to list available /v1/ routes."
-					if len(suggestions) > 0 {
-						notFoundHint = fmt.Sprintf("No matching route or schema for %q. Try 'ello schema' or search tags: %s", query, strings.Join(suggestions, ", "))
+					if len(candidates) > 0 {
+						notFoundHint = fmt.Sprintf(
+							"No matching route or schema for %q. Closest candidates: %s. Retry with 'ello schema %q' or run 'ello schema' to list all routes.",
+							query,
+							strings.Join(candidates, ", "),
+							candidates[0],
+						)
 					}
 					return clictx.NotFoundErr(
 						output.CodeNotFound,
 						fmt.Sprintf("No public /v1/ endpoint or schema matched %q.", query),
 						notFoundHint,
-						map[string]any{"entity": "schema", "query": query, "suggestions": suggestions},
+						map[string]any{
+							"entity":      "schema",
+							"query":       query,
+							"candidates":  candidates,
+							"suggestions": candidates,
+						},
 					)
 				}
 				return clictx.ValidationErr(err.Error())

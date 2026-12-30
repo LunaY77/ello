@@ -41,7 +41,7 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 		sessionID      string
 		idempotencyKey string
 	)
-	const hint = "ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] [--dry-run]"
+	const hint = "ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] [--bot <name> --session <session_id>] [--dry-run]"
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Arm a persistent SQLite event or deadline wait and end the turn without polling",
@@ -52,6 +52,7 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				clictx.RequiredOneOf("--kind", k, validEventWaitKinds),
 				clictx.Reject(k != "timer" && strings.TrimSpace(refID) == "", fmt.Sprintf("--ref is required for --kind %s.", k)),
 				clictx.NoControl("--ref", refID),
+				clictx.NoControl("--bot", botID),
 				clictx.OptionalResourceID("--item", itemID),
 				clictx.OptionalResourceID("--session", sessionID),
 				clictx.TextInput("--note", note),
@@ -77,7 +78,18 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:           "/v1/waits",
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
-			}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
+			}, func(client *api.Client, caller clictx.CallerContext) (any, clictx.ResultOptions, error) {
+				if !caller.IsAgentRun && (strings.TrimSpace(botID) == "" || strings.TrimSpace(sessionID) == "") {
+					return nil, clictx.ResultOptions{}, clictx.HostIdentityErr(
+						"--bot <name> --session <session_id>",
+						"ello wait create --bot <name> --session <session_id> --kind timer --timeout 600",
+					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, botID); rErr != nil {
+					return nil, clictx.ResultOptions{}, rErr
+				} else if resolvedBotID != "" {
+					req.BotId = api.Ptr(resolvedBotID)
+				}
 				resp, err := client.CreateEventWait(cmd.Context(), req)
 				if err != nil {
 					return nil, clictx.ResultOptions{}, err
@@ -119,16 +131,21 @@ func newWaitListCmd(rt *clictx.Runtime) *cobra.Command {
 				clictx.OneOf("--kind", kind, validEventWaitKinds),
 				clictx.OneOf("--state", state, validEventWaitStates),
 				clictx.IntRange("--limit", int(limit), 1, 200),
+				clictx.NoControl("--bot", botID),
 				clictx.OptionalResourceID("--item", itemID),
 			); err != nil {
 				return err
 			}
-			client, _, err := rt.V1Client(cmd, hint)
+			client, caller, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
+			resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, botID)
+			if rErr != nil {
+				return rErr
+			}
 			resp, err := client.ListEventWaits(cmd.Context(), &api.ListEventWaitsRequest{
-				BotId:      api.NonEmptyPtr(botID),
+				BotId:      api.NonEmptyPtr(resolvedBotID),
 				WaitKind:   api.NonEmptyPtr(kind),
 				MatchRefId: api.NonEmptyPtr(refID),
 				WorkItemId: api.NonEmptyPtr(itemID),

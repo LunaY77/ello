@@ -66,6 +66,7 @@ ello wait cancel wait_01ABC
 
 - `--timeout` accepts `1–604800` seconds (up to 7 days); alternatively pass an explicit ISO-8601 `--deadline`.
 - Standalone host callers pass `--bot <bot_id>` and `--session <session_id>`.
+- **AGY background command rule**: If any `ello` command is moved into a background task by the host command runner due to duration, **end the current turn immediately (stop calling tools)** and wait for the system completion notification. **Never** create a `schedule` timer or loop `manage_task` to poll a running background command (doing so inflates tool steps and produces empty wakeups across turns).
 
 <!-- capability: host-admin -->
 ## 3. Host-Only Real-Time Events, Devices & Token
@@ -96,6 +97,6 @@ ello logs --trace-id <32-hex-trace-id>
 ello token --data-dir ~/.ello
 ```
 
-- `ello logs` reads `$ELLO_DATA_DIR/logs/` (or `ELLO_LOG_DIR`) offline, supports `--errors`, `--trace-id`, `--request`, `--run`, `--session`, `--level`, `--event`, `--since`, `--tail`, and `--cursor`, and works even when `ello-server` is stopped.
+- `ello logs` reads `$ELLO_DATA_DIR/logs/` (or `ELLO_LOG_DIR`) offline, supports `--errors`, `--trace-id`, `--request`, `--run`, `--session`, `--level`, `--event`, `--since`, `--limit` (alias `--tail`), and `--cursor`, and works even when `ello-server` is stopped.
 - **Never** echo, log, commit, or paste `ello token` output into replies, PRs, issues, or memory.
 <!-- /capability -->

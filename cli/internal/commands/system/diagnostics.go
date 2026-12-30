@@ -297,7 +297,10 @@ func evaluateDoctorCredentials(cmd *cobra.Command, rt *clictx.Runtime, baseURL, 
 
 func probeDoctorServerHealth(ctx context.Context, baseURL string, checks []DiagnosticCheck) (DoctorServerReport, []DiagnosticCheck) {
 	srvReport := DoctorServerReport{Checked: true}
-	tr, err := transport.NewClient(transport.Config{BaseURL: baseURL})
+	tr, err := transport.NewClient(transport.Config{
+		BaseURL: baseURL,
+		Timeout: 5 * time.Second,
+	})
 	if err != nil {
 		srvReport.Error = err.Error()
 		checks = append(checks, DiagnosticCheck{Name: "server", OK: false, Detail: err.Error()})

@@ -257,6 +257,7 @@ type RunRequest struct {
 	Model                   string
 	FallbackModel           string
 	Effort                  string
+	EffortExplicit          bool
 	Fast                    bool
 	PermissionMode          permission.Mode
 	SystemPrompt            string

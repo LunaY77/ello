@@ -43,6 +43,7 @@ type logQueryOptions struct {
 	level      string
 	event      string
 	since      string
+	limit      int
 	tail       int
 	cursor     string
 }
@@ -67,9 +68,10 @@ type logScanResult struct {
 
 func newLogsCmd(rt *clictx.Runtime) *cobra.Command {
 	opts := &logQueryOptions{
-		tail: defaultLogsTail,
+		limit: defaultLogsTail,
+		tail:  defaultLogsTail,
 	}
-	const hint = "ello logs [--errors] [--trace-id <id>] [--request <id>] [--run <id>] [--session <id>] [--level debug|info|warn|error] [--event <name>] [--since 15m|RFC3339] [--tail 50] [--cursor <offset>] [--fields <cols>]"
+	const hint = "ello logs [--errors] [--trace-id <id>] [--request <id>] [--run <id>] [--session <id>] [--level debug|info|warn|error] [--event <name>] [--since 15m|RFC3339] [--limit 50] [--cursor <offset>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "logs",
 		Short: "Query local offline server and error JSONL logs (host-only)",
@@ -87,9 +89,22 @@ func newLogsCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&opts.level, "level", "", "Minimum log level filter: debug|info|warn|error")
 	cmd.Flags().StringVar(&opts.event, "event", "", "Filter entries by structured event name")
 	cmd.Flags().StringVar(&opts.since, "since", "", "Include entries at or after relative duration (e.g. 15m, 2h) or RFC3339 timestamp")
-	cmd.Flags().IntVar(&opts.tail, "tail", defaultLogsTail, "Maximum number of newest matching entries to return (1-1000)")
+	cmd.Flags().IntVar(&opts.limit, "limit", defaultLogsTail, "Maximum number of newest matching entries to return (1-1000)")
+	cmd.Flags().IntVar(&opts.tail, "tail", defaultLogsTail, "Alias for --limit (1-1000)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "Offset from the newest matching entry for backward pagination")
 	return cmd
+}
+
+func resolveLogsLimit(cmd *cobra.Command, opts *logQueryOptions) (int, string, error) {
+	limitChanged := cmd != nil && cmd.Flags().Changed("limit")
+	tailChanged := cmd != nil && cmd.Flags().Changed("tail")
+	if limitChanged && tailChanged && opts.limit != opts.tail {
+		return 0, "--limit", errors.New("specify either --limit or --tail, not conflicting values")
+	}
+	if tailChanged && !limitChanged {
+		return opts.tail, "--tail", nil
+	}
+	return opts.limit, "--limit", nil
 }
 
 func runLogsCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *logQueryOptions, now time.Time) error {
@@ -98,6 +113,10 @@ func runLogsCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *logQueryOptions, n
 	}
 
 	resolvedTrace, err := clictx.ResolveStringAlias(opts.traceID, opts.traceAlias, "--trace-id", "--trace")
+	if err != nil {
+		return clictx.ValidationErr(err.Error())
+	}
+	resolvedLimit, limitFlagName, err := resolveLogsLimit(cmd, opts)
 	if err != nil {
 		return clictx.ValidationErr(err.Error())
 	}
@@ -111,10 +130,14 @@ func runLogsCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *logQueryOptions, n
 		clictx.NoControl("--event", opts.event),
 		clictx.NoControl("--since", opts.since),
 		clictx.NoControl("--cursor", opts.cursor),
-		clictx.IntRange("--tail", opts.tail, 1, maxLogsTail),
+		clictx.IntRange(limitFlagName, resolvedLimit, 1, maxLogsTail),
 	); err != nil {
 		return err
 	}
+	effectiveOpts := *opts
+	effectiveOpts.limit = resolvedLimit
+	effectiveOpts.tail = resolvedLimit
+	opts = &effectiveOpts
 
 	var parsedFields []string
 	if rt.Flags() != nil && strings.TrimSpace(rt.Flags().Fields) != "" {
@@ -697,6 +720,6 @@ func buildLogsNextCommand(opts *logQueryOptions, traceID, nextCursor string) str
 	if since := strings.TrimSpace(opts.since); since != "" {
 		parts = append(parts, "--since", since)
 	}
-	parts = append(parts, "--tail", strconv.Itoa(opts.tail), "--cursor", nextCursor)
+	parts = append(parts, "--limit", strconv.Itoa(opts.limit), "--cursor", nextCursor)
 	return strings.Join(parts, " ")
 }

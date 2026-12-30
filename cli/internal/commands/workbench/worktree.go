@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -209,6 +210,7 @@ func newWorktreeCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:           "/v1/projects/" + pidPlaceholder + "/worktrees",
 				IdempotencyKey: idempotencyKey,
 				Body:           payload,
+				Timeout:        60 * time.Second,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				resolvedPID, err := clictx.ResolveProjectID3Tier(cmd, rt, client, &caller, projectRef, "ello worktree create")
 				if err != nil {
@@ -272,9 +274,10 @@ func newWorktreeReleaseCmd(rt *clictx.Runtime) *cobra.Command {
 				DeleteBranch:   deleteBranch,
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/v1/worktrees/" + wtID + "/release",
-				Body:   req,
+				Method:  http.MethodPost,
+				Path:    "/v1/worktrees/" + wtID + "/release",
+				Body:    req,
+				Timeout: 30 * time.Second,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				return client.ReleaseWorktree(cmd.Context(), req)
 			})

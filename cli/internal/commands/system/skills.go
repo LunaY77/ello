@@ -20,8 +20,10 @@ import (
 const desktopProbeTimeout = 300 * time.Millisecond
 
 var (
-	capOpenTagRe  = regexp.MustCompile(`^\s*<!--\s*capability:\s*([^>]+?)\s*-->\s*$`)
-	capCloseTagRe = regexp.MustCompile(`^\s*<!--\s*/capability\s*-->\s*$`)
+	capOpenTagRe      = regexp.MustCompile(`^\s*<!--\s*capability:\s*([^>]+?)\s*-->\s*$`)
+	capCloseTagRe     = regexp.MustCompile(`^\s*<!--\s*/capability\s*-->\s*$`)
+	numberedHeadingRe = regexp.MustCompile(`^(\s*)(#{2,6})\s+(\d+)\.\s+(.*)$`)
+	markdownHeadingRe = regexp.MustCompile(`^\s*(#{1,6})\s+`)
 )
 
 // SkillCapabilities captures the evaluated runtime capabilities used to filter
@@ -434,12 +436,70 @@ func filterCapabilities(doc string, caps SkillCapabilities) string {
 		}
 	}
 
-	collapsed := collapseExcessBlankLines(kept)
+	renumbered := renumberMarkdownSections(kept)
+	collapsed := collapseExcessBlankLines(renumbered)
 	trimmed := strings.TrimSpace(strings.Join(collapsed, "\n"))
 	if trimmed == "" {
 		return ""
 	}
 	return trimmed + "\n"
+}
+
+// renumberMarkdownSections re-sequences numbered Markdown section headings
+// (e.g. `## 1. ...`, `## 2. ...`) after capability blocks are removed so
+// headless or scoped manuals never skip heading numbers, while ignoring lines
+// inside fenced code blocks.
+func renumberMarkdownSections(lines []string) []string {
+	out := make([]string, len(lines))
+	copy(out, lines)
+
+	var (
+		inFence    bool
+		fenceDelim string
+		counters   [7]int
+	)
+	for i, line := range out {
+		trimmed := strings.TrimSpace(line)
+		if fence := leadingFenceDelimiter(trimmed); fence != "" {
+			if !inFence {
+				inFence = true
+				fenceDelim = fence
+			} else if strings.HasPrefix(trimmed, fenceDelim) {
+				inFence = false
+				fenceDelim = ""
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if m := numberedHeadingRe.FindStringSubmatch(line); len(m) == 5 {
+			level := len(m[2])
+			counters[level]++
+			for sub := level + 1; sub < len(counters); sub++ {
+				counters[sub] = 0
+			}
+			out[i] = fmt.Sprintf("%s%s %d. %s", m[1], m[2], counters[level], m[4])
+			continue
+		}
+		if m := markdownHeadingRe.FindStringSubmatch(line); len(m) == 2 {
+			level := len(m[1])
+			for sub := level + 1; sub < len(counters); sub++ {
+				counters[sub] = 0
+			}
+		}
+	}
+	return out
+}
+
+func leadingFenceDelimiter(trimmed string) string {
+	if strings.HasPrefix(trimmed, "```") {
+		return "```"
+	}
+	if strings.HasPrefix(trimmed, "~~~") {
+		return "~~~"
+	}
+	return ""
 }
 
 func evalCapabilityExpr(expr string, caps SkillCapabilities) bool {

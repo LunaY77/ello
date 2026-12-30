@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -51,7 +52,7 @@ func resolveMemoryScopeTarget(
 		target := strings.TrimSpace(botRef)
 		if target == "" {
 			if caller == nil || !caller.IsAgentRun {
-				return "", "", clictx.ValidationErr("--bot <name|id> is required for --scope bot outside an active Agent Run.")
+				return "", "", clictx.HostIdentityErr("--bot <name>", cmdPrefix+" --bot <name>")
 			}
 			if err := rt.ResolveCallerIdentity(cmd.Context(), client, caller); err != nil {
 				return "", "", err
@@ -716,9 +717,10 @@ func newMemoryTidyCmd(rt *clictx.Runtime) *cobra.Command {
 				dryBody["session_id"] = cleanSession
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   fmt.Sprintf("/v1/bots/%s/memory/tidy", clictx.FirstNonEmpty(strings.TrimSpace(botRef), "<bot_id>")),
-				Body:   dryBody,
+				Method:  http.MethodPost,
+				Path:    fmt.Sprintf("/v1/bots/%s/memory/tidy", clictx.FirstNonEmpty(strings.TrimSpace(botRef), "<bot_id>")),
+				Body:    dryBody,
+				Timeout: 120 * time.Second,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				botID, _, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, "bot", botRef, "", "ello memory tidy")
 				if rErr != nil {
@@ -760,8 +762,9 @@ func newMemoryRebuildCmd(rt *clictx.Runtime) *cobra.Command {
 				dryPath = fmt.Sprintf("/v1/projects/%s/memory/rebuild", clictx.FirstNonEmpty(strings.TrimSpace(projectRef), "<project_id>"))
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   dryPath,
+				Method:  http.MethodPost,
+				Path:    dryPath,
+				Timeout: 60 * time.Second,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory rebuild")
 				if rErr != nil {
