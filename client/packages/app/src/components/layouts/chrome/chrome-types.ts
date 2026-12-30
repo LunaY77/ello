@@ -374,6 +374,8 @@ export interface TopBarProps {
   onOpenBackgroundProcesses?: () => void;
   /** 连接状态（仅 `reconnecting` / `offline` 时在右侧显示异常微提示；在线态由侧栏底部表达）。 */
   connectionStatus?: HostStatus;
+  /** 仅在 `/s/:id` 或 `/new` 会话输入工作台显式开启右上角 `◫ 分屏` 按钮（其余非首页路由一律不渲染）。 */
+  showSplitAction?: boolean;
   /** 全局指挥舞台（`/`）顶栏最右侧「+ 新建任务」回调；提供时替换歧义 `+` 图标钮。 */
   onNewTask?: () => void;
   /** 右侧唯一常驻「+」新建标签页/会话回调。 */

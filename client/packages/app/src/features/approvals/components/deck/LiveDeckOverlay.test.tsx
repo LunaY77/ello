@@ -1549,4 +1549,166 @@ describe('LiveDeckOverlay', () => {
       });
     });
   });
+
+  it('R1 P1-1: uploads attachments for inbox:<id> choice items against linked work_item_id and hides attachment button for orphan inbox items', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_child_att',
+        title: '并发子提问父任务',
+        status: 'needs_you',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        pending_inbox_ids: ['inb_child_att_1', 'inb_child_att_2'],
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_child_att_1',
+        title: '并发子提问 #1',
+        payload: {
+          work_item_id: 'wi_child_att',
+          question: '请附验证截图',
+          options: [{ id: 'ok', label: '确认通过', recommended: true }],
+        },
+      }),
+      makeChoiceInbox({
+        id: 'inb_orphan_no_wi',
+        title: '无工作项孤立提问',
+        payload: {
+          question: '是否继续？',
+          options: [{ id: 'yes', label: '继续', recommended: true }],
+        },
+      }),
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/');
+
+    // 1. Concurrent inbox:<id> linked to wi_child_att uploads to /v1/items/wi_child_att/attachments (never inbox%3A...)
+    act(() => {
+      getOverlaysActions().openDeckItem('inbox:inb_child_att_1', [
+        'inbox:inb_child_att_1',
+        'inbox:inb_orphan_no_wi',
+      ]);
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    expect(
+      await within(dialog).findByTestId('decision-add-attachment-btn'),
+    ).toBeInTheDocument();
+
+    const fileInput = screen.getByTestId<HTMLInputElement>(
+      'deck-attachment-file-input',
+    );
+    await user.upload(
+      fileInput,
+      new File(['child-proof'], 'child-proof.png', { type: 'image/png' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) =>
+            r.method === 'POST' &&
+            r.path === '/v1/items/wi_child_att/attachments',
+        ),
+      ).toBe(true);
+    });
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'POST' && r.path.includes('inbox%3Ainb_child_att_1'),
+      ),
+    ).toBe(false);
+    expect(
+      within(dialog).getByTestId('decision-draft-attachments'),
+    ).toHaveTextContent('child-proof.png');
+
+    // 2. Orphan inbox:<id> without linked work_item_id hides attachment upload button
+    await user.click(within(dialog).getByTestId('deck-skip-next-btn'));
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+        '无工作项孤立提问',
+      );
+    });
+    expect(
+      within(dialog).queryByTestId('decision-add-attachment-btn'),
+    ).toBeNull();
+  });
+
+  it('R1 P1-2: preserves memory_candidate edits after Done editing, disables promote on blank body, and sends decision edit_accept with edited_body', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [
+      {
+        id: 'inb_mem_edit_r1',
+        kind: 'memory_candidate',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '晋升部署策略',
+        summary: '初始原稿摘要',
+        payload: {
+          scope: 'bot',
+          topic_name: 'release-policy',
+          memory_type: 'reference',
+          proposed_diff: '原始未修改正文内容。',
+          source: 'owner',
+        },
+        created_at: '2026-12-22T09:05:00.000Z',
+        revision: 3,
+      },
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/');
+
+    act(() => {
+      getOverlaysActions().openDeckItem('inbox:inb_mem_edit_r1', [
+        'inbox:inb_mem_edit_r1',
+      ]);
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    expect(
+      await within(dialog).findByTestId('deck-memory-preview'),
+    ).toHaveTextContent('原始未修改正文内容。');
+
+    // 1. Click "微调正文", clear textarea -> primary CTA disabled & Cmd+Enter blocked
+    await user.click(within(dialog).getByTestId('deck-memory-edit-toggle'));
+    const editor = await within(dialog).findByTestId('deck-memory-editor');
+    await user.clear(editor);
+    expect(within(dialog).getByTestId('deck-primary-cta')).toBeDisabled();
+    fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
+    expect(
+      backend.requests.some(
+        (r) => r.path === '/v1/inbox/inb_mem_edit_r1/resolve',
+      ),
+    ).toBe(false);
+
+    // 2. Type edited body -> click "完成编辑" -> preview MUST display edited body
+    await user.type(editor, '微调后的周三 14:00 UTC 发布规范。');
+    await user.click(within(dialog).getByTestId('deck-memory-edit-toggle'));
+    expect(
+      await within(dialog).findByTestId('deck-memory-preview'),
+    ).toHaveTextContent('微调后的周三 14:00 UTC 发布规范。');
+
+    // 3. Click Sticky footer primary CTA -> MUST send decision: 'edit_accept' + edited_body
+    const promoteBtn = within(dialog).getByTestId('deck-primary-cta');
+    expect(promoteBtn).toBeEnabled();
+    await user.click(promoteBtn);
+
+    await waitFor(() => {
+      const req = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_mem_edit_r1/resolve',
+      );
+      expect(req).toBeDefined();
+      expect(req?.body).toMatchObject({
+        kind: 'memory_candidate',
+        decision: 'edit_accept',
+        edited_body: '微调后的周三 14:00 UTC 发布规范。',
+        expected_revision: 3,
+        decided_via: 'app',
+      });
+      expect(req?.body).not.toHaveProperty('action');
+    });
+  });
 });

@@ -1191,6 +1191,25 @@ function LiveDeckOverlaySession({
     ) => {
       if (files.length === 0 || !shell || !itemId) return;
 
+      const parsedUploadTarget = parseDeckTargetId(itemId);
+      const uploadWorkItemId =
+        parsedUploadTarget?.kind === 'work_item' ? itemId : effectiveWorkItemId;
+      if (!uploadWorkItemId) {
+        const missingWorkItemMsg = pick({
+          zh: '当前待拍板事项未关联工作项，暂不支持上传附件。',
+          en: 'This item is not linked to a work item and does not support attachments.',
+        });
+        if (slot === 'decision') {
+          setUploadErrorByItem((prev) => ({
+            ...prev,
+            [itemId]: missingWorkItemMsg,
+          }));
+        } else {
+          toast.error(missingWorkItemMsg);
+        }
+        return;
+      }
+
       const { valid, rejected } = validateAttachmentFiles(files);
       const firstRejected = rejected[0];
       const validationError = firstRejected
@@ -1230,7 +1249,7 @@ function LiveDeckOverlaySession({
           const res =
             await shell.api.requestJson<WorkItemAttachmentUploadResponse>(
               'POST',
-              `/v1/items/${encodeURIComponent(itemId)}/attachments`,
+              `/v1/items/${encodeURIComponent(uploadWorkItemId)}/attachments`,
               {
                 body: {
                   filename,
@@ -1286,7 +1305,7 @@ function LiveDeckOverlaySession({
         }
       }
     },
-    [locale, shell],
+    [effectiveWorkItemId, locale, pick, shell],
   );
 
   const handleFileInputChange = useCallback(
@@ -1562,9 +1581,19 @@ function LiveDeckOverlaySession({
                   ? prev.answeredIds
                   : [...prev.answeredIds, itemId],
               }));
-              invalidateWorkItemQueries(queryClient, itemId);
+              const resolvedWorkItemId =
+                parseDeckTargetId(itemId)?.kind === 'work_item'
+                  ? itemId
+                  : effectiveWorkItemId;
+              if (resolvedWorkItemId) {
+                invalidateWorkItemQueries(queryClient, resolvedWorkItemId);
+              } else {
+                void queryClient.invalidateQueries({
+                  queryKey: workItemQueryKeys.all(),
+                });
+              }
               void queryClient.invalidateQueries({
-                queryKey: queryKeys.inbox(),
+                queryKey: ['inbox'],
               });
               return;
             }
@@ -1647,8 +1676,18 @@ function LiveDeckOverlaySession({
                 ? prev.answeredIds
                 : [...prev.answeredIds, itemId],
             }));
-            void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
-            invalidateWorkItemQueries(queryClient, itemId);
+            void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+            const conflictWorkItemId =
+              parseDeckTargetId(itemId)?.kind === 'work_item'
+                ? itemId
+                : effectiveWorkItemId;
+            if (conflictWorkItemId) {
+              invalidateWorkItemQueries(queryClient, conflictWorkItemId);
+            } else {
+              void queryClient.invalidateQueries({
+                queryKey: workItemQueryKeys.all(),
+              });
+            }
             if (inboxToResolve) {
               void shell.api
                 .getInboxItem(inboxToResolve.id)
@@ -2131,14 +2170,14 @@ function LiveDeckOverlaySession({
             : null
         }
         onAddDecisionAttachment={
-          shell
+          shell && (!directInboxId || effectiveWorkItemId)
             ? (itemId) => {
                 handleTriggerUpload(itemId, 'decision');
               }
             : undefined
         }
         onAddDecisionFiles={
-          shell
+          shell && (!directInboxId || effectiveWorkItemId)
             ? (itemId, files) => {
                 void uploadAttachmentFiles(itemId, 'decision', files);
               }

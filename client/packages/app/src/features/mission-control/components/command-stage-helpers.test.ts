@@ -270,6 +270,12 @@ describe('command-stage-helpers', () => {
         latest_seq: 12,
       }),
       makeSession({
+        id: 's_lead_idle',
+        bot_id: 'bot_lead',
+        active_run: null,
+        latest_seq: 5,
+      }),
+      makeSession({
         id: 's_ops_real',
         bot_id: 'bot_ops',
         latest_seq: 4,
@@ -356,6 +362,13 @@ describe('command-stage-helpers', () => {
         worktree_branch: 'feat/command-stage',
       }),
       makeWorkItem({
+        id: 'wi_lead_idle_session',
+        title: '同 Bot 下另一条空闲进行中任务',
+        status: 'in_progress',
+        owner_bot_id: 'bot_lead',
+        session_id: 's_lead_idle',
+      }),
+      makeWorkItem({
         id: 'wi_static_prog',
         title: '整理设计规范',
         status: 'in_progress',
@@ -399,6 +412,10 @@ describe('command-stage-helpers', () => {
       [2, 'qa', 'needs_you'],
     ]);
 
+    // Same busy Bot (active_run_count = 1) owning another item bound to an idle session stays static `in_progress`
+    expect(byId.get('wi_lead_idle_session')?.state).toBe('in_progress');
+    expect(byId.get('wi_lead_idle_session')?.stateLabel).toBe('进行中');
+
     // Idle bot with in_progress item has NO breathing running state
     expect(byId.get('wi_static_prog')?.state).toBe('in_progress');
     expect(byId.get('wi_static_prog')?.stateLabel).toBe('进行中');
@@ -410,8 +427,8 @@ describe('command-stage-helpers', () => {
     // Cancelled is strictly separated from done
     expect(byId.get('wi_cancelled')?.state).toBe('cancelled');
     expect(countCommandStageFilters(formations)).toEqual({
-      all: 4,
-      active: 2,
+      all: 5,
+      active: 3,
       done: 1,
       cancelled: 1,
     });

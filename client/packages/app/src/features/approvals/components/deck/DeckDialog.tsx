@@ -772,7 +772,7 @@ export function DeckDialog({
     Record<string, string | null>
   >({});
   const [memoryEditing, setMemoryEditing] = useState(false);
-  const [memoryDraftBody, setMemoryDraftBody] = useState('');
+  const [memoryDraftBody, setMemoryDraftBody] = useState<string | null>(null);
   const [isStackedLayout, setIsStackedLayout] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.innerWidth <= STACKED_BREAKPOINT_PX
@@ -802,7 +802,7 @@ export function DeckDialog({
       setActivitiesExpanded(false);
       setExpandedFoldedAsks(new Set());
       setMemoryEditing(false);
-      setMemoryDraftBody('');
+      setMemoryDraftBody(null);
       followUpDragDepthRef.current = 0;
       setFollowUpDragOver(false);
     }
@@ -1139,17 +1139,32 @@ export function DeckDialog({
           !inboxResolving &&
           (isMetaEnter || isNonInteractiveFocus)
         ) {
+          const originalBody =
+            item.inboxKind === 'memory_candidate'
+              ? extractMemoryCandidateFromInbox(item.inboxItem, {
+                  botName: stripLeadingAtPrefix(item.bot.name),
+                }).proposedBody
+              : '';
+          const effectiveBody =
+            memoryDraftBody !== null ? memoryDraftBody : originalBody;
+          const trimmedDraft = effectiveBody.trim();
+          const isBlankMemory =
+            item.inboxKind === 'memory_candidate' && trimmedDraft.length === 0;
+          if (isBlankMemory) {
+            return;
+          }
+          const hasEdits =
+            item.inboxKind === 'memory_candidate' &&
+            trimmedDraft.length > 0 &&
+            trimmedDraft !== originalBody.trim();
           const spec = getDeckInboxFooterSpec(item.inboxKind, locale, {
-            memoryEditing,
+            hasMemoryEdits: hasEdits,
           });
           event.preventDefault();
           const editedBody =
             item.inboxKind === 'memory_candidate' &&
             spec.primaryDecision === 'edit_accept'
-              ? memoryDraftBody.trim() ||
-                extractMemoryCandidateFromInbox(item.inboxItem, {
-                  botName: stripLeadingAtPrefix(item.bot.name),
-                }).proposedBody
+              ? trimmedDraft
               : undefined;
           void onInboxResolve?.({
             inboxItemId: item.inboxItem.id,
@@ -1568,8 +1583,24 @@ export function DeckDialog({
     isNonChoiceInboxCard && item.inboxKind && item.inboxKind !== 'choice'
       ? item.inboxKind
       : null;
+  const originalMemoryBody =
+    nonChoiceInboxKind === 'memory_candidate' && item.inboxItem
+      ? extractMemoryCandidateFromInbox(item.inboxItem, {
+          botName: botPureName,
+        }).proposedBody
+      : '';
+  const effectiveMemoryBody =
+    memoryDraftBody !== null ? memoryDraftBody : originalMemoryBody;
+  const trimmedMemoryDraft = effectiveMemoryBody.trim();
+  const hasMemoryEdits =
+    nonChoiceInboxKind === 'memory_candidate' &&
+    trimmedMemoryDraft.length > 0 &&
+    trimmedMemoryDraft !== originalMemoryBody.trim();
+  const isMemoryDraftBlank =
+    nonChoiceInboxKind === 'memory_candidate' &&
+    trimmedMemoryDraft.length === 0;
   const nonChoiceFooterSpec = nonChoiceInboxKind
-    ? getDeckInboxFooterSpec(nonChoiceInboxKind, locale, { memoryEditing })
+    ? getDeckInboxFooterSpec(nonChoiceInboxKind, locale, { hasMemoryEdits })
     : null;
   const showQuestionBlock =
     !isNonChoiceInboxCard &&
@@ -1635,28 +1666,35 @@ export function DeckDialog({
 
   const handleTriggerInboxDecision = (decision: string) => {
     if (!item.inboxItem || !nonChoiceInboxKind || inboxResolving) return;
+    if (
+      nonChoiceInboxKind === 'memory_candidate' &&
+      decision !== 'reject' &&
+      isMemoryDraftBlank
+    ) {
+      return;
+    }
+    const effectiveDecision =
+      nonChoiceInboxKind === 'memory_candidate' && decision !== 'reject'
+        ? hasMemoryEdits
+          ? 'edit_accept'
+          : 'accept'
+        : decision;
     const editedBody =
-      nonChoiceInboxKind === 'memory_candidate' && decision === 'edit_accept'
-        ? memoryDraftBody.trim() ||
-          extractMemoryCandidateFromInbox(item.inboxItem, {
-            botName: botPureName,
-          }).proposedBody
+      nonChoiceInboxKind === 'memory_candidate' &&
+      effectiveDecision === 'edit_accept'
+        ? trimmedMemoryDraft
         : undefined;
     void onInboxResolve?.({
       inboxItemId: item.inboxItem.id,
       kind: nonChoiceInboxKind,
-      decision,
+      decision: effectiveDecision,
       ...(editedBody !== undefined ? { editedBody } : {}),
     });
   };
 
   const handleMemoryEditingToggle = (nextEditing: boolean) => {
-    if (nextEditing && !memoryDraftBody && item.inboxItem) {
-      setMemoryDraftBody(
-        extractMemoryCandidateFromInbox(item.inboxItem, {
-          botName: botPureName,
-        }).proposedBody,
-      );
+    if (nextEditing && memoryDraftBody === null && item.inboxItem) {
+      setMemoryDraftBody(originalMemoryBody);
     }
     setMemoryEditing(nextEditing);
   };
@@ -2309,14 +2347,7 @@ export function DeckDialog({
                         item={item}
                         inboxItem={item.inboxItem}
                         memoryEditing={memoryEditing}
-                        memoryDraftBody={
-                          memoryDraftBody ||
-                          (item.inboxItem.kind === 'memory_candidate'
-                            ? extractMemoryCandidateFromInbox(item.inboxItem, {
-                                botName: botPureName,
-                              }).proposedBody
-                            : '')
-                        }
+                        memoryDraftBody={effectiveMemoryBody}
                         onMemoryEditingChange={
                           item.inboxItem.kind === 'memory_candidate'
                             ? handleMemoryEditingToggle
@@ -2882,7 +2913,7 @@ export function DeckDialog({
                           </button>
                           <button
                             type="button"
-                            disabled={inboxResolving}
+                            disabled={inboxResolving || isMemoryDraftBlank}
                             data-testid="deck-primary-cta"
                             onClick={() => {
                               handleTriggerInboxDecision(

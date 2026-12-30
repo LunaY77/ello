@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,10 +8,26 @@ import type {
   CommandStageTriageEntry,
 } from './command-stage-helpers';
 import { CommandStagePage } from './CommandStagePage';
+import { LiveCommandStagePage } from './LiveCommandStagePage';
 
 import type { WorkItemView } from '@/lib/api';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import {
+  FakeBackend,
+  SEED_BOT_IDS,
+  SEED_WORKTREE_IDS,
+} from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 function stubWorkItem(
   id: string,
@@ -279,5 +295,79 @@ describe('CommandStagePage', () => {
     expect(
       screen.getByTestId('command-stage-spotlight-calm'),
     ).toHaveTextContent('当前无阻塞拍板 · 编队自治推进中');
+  });
+
+  it('R1 P1-3: wires LiveCommandStagePage preview port and Branch Diff jumpers to open browser/diff split tabs and browser navigation request', async () => {
+    resetWorkbenchState();
+    resetOverlaysState();
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess_stage_jump',
+      bot_id: SEED_BOT_IDS.devLead,
+      worktree_id: SEED_WORKTREE_IDS.elloBench,
+      branch: 'feat/command-stage',
+      title: '舞台跳板会话',
+    });
+    backend.workItems = [
+      {
+        ...stubWorkItem('wi_stage_jump', 'in_progress'),
+        title: '验证预览与 Diff 跳板',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        owner_bot_name: 'Dev Lead',
+        session_id: session.id,
+        worktree_id: SEED_WORKTREE_IDS.elloBench,
+        worktree_branch: 'feat/command-stage',
+      },
+    ];
+    backend.inbox = [];
+
+    const shell = createTestShell(backend);
+    const openToolTabSpy = vi.spyOn(getWorkbenchActions(), 'openToolTab');
+
+    renderWithProviders(<LiveCommandStagePage />, { shell });
+
+    const previewBtn = await screen.findByTestId(
+      'formation-preview-btn-wi_stage_jump',
+    );
+    await user.click(previewBtn);
+
+    expect(openToolTabSpy).toHaveBeenCalledWith(
+      SEED_BOT_IDS.devLead,
+      expect.objectContaining({
+        kind: 'browser',
+        sessionId: session.id,
+        worktreeId: SEED_WORKTREE_IDS.elloBench,
+        url: 'http://127.0.0.1:3000',
+        reuseOrigin: true,
+      }),
+    );
+    expect(getOverlaysState().browserNavRequest).toMatchObject({
+      kind: 'navigate',
+      url: 'http://127.0.0.1:3000',
+    });
+
+    const diffBtn = screen.getByTestId('formation-diff-btn-wi_stage_jump');
+    await user.click(diffBtn);
+
+    expect(openToolTabSpy).toHaveBeenCalledWith(
+      SEED_BOT_IDS.devLead,
+      expect.objectContaining({
+        kind: 'file',
+        sessionId: session.id,
+        worktreeId: SEED_WORKTREE_IDS.elloBench,
+        viewMode: 'diff',
+      }),
+    );
+
+    await waitFor(() => {
+      const space =
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
+      const tabs = Object.values(space?.tabsById ?? {});
+      expect(tabs.some((t) => t.kind === 'browser')).toBe(true);
+      expect(tabs.some((t) => t.kind === 'file' && t.viewMode === 'diff')).toBe(
+        true,
+      );
+    });
   });
 });

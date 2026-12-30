@@ -1716,7 +1716,11 @@ export default function RootRoute() {
                 actionsSlot={topBarActionsSlot}
                 sessionMenuItems={topBarSessionMenuItems}
                 onNewTask={routeKind === 'home' ? handleOpenNewTask : undefined}
-                onNewTab={handleTopBarNewTab}
+                onNewTab={
+                  routeKind === 'session' || routeKind === 'new'
+                    ? handleTopBarNewTab
+                    : undefined
+                }
               />
             ) : null}
 

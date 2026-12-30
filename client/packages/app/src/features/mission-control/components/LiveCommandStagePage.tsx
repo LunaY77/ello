@@ -37,10 +37,11 @@ import type {
 import { describeError } from '@/lib/errors';
 import { navigateTo, navigateWithViewTransition } from '@/lib/navigation';
 import {
+  getOverlaysActions,
   useLastConsumedUrgentJumpSeq,
   useOverlaysActions,
 } from '@/store/overlays';
-import { useMcUrgentJumpSeq } from '@/store/workbench';
+import { getWorkbenchActions, useMcUrgentJumpSeq } from '@/store/workbench';
 
 const STAGE_ITEMS_LIMIT = 60;
 const MAX_DELEGATION_QUERIES = 12;
@@ -325,6 +326,19 @@ export function LiveCommandStagePage() {
   const handleOpenPreview = useCallback(
     (formation: CommandStageFormation) => {
       if (formation.sessionId) {
+        const previewUrl = formation.previewUrl ?? undefined;
+        getWorkbenchActions().openToolTab(formation.ownerBotId, {
+          kind: 'browser',
+          sessionId: formation.sessionId,
+          ...(formation.workItem.worktree_id
+            ? { worktreeId: formation.workItem.worktree_id }
+            : {}),
+          ...(previewUrl ? { url: previewUrl } : {}),
+          reuseOrigin: true,
+        });
+        if (previewUrl) {
+          getOverlaysActions().requestBrowserNavigate(previewUrl);
+        }
         navigateWithViewTransition(paths.session.getHref(formation.sessionId));
         return;
       }
@@ -336,6 +350,14 @@ export function LiveCommandStagePage() {
   const handleOpenDiff = useCallback(
     (formation: CommandStageFormation) => {
       if (formation.sessionId) {
+        getWorkbenchActions().openToolTab(formation.ownerBotId, {
+          kind: 'file',
+          sessionId: formation.sessionId,
+          ...(formation.workItem.worktree_id
+            ? { worktreeId: formation.workItem.worktree_id }
+            : {}),
+          viewMode: 'diff',
+        });
         navigateWithViewTransition(paths.session.getHref(formation.sessionId));
         return;
       }

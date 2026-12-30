@@ -479,7 +479,7 @@ export function DeckInboxBody({
               data-testid="deck-memory-preview"
               className="rounded-[var(--radius-sm)] border border-border-subtle bg-paper px-3 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground"
             >
-              {candidate.proposedBody}
+              {bodyValue}
             </div>
           )}
 

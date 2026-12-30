@@ -615,6 +615,9 @@ function LiveTopBarInner({
         backgroundProcessCount={backgroundProcessCount}
         onOpenBackgroundProcesses={onOpenBackgroundProcesses}
         connectionStatus={mapConnectionPhaseToHostStatus(connectionPhase)}
+        showSplitAction={
+          projected.zoomLevel === 'session' || route?.kind === 'new'
+        }
         onNewTask={onNewTask}
         onNewTab={handleNewTab}
         onNewSession={handleNewSession}

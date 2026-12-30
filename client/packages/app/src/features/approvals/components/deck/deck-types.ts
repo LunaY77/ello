@@ -164,7 +164,10 @@ export interface DeckInboxResolutionPayload {
 export function getDeckInboxFooterSpec(
   kind: Exclude<InboxKind, 'choice'>,
   locale: Locale,
-  options?: { readonly memoryEditing?: boolean },
+  options?: {
+    readonly hasMemoryEdits?: boolean;
+    readonly memoryEditing?: boolean;
+  },
 ): {
   readonly secondaryLabel: string;
   readonly secondaryDecision: string;
@@ -196,13 +199,15 @@ export function getDeckInboxFooterSpec(
         primaryLabel: isEn ? 'Apply SOUL update ↵' : '应用人设更新 ↵',
         primaryDecision: 'allow',
       };
-    case 'memory_candidate':
+    case 'memory_candidate': {
+      const useEdited = options?.hasMemoryEdits ?? options?.memoryEditing;
       return {
         secondaryLabel: isEn ? 'Ignore candidate' : '忽略候选',
         secondaryDecision: 'reject',
         primaryLabel: isEn ? 'Promote to memory ↵' : '晋升写入记忆 ↵',
-        primaryDecision: options?.memoryEditing ? 'edit_accept' : 'accept',
+        primaryDecision: useEdited ? 'edit_accept' : 'accept',
       };
+    }
     case 'fail':
       return {
         secondaryLabel: isEn ? 'Acknowledge' : '标记已知晓',

@@ -564,10 +564,10 @@ export function deriveFormationState(params: {
     linkedSession?.active_run?.status === 'queued';
   const hasActiveChildRun = children.some((child) => child.state === 'running');
 
-  if (hasActiveOwnerRun || hasActiveSessionRun || hasActiveChildRun) {
-    return 'running';
+  if (linkedSession) {
+    return hasActiveSessionRun || hasActiveChildRun ? 'running' : 'in_progress';
   }
-  return 'in_progress';
+  return hasActiveOwnerRun || hasActiveChildRun ? 'running' : 'in_progress';
 }
 
 /** 将扁平工作项、Bot、会话、委派与活跃端口装配为第二段编队流视图列表。 */

@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Columns2,
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ export function TopBar({
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
   connectionStatus = 'online',
+  showSplitAction,
   onNewTask,
   onNewTab,
   onNewSession,
@@ -116,10 +118,13 @@ export function TopBar({
   const sessionSource = activeSession?.source ? pick(activeSession.source) : '';
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
   const newTaskLabel = pick({ zh: '新建任务', en: 'New task' });
+  const splitLabel = pick({ zh: '分屏', en: 'Split' });
   const newTabLabel = t('launcher.newTabTooltip');
   const newTabShortcut = mac ? '⌘T' : 'Ctrl+T';
   const newTabAriaShortcut = mac ? 'Meta+T' : 'Control+T';
   const handlePlusAction = onNewTab ?? onNewSession;
+  const shouldShowSplitAction =
+    (showSplitAction ?? zoomLevel === 'session') && Boolean(handlePlusAction);
   const activeRunLabel = pick({
     zh: `${activeRunCount} 路运行中`,
     en: `${activeRunCount} running`,
@@ -532,19 +537,23 @@ export function TopBar({
             <Plus aria-hidden="true" className="size-[13px] stroke-[2]" />
             <span>{newTaskLabel}</span>
           </button>
-        ) : (
+        ) : shouldShowSplitAction ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 type="button"
                 data-testid={`${testIdPrefix}-new-session`}
                 data-action="new-tab"
-                aria-label={newTabLabel}
+                aria-label={splitLabel}
                 aria-keyshortcuts={newTabAriaShortcut}
                 onClick={handlePlusAction}
-                className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-foreground/[0.065] text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_8%,transparent)] transition-colors duration-[120ms] hover:bg-foreground/[0.11]"
+                className="ello-press inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-[5px] rounded-[var(--radius-sm)] bg-foreground/[0.065] px-[9px] text-xs font-medium whitespace-nowrap text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_8%,transparent)] transition-colors duration-[120ms] hover:bg-foreground/[0.11] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
-                <Plus aria-hidden="true" className="size-[15px] stroke-[1.9]" />
+                <Columns2
+                  aria-hidden="true"
+                  className="size-[14px] stroke-[1.8]"
+                />
+                <span>{splitLabel}</span>
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" align="end">
@@ -555,7 +564,7 @@ export function TopBar({
               />
             </TooltipContent>
           </Tooltip>
-        )}
+        ) : null}
       </div>
     </header>
   );
