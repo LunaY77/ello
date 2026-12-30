@@ -2120,11 +2120,26 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             closedTab = prevTab;
             disposedTabs.push(prevTab);
           }
+          const staleStagePreview =
+            state.stagePreviewBySpaceKey[spaceKey]?.tabId === tabId;
+          const staleStageNotice =
+            state.stageReadyNotice?.spaceKey === spaceKey &&
+            state.stageReadyNotice.tabId === tabId;
           return {
             spacesByKey: {
               ...state.spacesByKey,
               [spaceKey]: nextSpace,
             },
+            ...(staleStagePreview
+              ? {
+                  stagePreviewBySpaceKey: Object.fromEntries(
+                    Object.entries(state.stagePreviewBySpaceKey).filter(
+                      ([k]) => k !== spaceKey,
+                    ),
+                  ),
+                }
+              : {}),
+            ...(staleStageNotice ? { stageReadyNotice: null } : {}),
           };
         });
         if (disposedTabs.length > 0) {
@@ -2153,11 +2168,28 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             }
           }
           if (closedCount === 0) return null;
+          const currentPreview = state.stagePreviewBySpaceKey[spaceKey];
+          const staleStagePreview = Boolean(
+            currentPreview && removedById.has(currentPreview.tabId),
+          );
+          const staleStageNotice =
+            state.stageReadyNotice?.spaceKey === spaceKey &&
+            removedById.has(state.stageReadyNotice.tabId);
           return {
             spacesByKey: {
               ...state.spacesByKey,
               [spaceKey]: nextSpace,
             },
+            ...(staleStagePreview
+              ? {
+                  stagePreviewBySpaceKey: Object.fromEntries(
+                    Object.entries(state.stagePreviewBySpaceKey).filter(
+                      ([k]) => k !== spaceKey,
+                    ),
+                  ),
+                }
+              : {}),
+            ...(staleStageNotice ? { stageReadyNotice: null } : {}),
           };
         });
         if (removedById.size > 0) {

@@ -186,6 +186,7 @@ export function ApprovalCallCard({
     (shortcutsAllowed ?? standaloneLatestChoiceAllowed);
   return (
     <Card
+      key={approval.id}
       approval={approval}
       tool={tool}
       args={args}
@@ -312,7 +313,7 @@ function Card({
         className={cn(
           'security-surface flex flex-col bg-[var(--sec-surface)] text-[var(--sec-fg)]',
           isDocked
-            ? 'gap-2.5 rounded-t-lg border-b border-border px-3.5 py-2.5'
+            ? 'gap-2.5 rounded-t-xl border-b border-border px-3.5 py-2.5'
             : 'my-1 gap-3 rounded-lg border border-[var(--sec-border)] px-4 py-3.5 shadow-[var(--sec-shadow)]',
         )}
       >

@@ -23,7 +23,7 @@ export function renderInlineUserMarkdown(text: string): ReactNode[] {
       out.push(
         <code
           key={key}
-          className="rounded-[5px] border border-border/60 bg-background/85 px-1.5 py-[1px] font-mono text-[12.5px] break-normal [overflow-wrap:break-word] text-foreground"
+          className="rounded-[var(--radius-sm)] border border-border/60 bg-background/85 px-1.5 py-[1px] font-mono text-xs break-normal [overflow-wrap:break-word] text-foreground"
         >
           {token.slice(1, -1)}
         </code>,

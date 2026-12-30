@@ -68,4 +68,26 @@ describe('parseUserMessageTokens (backtick AST exemption)', () => {
       },
     ]);
   });
+
+  it('does not swallow trailing tokens when a single backtick is unclosed', () => {
+    const tokens = parseUserMessageTokens(
+      '保留 `未闭合反引号 之后的 @src/app.tsx 和 #sess_9',
+    );
+    expect(tokens).toEqual([
+      { type: 'text', text: '保留 `未闭合反引号 之后的 ' },
+      {
+        type: 'file_mention',
+        path: 'src/app.tsx',
+        label: 'app.tsx',
+        raw: '@src/app.tsx',
+      },
+      { type: 'text', text: ' 和 ' },
+      {
+        type: 'chat_mention',
+        session_id: 'sess_9',
+        title: 'sess_9',
+        raw: '#sess_9',
+      },
+    ]);
+  });
 });

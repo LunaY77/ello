@@ -1082,11 +1082,16 @@ function SessionPane({
           queryKey: queryKeys.transcript(sessionId),
         });
         queryClient.setQueryData(queryKeys.transcript(sessionId), restored);
+        // 同步记录已处理并乐观清空会话缓存里的 active_rewind，杜绝失效重拉前横幅闪回
+        getTranscriptState().dismissRewind(sessionId, rewindId);
+        queryClient.setQueryData<Session | undefined>(
+          queryKeys.session(sessionId),
+          (prev) => (prev ? { ...prev, active_rewind: null } : prev),
+        );
         void queryClient.invalidateQueries({
           queryKey: queryKeys.session(sessionId),
         });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        getTranscriptState().setRewindReceipt(sessionId, null);
         toast.success(t('rewind.restored'));
       } catch (error: unknown) {
         setRestoreError(describeError(error, locale).text);
@@ -1537,24 +1542,10 @@ function SessionPane({
   const composerDockedTopSlot =
     activeDockedCmdApproval || hasDelegationOrDecisionRim ? (
       <>
-        {hasDelegationOrDecisionRim && (
-          <div data-testid="session-live-delegation-pill-slot">
-            <LiveDelegationPill
-              variant="docked"
-              delegations={visibleDelegations}
-              openSessionIds={openDelegationSessionIds}
-              onSelectDelegation={handleOpenDelegationTab}
-              onReviewDecision={handleOpenDelegationTab}
-              onOpenFullSession={handleOpenFullDelegationSession}
-              onDismissDelegation={handleDismissDelegation}
-              onClearCompleted={handleClearCompletedDelegations}
-              leadingSlot={scrolledAwayDecisionSlot}
-            />
-          </div>
-        )}
         {activeDockedCmdApproval && (
           <div data-testid="composer-docked-approval-slot">
             <ApprovalCallCard
+              key={activeDockedCmdApproval.id}
               variant="docked"
               approvalId={activeDockedCmdApproval.id}
               tool={approvalToolOf(activeDockedCmdApproval)}
@@ -1566,6 +1557,24 @@ function SessionPane({
                   ? { index: 1, total: pendingCmdApprovals.length }
                   : null
               }
+            />
+          </div>
+        )}
+        {hasDelegationOrDecisionRim && (
+          <div data-testid="session-live-delegation-pill-slot">
+            <LiveDelegationPill
+              variant="docked"
+              className={
+                activeDockedCmdApproval ? 'rounded-none' : 'rounded-t-xl'
+              }
+              delegations={visibleDelegations}
+              openSessionIds={openDelegationSessionIds}
+              onSelectDelegation={handleOpenDelegationTab}
+              onReviewDecision={handleOpenDelegationTab}
+              onOpenFullSession={handleOpenFullDelegationSession}
+              onDismissDelegation={handleDismissDelegation}
+              onClearCompleted={handleClearCompletedDelegations}
+              leadingSlot={scrolledAwayDecisionSlot}
             />
           </div>
         )}

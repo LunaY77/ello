@@ -22,11 +22,15 @@
   border-color: var(--transcript-token-border);
 }
 
-/* 宽屏全屏阅读时允许宽表格、围栏代码块与内联 Diff 舒展至 min(1180px, 92%)，窄格分屏自动回贴正文宽度且零横向溢出 */
+/* 宽屏全屏阅读时允许顶层宽表格、围栏代码块与内联 Diff 舒展至 min(1180px, 92%)；排除列表与引用内嵌子块防右偏溢出 */
 @container (min-width: 1000px) {
-  .ello-session-stream-col .ello-markdown [data-streamdown='table-wrapper'],
-  .ello-session-stream-col .ello-markdown [data-streamdown='code-block'],
-  .ello-session-stream-col .ello-wide-block {
+  .ello-session-stream-col
+    .ello-markdown
+    [data-streamdown='table-wrapper']:not(li *):not(blockquote *),
+  .ello-session-stream-col
+    .ello-markdown
+    [data-streamdown='code-block']:not(li *):not(blockquote *),
+  .ello-session-stream-col .ello-wide-block:not(li *):not(blockquote *) {
     width: max(100%, min(1180px, 92cqi));
     max-width: min(1180px, 92cqi);
     margin-inline: calc((100% - max(100%, min(1180px, 92cqi))) / 2);

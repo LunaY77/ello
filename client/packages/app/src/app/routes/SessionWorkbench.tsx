@@ -780,9 +780,23 @@ function SessionWorkbenchPaneContent({
       const isMarkdown = MARKDOWN_EXT_RE.test(filePath);
       const handleCodeTreeSelect = (
         nextPath: string,
-        opts?: { line?: number; openInNewTab?: boolean },
+        opts?: {
+          line?: number;
+          openInNewTab?: boolean;
+          preserveDiff?: boolean;
+        },
       ) => {
-        if (!opts?.line && HTML_EXT_RE.test(nextPath) && botId) {
+        const keepDiffMode =
+          !opts?.line &&
+          (opts?.preserveDiff !== undefined
+            ? opts.preserveDiff
+            : tab.viewMode === 'diff');
+        if (
+          !keepDiffMode &&
+          !opts?.line &&
+          HTML_EXT_RE.test(nextPath) &&
+          botId
+        ) {
           const localUrl = buildLocalFileUrl(tabCodeWorktreePath, nextPath);
           wbActions.openToolTab(
             botId,
@@ -799,6 +813,13 @@ function SessionWorkbenchPaneContent({
           );
           return;
         }
+        const resolvedNextViewMode = keepDiffMode
+          ? 'diff'
+          : opts?.line
+            ? 'source'
+            : MARKDOWN_EXT_RE.test(nextPath)
+              ? 'preview'
+              : 'source';
         if (opts?.openInNewTab && botId) {
           wbActions.openToolTab(
             botId,
@@ -808,11 +829,7 @@ function SessionWorkbenchPaneContent({
               filePath: nextPath,
               sessionId: tabContextSessionId ?? undefined,
               worktreeId: tabCodeWorktreeId ?? undefined,
-              viewMode: opts.line
-                ? 'source'
-                : MARKDOWN_EXT_RE.test(nextPath)
-                  ? 'preview'
-                  : 'source',
+              viewMode: resolvedNextViewMode,
               revealLine: opts.line,
             },
             'secondary',
@@ -841,11 +858,7 @@ function SessionWorkbenchPaneContent({
             wbActions.updateSpaceTab(spaceKey, existingOtherFileTab.id, {
               filePath: nextPath,
               title: baseNameOfPath(nextPath),
-              viewMode: opts?.line
-                ? 'source'
-                : MARKDOWN_EXT_RE.test(nextPath)
-                  ? 'preview'
-                  : 'source',
+              viewMode: resolvedNextViewMode,
               revealLine: opts?.line,
             });
             const targetGroup = findGroupByTab(
@@ -871,11 +884,7 @@ function SessionWorkbenchPaneContent({
             wbActions.updateSpaceTab(spaceKey, tab.id, {
               filePath: nextPath,
               title: baseNameOfPath(nextPath),
-              viewMode: opts?.line
-                ? 'source'
-                : MARKDOWN_EXT_RE.test(nextPath)
-                  ? 'preview'
-                  : 'source',
+              viewMode: resolvedNextViewMode,
               revealLine: opts?.line,
             });
           }
@@ -901,7 +910,7 @@ function SessionWorkbenchPaneContent({
           onNavigateFile={handleCodeTreeSelect}
         />
       );
-      if (isMarkdown) {
+      if (isMarkdown && tab.viewMode !== 'diff') {
         const mode =
           tab.viewMode ??
           (typeof tab.revealLine === 'number' && tab.revealLine > 0
@@ -1300,7 +1309,7 @@ export function SessionWorkbench({
   useRunEndedTreeInvalidation(contextSessionId, codeWorktreeId);
 
   const openBrowserUrlInSplit = useCallback(
-    (url: string, targetTitle?: string) => {
+    (url: string, targetTitle?: string, allowedLocalRoot?: string) => {
       if (!botId) return;
       getWorkbenchActions().openToolTab(
         botId,
@@ -1310,6 +1319,7 @@ export function SessionWorkbench({
           url,
           sessionId: contextSessionId ?? undefined,
           worktreeId: codeWorktreeId ?? undefined,
+          ...(allowedLocalRoot ? { allowedLocalRoot } : {}),
           reuseOrigin: true,
         },
         'secondary',
@@ -1338,7 +1348,9 @@ export function SessionWorkbench({
 
     if (spaceStagePreview) {
       const stagedTab = resolvedSpaceTabsById[spaceStagePreview.tabId];
-      const portMatch = stagedTab?.url?.match(/:(\d{2,5})(?:\/|$)/);
+      // 对应铺场标签已关闭时不再渲染失效按钮
+      if (!stagedTab) return null;
+      const portMatch = stagedTab.url?.match(/:(\d{2,5})(?:\/|$)/);
       const suffix = portMatch?.[1]
         ? ` :${portMatch[1]}`
         : spaceStagePreview.targetLabel
@@ -1349,13 +1361,17 @@ export function SessionWorkbench({
           zh: `预览就绪${suffix}`,
           en: `Preview ready${suffix}`,
         }),
-        url: stagedTab?.url,
+        url: stagedTab.url,
         onOpen: () => {
-          if (stagedTab?.url) {
-            openBrowserUrlInSplit(stagedTab.url, stagedTab.title);
+          if (stagedTab.url) {
+            openBrowserUrlInSplit(
+              stagedTab.url,
+              stagedTab.title,
+              stagedTab.allowedLocalRoot,
+            );
             return;
           }
-          if (stagedTab && botId) {
+          if (botId) {
             getWorkbenchActions().selectSpaceTab(spaceKey, stagedTab.id);
           }
         },

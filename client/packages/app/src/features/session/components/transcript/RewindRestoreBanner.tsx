@@ -83,7 +83,7 @@ export function RewindRestoreBanner({
             variant="ghost"
             size="xs"
             data-testid="rewind-dismiss-btn"
-            aria-label={t('rewind.dismissBanner')}
+            title={t('rewind.dismissBanner')}
             disabled={restoring}
             onClick={onDismiss}
             className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"

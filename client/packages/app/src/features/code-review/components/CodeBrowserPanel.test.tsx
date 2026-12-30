@@ -597,7 +597,7 @@ describe('CodeBrowserPanel', () => {
     );
 
     const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
-    expect(await screen.findByTestId('diff-mode-unified')).toBeInTheDocument();
+    expect(screen.queryByTestId('code-browser-diff-layout-toggle')).toBeNull();
     expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
     expect(screen.queryByTestId('diff-mode-split')).toBeNull();
 
@@ -861,9 +861,56 @@ describe('CodeBrowserPanel', () => {
     const targetPath = targetOption.getAttribute('data-file-path');
     await user.click(targetOption);
 
-    expect(onNavigateFile).toHaveBeenCalledWith(targetPath);
+    expect(onNavigateFile).toHaveBeenCalledWith(targetPath, {
+      preserveDiff: false,
+    });
     await waitFor(() => {
       expect(screen.queryByTestId('code-compact-file-dropdown')).toBeNull();
+    });
+  });
+
+  it('keeps 480px narrow Diff toolbar overflow-free by hiding single-mode layout toggle and DiffStats, collapsing secondary actions, and preserving Diff mode on file switch', async () => {
+    const user = userEvent.setup();
+    const onNavigateFile = vi.fn();
+
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="diff"
+        panelWidthOverride={480}
+        onNavigateFile={onNavigateFile}
+      />,
+    );
+
+    const panel = await screen.findByTestId('code-browser-panel');
+    expect(panel).toHaveAttribute('data-compact-pane', 'true');
+
+    // !canSplitDiff (480px < 760px) hides redundant single-button Unified layout toggle
+    expect(screen.queryByTestId('code-browser-diff-layout-toggle')).toBeNull();
+    // Secondary actions collapse behind compact overflow trigger
+    expect(
+      screen.getByTestId('code-compact-actions-trigger'),
+    ).toBeInTheDocument();
+    // File dropdown trigger maintains readable min-width
+    const trigger = screen.getByTestId('code-compact-file-dropdown-trigger');
+    expect(trigger.className).toContain('min-w-[110px]');
+
+    await user.click(trigger);
+    const dropdown = await screen.findByTestId('code-compact-file-dropdown');
+    const options = within(dropdown).getAllByTestId('code-compact-file-option');
+    const nextOption =
+      options.find((el) => el.getAttribute('data-file-path') !== SAMPLE_FILE) ??
+      options[0];
+    if (!nextOption) {
+      throw new Error('expected compact diff file option');
+    }
+    const nextPath = nextOption.getAttribute('data-file-path');
+    await user.click(nextOption);
+
+    expect(onNavigateFile).toHaveBeenCalledWith(nextPath, {
+      preserveDiff: true,
     });
   });
 });

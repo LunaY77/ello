@@ -1877,4 +1877,113 @@ describe('BrowserTab', () => {
 
     toaster.remove();
   });
+
+  it('observes Sonner Toaster inside production #root and hides native view only when toast geometry intersects BrowserTab host', async () => {
+    const { bridge, setHostRect } = installMockElectronBridge();
+    setHostRect({ left: 520, top: 80, width: 600, height: 640 });
+    const makeRect = (
+      left: number,
+      top: number,
+      width: number,
+      height: number,
+    ): DOMRect => ({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      toJSON: () => ({ x: left, y: top, left, top, width, height }),
+    });
+
+    // 还原真实生产 DOM 结构：AppProvider 将 <Toaster /> 挂载在 #root 内部
+    const appRoot = document.createElement('div');
+    appRoot.id = 'root';
+    const toaster = document.createElement('section');
+    toaster.setAttribute('data-sonner-toaster', 'true');
+    const toastList = document.createElement('ol');
+    toaster.appendChild(toastList);
+    appRoot.appendChild(toaster);
+    document.body.appendChild(appRoot);
+
+    try {
+      renderWithProviders(
+        <BrowserTab
+          browserTabId="btab_root_sonner_geom"
+          sessionId="sess_1"
+          url="http://localhost:5173/"
+          onUrlChange={() => undefined}
+        />,
+        { shell: createTestShell() },
+      );
+
+      await waitFor(() => {
+        expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+      });
+
+      // Wait for initial visible bounds sync
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+          'btab_root_sonner_geom',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      // 1. Non-overlapping toast (top-left safe area, x: 20..320 vs host x: 520..1120) must NOT hide native view
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      const nonOverlappingToast = document.createElement('li');
+      nonOverlappingToast.setAttribute('data-sonner-toast', 'true');
+      nonOverlappingToast.setAttribute('data-visible', 'true');
+      nonOverlappingToast.textContent = '左上角无遮挡提示';
+      Object.defineProperty(nonOverlappingToast, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => makeRect(20, 20, 300, 56),
+      });
+      toastList.appendChild(nonOverlappingToast);
+
+      // Flush rAF + microtasks and assert native view was NOT hidden
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const hiddenCallsNonOverlap = vi
+        .mocked(bridge.setBrowserTabBounds)
+        .mock.calls.filter(
+          ([, bounds]) =>
+            (bounds as { visible?: boolean } | undefined)?.visible === false,
+        );
+      expect(hiddenCallsNonOverlap).toEqual([]);
+
+      // 2. Overlapping toast (bottom-right overlapping host x: 780..1080, y: 640..700) MUST hide native view
+      nonOverlappingToast.remove();
+      const overlappingToast = document.createElement('li');
+      overlappingToast.setAttribute('data-sonner-toast', 'true');
+      overlappingToast.setAttribute('data-visible', 'true');
+      overlappingToast.textContent = '右下角重叠提示';
+      Object.defineProperty(overlappingToast, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => makeRect(780, 640, 300, 60),
+      });
+      toastList.appendChild(overlappingToast);
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+          'btab_root_sonner_geom',
+          expect.objectContaining({ visible: false }),
+        );
+      });
+
+      // 3. Removing the overlapping toast restores visible: true
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      overlappingToast.remove();
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+          'btab_root_sonner_geom',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+    } finally {
+      appRoot.remove();
+    }
+  });
 });

@@ -12,6 +12,7 @@ import {
   FolderTree,
   GitCompareArrows,
   MessageSquare,
+  MoreHorizontal,
   Quote,
   RefreshCw,
   Rows2,
@@ -160,10 +161,14 @@ export interface CodeBrowserPanelProps {
   /** 仅用于测试/Storybook 覆盖容器实测宽度（px）。 */
   panelWidthOverride?: number;
   onBindWorktree?: () => void;
-  /** 点击左侧文件树或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，.html 直开内置浏览器）。 */
+  /** 点击左侧文件树、窄格下拉或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，Diff 模式内切文件通过 `preserveDiff: true` 保持 Diff 视图）。 */
   onNavigateFile?: (
     filePath: string,
-    options?: { line?: number; openInNewTab?: boolean },
+    options?: {
+      line?: number;
+      openInNewTab?: boolean;
+      preserveDiff?: boolean;
+    },
   ) => void;
 }
 
@@ -1107,7 +1112,7 @@ export function CodeBrowserPanel({
   const handleSelectFileFromPanel = useCallback(
     (targetPath: string) => {
       if (onNavigateFile) {
-        onNavigateFile(targetPath);
+        onNavigateFile(targetPath, { preserveDiff: viewMode === 'diff' });
       } else {
         openPanelTab({
           id: `file:${targetPath}`,
@@ -1117,7 +1122,7 @@ export function CodeBrowserPanel({
       }
       setCompactFileDropdownOpen(false);
     },
-    [onNavigateFile, openPanelTab],
+    [onNavigateFile, openPanelTab, viewMode],
   );
   const showFloatingPill =
     !isDragging && selBounds !== null && editing === null;
@@ -1208,7 +1213,7 @@ export function CodeBrowserPanel({
                 data-testid="code-compact-file-dropdown-trigger"
                 aria-expanded={compactFileDropdownOpen}
                 title={displayFilePath}
-                className="inline-flex h-6 max-w-[200px] min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/50 px-2 font-mono text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex h-6 max-w-[200px] min-w-[110px] flex-1 cursor-pointer items-center gap-1 rounded-sm border border-border-subtle bg-secondary/50 px-2 font-mono text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <FolderTree
                   aria-hidden
@@ -1379,34 +1384,39 @@ export function CodeBrowserPanel({
 
           {showToolbarDiffControls && (
             <>
-              <DiffStats added={diffStats.added} removed={diffStats.removed} />
-              <div
-                role="group"
-                data-testid="code-browser-diff-layout-toggle"
-                aria-label={pick({
-                  zh: '差异视图模式',
-                  en: 'Diff layout mode',
-                })}
-                className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
-              >
-                <button
-                  type="button"
-                  aria-pressed={effectiveDiffStyle === 'unified'}
-                  data-testid="diff-mode-unified"
-                  onClick={() => {
-                    setDiffStyle('unified');
-                  }}
-                  className={cn(
-                    'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                    effectiveDiffStyle === 'unified'
-                      ? 'bg-background text-foreground'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
+              {!isCompactPane && (
+                <DiffStats
+                  added={diffStats.added}
+                  removed={diffStats.removed}
+                />
+              )}
+              {canSplitDiff && (
+                <div
+                  role="group"
+                  data-testid="code-browser-diff-layout-toggle"
+                  aria-label={pick({
+                    zh: '差异视图模式',
+                    en: 'Diff layout mode',
+                  })}
+                  className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
                 >
-                  <Rows2 aria-hidden className="size-3" />
-                  <span>{pick({ zh: '统一', en: 'Unified' })}</span>
-                </button>
-                {canSplitDiff && (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveDiffStyle === 'unified'}
+                    data-testid="diff-mode-unified"
+                    onClick={() => {
+                      setDiffStyle('unified');
+                    }}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                      effectiveDiffStyle === 'unified'
+                        ? 'bg-background text-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Rows2 aria-hidden className="size-3" />
+                    <span>{pick({ zh: '统一', en: 'Unified' })}</span>
+                  </button>
                   <button
                     type="button"
                     aria-pressed={effectiveDiffStyle === 'split'}
@@ -1424,8 +1434,8 @@ export function CodeBrowserPanel({
                     <Columns2 aria-hidden className="size-3" />
                     <span>{pick({ zh: '并排', en: 'Split' })}</span>
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </>
           )}
 
@@ -1446,13 +1456,13 @@ export function CodeBrowserPanel({
                   setDiffSelection(null);
                 }}
                 className={cn(
-                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-xs px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   viewMode === 'code'
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <Code2 aria-hidden className="size-3" />
+                {!isCompactPane && <Code2 aria-hidden className="size-3" />}
                 <span>{pick({ zh: '源码', en: 'Code' })}</span>
               </button>
               <button
@@ -1466,57 +1476,63 @@ export function CodeBrowserPanel({
                   setEditing(null);
                 }}
                 className={cn(
-                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-xs px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   viewMode === 'diff'
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <GitCompareArrows aria-hidden className="size-3" />
+                {!isCompactPane && (
+                  <GitCompareArrows aria-hidden className="size-3" />
+                )}
                 <span>Diff</span>
               </button>
             </div>
           )}
 
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
+          {isCompactPane ? (
+            <Popover>
+              <PopoverTrigger asChild>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  data-testid="code-compact-actions-trigger"
                   aria-label={pick({
-                    zh: '复制文件路径',
-                    en: 'Copy file path',
+                    zh: '更多代码操作',
+                    en: 'More code actions',
                   })}
+                  className="shrink-0"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={4}
+                className="w-40 overflow-hidden p-1 font-sans"
+              >
+                <button
+                  type="button"
                   onClick={() => {
                     void handleCopyPath();
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
                   {copiedPath ? (
-                    <Check className="size-3.5 text-success" />
+                    <Check aria-hidden className="size-3.5 text-success" />
                   ) : (
-                    <Copy className="size-3.5" />
+                    <Copy
+                      aria-hidden
+                      className="size-3.5 text-muted-foreground"
+                    />
                   )}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {pick({ zh: '复制文件路径', en: 'Copy file path' })}
-              </TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
+                  <span>
+                    {pick({ zh: '复制文件路径', en: 'Copy file path' })}
+                  </span>
+                </button>
+                <button
                   type="button"
-                  variant={
-                    codeTreeOpen && drawerMode === 'contents'
-                      ? 'secondary'
-                      : 'ghost'
-                  }
-                  size="icon-xs"
-                  aria-pressed={codeTreeOpen && drawerMode === 'contents'}
-                  aria-label={t('code.tabContents')}
                   onClick={() => {
                     if (codeTreeOpen && drawerMode === 'contents') {
                       setCodeTreeOpen(false);
@@ -1525,30 +1541,102 @@ export function CodeBrowserPanel({
                       setCodeTreeOpen(true);
                     }
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  <Search className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('code.tabContents')}</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
+                  <Search
+                    aria-hidden
+                    className="size-3.5 text-muted-foreground"
+                  />
+                  <span>{t('code.tabContents')}</span>
+                </button>
+                <button
                   type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('code.refresh')}
                   onClick={() => {
                     void handleRefresh();
                   }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  <RefreshCw className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('code.refresh')}</TooltipContent>
-            </Tooltip>
-          </div>
+                  <RefreshCw
+                    aria-hidden
+                    className="size-3.5 text-muted-foreground"
+                  />
+                  <span>{t('code.refresh')}</span>
+                </button>
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={pick({
+                      zh: '复制文件路径',
+                      en: 'Copy file path',
+                    })}
+                    onClick={() => {
+                      void handleCopyPath();
+                    }}
+                  >
+                    {copiedPath ? (
+                      <Check className="size-3.5 text-success" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {pick({ zh: '复制文件路径', en: 'Copy file path' })}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant={
+                      codeTreeOpen && drawerMode === 'contents'
+                        ? 'secondary'
+                        : 'ghost'
+                    }
+                    size="icon-xs"
+                    aria-pressed={codeTreeOpen && drawerMode === 'contents'}
+                    aria-label={t('code.tabContents')}
+                    onClick={() => {
+                      if (codeTreeOpen && drawerMode === 'contents') {
+                        setCodeTreeOpen(false);
+                      } else {
+                        setDrawerMode('contents');
+                        setCodeTreeOpen(true);
+                      }
+                    }}
+                  >
+                    <Search className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('code.tabContents')}</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('code.refresh')}
+                    onClick={() => {
+                      void handleRefresh();
+                    }}
+                  >
+                    <RefreshCw className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('code.refresh')}</TooltipContent>
+              </Tooltip>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1566,7 +1654,10 @@ export function CodeBrowserPanel({
             onModeChange={setDrawerMode}
             onSelectFile={(path, opts) => {
               if (onNavigateFile) {
-                onNavigateFile(path, { openInNewTab: opts?.openInNewTab });
+                onNavigateFile(path, {
+                  openInNewTab: opts?.openInNewTab,
+                  preserveDiff: viewMode === 'diff',
+                });
               } else {
                 openPanelTab({
                   id: `file:${path}`,
