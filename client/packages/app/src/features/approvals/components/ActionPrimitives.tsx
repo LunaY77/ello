@@ -128,7 +128,7 @@ export function Val({ text, mono }: { text: string; mono?: boolean }) {
 /** 文件路径：空串显示成“（空）”。 */
 export function Path({ path }: { path: string }) {
   return (
-    <div className="font-mono text-xs break-all select-all">
+    <div className="font-mono text-xs [overflow-wrap:break-word] [word-break:normal] select-all">
       <Val text={path} />
     </div>
   );
@@ -224,7 +224,7 @@ export function Extras({ items }: { items: readonly ExtraArg[] }) {
               <dt className="shrink-0 font-mono text-muted-foreground">
                 {item.key}
               </dt>
-              <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
+              <dd className="min-w-0 flex-1 font-mono [overflow-wrap:break-word] [word-break:normal] whitespace-pre-wrap">
                 {displayValue}
                 {item.inexact && (
                   <span className="mt-0.5 block font-sans text-2xs text-warning">

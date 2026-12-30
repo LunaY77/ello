@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Columns2,
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
@@ -69,9 +70,12 @@ export function TopBar({
   sessionMenuOpen = false,
   sessionMenuSlot,
   actionsSlot,
+  activeRunCount = 0,
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
   connectionStatus = 'online',
+  showSplitAction,
+  onNewTask,
   onNewTab,
   onNewSession,
   leadingTrafficLightInset = false,
@@ -107,16 +111,24 @@ export function TopBar({
   const botSessionsShortcut = mac ? '⌘⇧L' : 'Ctrl+Shift+L';
   const botSessionsAriaShortcut = mac ? 'Meta+Shift+L' : 'Control+Shift+L';
 
-  const allBotsLabel = pick({ zh: '所有 Bot', en: 'All Bots' });
+  const allBotsLabel = pick({ zh: '全局舞台', en: 'Command Stage' });
   const cleanBotName = activeBot ? formatBotDisplayName(activeBot.name) : '';
   const globalPageLabel = globalPage ? pick(globalPage.title) : '';
   const sessionTitle = activeSession ? pick(activeSession.title) : '';
   const sessionSource = activeSession?.source ? pick(activeSession.source) : '';
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
+  const newTaskLabel = pick({ zh: '新建任务', en: 'New task' });
+  const splitLabel = pick({ zh: '分屏', en: 'Split' });
   const newTabLabel = t('launcher.newTabTooltip');
   const newTabShortcut = mac ? '⌘T' : 'Ctrl+T';
   const newTabAriaShortcut = mac ? 'Meta+T' : 'Control+T';
   const handlePlusAction = onNewTab ?? onNewSession;
+  const shouldShowSplitAction =
+    (showSplitAction ?? zoomLevel === 'session') && Boolean(handlePlusAction);
+  const activeRunLabel = pick({
+    zh: `${activeRunCount} 路运行中`,
+    en: `${activeRunCount} running`,
+  });
   const connectionAlertLabel =
     connectionStatus === 'reconnecting'
       ? pick({ zh: '重连中', en: 'Reconnecting' })
@@ -431,8 +443,23 @@ export function TopBar({
         ) : null}
       </nav>
 
-      {/* 右侧：按需出现的后台进程胶囊 + 连接异常微提示（仅重连/离线）+ 唯一常驻「+」按钮（⌘T） */}
+      {/* 右侧：全站统一运行态微丸 + 扩展动作插槽 + 后台进程胶囊 + 连接异常微提示 + 路由专属主行动钮 */}
       <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[6px]">
+        {activeRunCount > 0 ? (
+          <span
+            role="status"
+            data-testid={`${testIdPrefix}-active-runs-pill`}
+            data-active-run-count={String(activeRunCount)}
+            className="inline-flex h-[22px] shrink-0 items-center gap-[5px] rounded-full bg-[var(--running-pill-bg)] px-[8px] text-xs font-medium whitespace-nowrap text-running tabular-nums"
+          >
+            <span
+              aria-hidden="true"
+              className="size-[6px] shrink-0 animate-breathe rounded-full bg-running"
+            />
+            <span>{activeRunLabel}</span>
+          </span>
+        ) : null}
+
         {actionsSlot ? (
           <div
             data-testid={`${testIdPrefix}-topbar-actions`}
@@ -499,28 +526,45 @@ export function TopBar({
           </span>
         ) : null}
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              data-testid={`${testIdPrefix}-new-session`}
-              data-action="new-tab"
-              aria-label={newTabLabel}
-              aria-keyshortcuts={newTabAriaShortcut}
-              onClick={handlePlusAction}
-              className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-foreground/[0.065] text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_8%,transparent)] transition-colors duration-[120ms] hover:bg-foreground/[0.11]"
-            >
-              <Plus aria-hidden="true" className="size-[15px] stroke-[1.9]" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">
-            <span>{newTabLabel}</span>
-            <TooltipShortcutKbd
-              shortcut={newTabShortcut}
-              testIdPrefix={testIdPrefix}
-            />
-          </TooltipContent>
-        </Tooltip>
+        {isAllBotsCurrent && onNewTask ? (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-new-task`}
+            data-action="new-task"
+            onClick={onNewTask}
+            className="ello-press inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-[5px] rounded-[var(--radius-sm)] border border-border bg-card px-[10px] text-xs font-medium whitespace-nowrap text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <Plus aria-hidden="true" className="size-[13px] stroke-[2]" />
+            <span>{newTaskLabel}</span>
+          </button>
+        ) : shouldShowSplitAction ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-testid={`${testIdPrefix}-new-session`}
+                data-action="new-tab"
+                aria-label={splitLabel}
+                aria-keyshortcuts={newTabAriaShortcut}
+                onClick={handlePlusAction}
+                className="ello-press inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-[5px] rounded-[var(--radius-sm)] bg-foreground/[0.065] px-[9px] text-xs font-medium whitespace-nowrap text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_8%,transparent)] transition-colors duration-[120ms] hover:bg-foreground/[0.11] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <Columns2
+                  aria-hidden="true"
+                  className="size-[14px] stroke-[1.8]"
+                />
+                <span>{splitLabel}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end">
+              <span>{newTabLabel}</span>
+              <TooltipShortcutKbd
+                shortcut={newTabShortcut}
+                testIdPrefix={testIdPrefix}
+              />
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
       </div>
     </header>
   );

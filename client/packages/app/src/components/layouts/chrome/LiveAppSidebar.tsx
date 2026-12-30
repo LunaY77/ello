@@ -146,6 +146,7 @@ function resolveActiveNavFromRoute(
 ): SidebarNavItemId | null {
   if (!route) return null;
   switch (route.kind) {
+    case 'home':
     case 'mission-control':
       return 'tasks';
     case 'automations':
@@ -557,11 +558,11 @@ function LiveAppSidebarInner({
         onSelectNeedsYou(item);
         return;
       }
-      if (item.workItemId) {
-        overlaysActions.openDeckItem(
-          item.workItemId,
-          attention.workItemQueueOrder,
-        );
+      const targetId = item.id.startsWith('inbox:')
+        ? item.id
+        : item.workItemId || (item.inboxId ? `inbox:${item.inboxId}` : null);
+      if (targetId) {
+        overlaysActions.openDeckItem(targetId, attention.workItemQueueOrder);
         return;
       }
       if (item.sessionId) {
@@ -583,12 +584,9 @@ function LiveAppSidebarInner({
       onOpenDeck();
       return;
     }
-    const firstWorkItemId = attention.workItemQueueOrder[0];
-    if (firstWorkItemId) {
-      overlaysActions.openDeckItem(
-        firstWorkItemId,
-        attention.workItemQueueOrder,
-      );
+    const firstTargetId = attention.workItemQueueOrder[0];
+    if (firstTargetId) {
+      overlaysActions.openDeckItem(firstTargetId, attention.workItemQueueOrder);
       return;
     }
     const firstItem = attention.items[0];
@@ -600,7 +598,7 @@ function LiveAppSidebarInner({
       onViewAllNeedsYou();
       return;
     }
-    navigateHref(paths.missionControl.getHref());
+    navigateHref(paths.root.getHref());
   }, [
     attention.items,
     attention.workItemQueueOrder,

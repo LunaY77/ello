@@ -1,4 +1,31 @@
 export {
+  CommandStagePage,
+  type CommandStagePageProps,
+} from './components/CommandStagePage';
+export { LiveCommandStagePage } from './components/LiveCommandStagePage';
+export {
+  NewWorkItemDialog,
+  type NewWorkItemDialogProps,
+} from './components/NewWorkItemDialog';
+export {
+  buildAttentionLineage,
+  buildCommandStageFormations,
+  buildCommandStageTriageEntries,
+  buildFormationChildTracks,
+  buildStandbySpecialistRoster,
+  cleanBotName,
+  countCommandStageFilters,
+  deriveFormationState,
+  filterCommandStageFormations,
+  formatBotEngineModelLabel,
+  type CommandStageChildTrack,
+  type CommandStageFilter,
+  type CommandStageFormation,
+  type CommandStageFormationState,
+  type CommandStageStandbyBot,
+  type CommandStageTriageEntry,
+} from './components/command-stage-helpers';
+export {
   MissionControlFilterBar,
   type MissionControlFilterBarProps,
 } from './components/MissionControlFilterBar';

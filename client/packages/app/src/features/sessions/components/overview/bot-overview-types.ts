@@ -49,9 +49,9 @@ export interface SessionThumbnailItem {
   readonly archived?: boolean;
 }
 
-/** Bot 页「任务」切页的四组状态分区（按优先级从上到下排列）。 */
+/** Bot 页「任务」切页的五组状态分区（严格区分已完成与已取消）。 */
 export type BotOverviewTaskStatus =
-  'needs_you' | 'in_progress' | 'waiting' | 'done';
+  'needs_you' | 'in_progress' | 'waiting' | 'done' | 'cancelled';
 
 /** Bot 页「任务」切页的状态筛选选项。 */
 export type BotOverviewItemStatusFilter = 'all' | BotOverviewTaskStatus;

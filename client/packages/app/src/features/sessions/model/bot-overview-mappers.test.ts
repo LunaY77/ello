@@ -426,7 +426,7 @@ describe('bot-overview-mappers', () => {
     expect(mapWorkItemStatusToOverview('waiting')).toBe('waiting');
     expect(mapWorkItemStatusToOverview('planned')).toBe('waiting');
     expect(mapWorkItemStatusToOverview('done')).toBe('done');
-    expect(mapWorkItemStatusToOverview('cancelled')).toBe('done');
+    expect(mapWorkItemStatusToOverview('cancelled')).toBe('cancelled');
 
     const session = makeSession({
       id: 's-1',
@@ -444,6 +444,8 @@ describe('bot-overview-mappers', () => {
     const attentionItem: AttentionItem = {
       id: 'work_item:wi-ask',
       kind: 'work_item',
+      inboxKind: 'choice',
+      deckTargetId: 'wi-ask',
       botId: 'bot-1',
       botName: 'Backend',
       sessionId: 's-1',

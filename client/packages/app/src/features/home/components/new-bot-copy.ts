@@ -3,11 +3,17 @@ import type { BotTemplateKey } from '../model/bot-templates';
 import type { BotPermissionMode, HarnessId, ReasoningEffort } from '@/lib/api';
 import type { LocalizedText } from '@/lib/i18n';
 
-/** `NewBotDialog v2.1` 内部可展开的浮层标识（同一时刻最多展开一个）。 */
+/** `NewBotDialog` 内部可展开的浮层标识（同一时刻最多展开一个）。 */
 export type NewBotPopoverId =
-  'templates' | 'avatar' | 'engine' | 'perm' | 'projects' | 'connectors';
+  | 'templates'
+  | 'avatar'
+  | 'engine'
+  | 'perm'
+  | 'folder'
+  | 'projects'
+  | 'connectors';
 
-/** 4 档思考强度分段器选项（v2.1 一键直点，零下拉框）。 */
+/** 4 档思考强度分段器选项（一键直点，零下拉框）。 */
 export type SegmentedEffortId = 'low' | 'medium' | 'high' | 'max';
 
 export const NEW_BOT_EFFORT_OPTIONS: readonly {
@@ -25,7 +31,10 @@ export const NEW_BOT_PERM_OPTIONS: readonly {
   id: BotPermissionMode;
   label: LocalizedText;
 }[] = [
-  { id: 'inherit', label: { zh: '继承默认', en: 'Inherit' } },
+  {
+    id: 'inherit',
+    label: { zh: '继承全局默认权限', en: 'Inherit global default' },
+  },
   { id: 'ask', label: { zh: '每次询问', en: 'Ask' } },
   { id: 'accept_edits', label: { zh: '自动改文件', en: 'Accept edits' } },
   { id: 'smart_auto', label: { zh: '智能自动', en: 'Smart auto' } },
@@ -46,7 +55,7 @@ export const NEW_BOT_HARNESS_SHORT: Record<HarnessId, string> = {
   agy: 'AGY',
 };
 
-/** 与冻结规范 v2.1 对齐的模板默认 C04 头像预设。 */
+/** 模板默认头像预设。 */
 export const NEW_BOT_TEMPLATE_AVATARS: Record<BotTemplateKey, string> = {
   blank: 'preset:robot',
   dev: 'preset:panda',
@@ -118,6 +127,9 @@ export const NEW_BOT_COPY = {
   keyModel: { zh: '模型', en: 'Model' },
   keyEffort: { zh: '思考强度', en: 'Reasoning' },
   keyPerm: { zh: '执行权限', en: 'Permission' },
+  keyFolder: { zh: '所属分组', en: 'Folder' },
+  folderUngrouped: { zh: '未分组', en: 'Ungrouped' },
+  noFolders: { zh: '暂无分组', en: 'No folders yet' },
   keyScope: { zh: '能力范围', en: 'Scope' },
   modelDefault: { zh: '默认模型', en: 'Default model' },
   modelSearchPlaceholder: { zh: '搜索模型…', en: 'Search models…' },

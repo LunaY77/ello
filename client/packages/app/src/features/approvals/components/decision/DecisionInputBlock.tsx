@@ -101,6 +101,8 @@ export interface DecisionInputBlockProps {
   compactOptions?: boolean;
   /** 复用宿主形态：`inline`（对话流卡片内，默认）或 `deck`（一叠左栏）。 */
   surfaceVariant?: 'inline' | 'deck';
+  /** 隐藏输入框旁的提交按钮（用于一叠将主拍板动作统一锚定在左栏 Sticky 底栏右下角）。 */
+  hideSubmitButton?: boolean;
   className?: string;
 }
 
@@ -168,6 +170,7 @@ export function DecisionInputBlock({
   autoFocusInput = false,
   compactOptions = false,
   surfaceVariant = 'inline',
+  hideSubmitButton = false,
   className,
 }: DecisionInputBlockProps) {
   const { pick } = useI18n();
@@ -995,7 +998,7 @@ export function DecisionInputBlock({
               </button>
             )}
 
-            {mode === 'note' ? (
+            {hideSubmitButton ? null : mode === 'note' ? (
               <button
                 type="button"
                 disabled={!canSubmit || isBusy}

@@ -10,6 +10,7 @@ import {
   Globe,
   Home,
   Keyboard,
+  Layers,
   LayoutGrid,
   MessageSquare,
   MessageSquarePlus,
@@ -28,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -41,7 +43,11 @@ import { useResolvedTheme } from '@/components/theme';
 import { RelativeTime } from '@/components/time';
 import { Kbd } from '@/components/ui/kbd';
 import { paths } from '@/config/paths';
-import { useAttention } from '@/features/approvals';
+import {
+  buildAttentionDeckQueueOrder,
+  formatAttentionKindLabel,
+  useAttention,
+} from '@/features/approvals';
 import {
   queryKeys,
   useBootstrap,
@@ -75,6 +81,9 @@ interface PaletteItem {
   group: PaletteGroup;
   label: string;
   subtitle?: string;
+  kindBadge?: string;
+  shortcutBadge?: string;
+  accentLink?: boolean;
   archived?: boolean;
   timestamp?: string;
   icon: ReactNode;
@@ -82,6 +91,34 @@ interface PaletteItem {
 }
 
 const DEBOUNCE_MS = 120;
+const MAX_UNFILTERED_NEEDS_YOU = 3;
+const AT_BOT_PREFIX_RE = /^@([a-zA-Z0-9_-]+)(?:\s+(.*)|\s*)$/;
+
+/**
+ * 匹配输入框键入或粘贴的 `^@([a-zA-Z0-9_-]+)\s*` 前缀，命中已知未归档 Bot 时自动转为单 Bot 过滤芯片。
+ */
+function parsePastedBotMention(
+  rawValue: string,
+  bots: readonly Bot[],
+): { bot: Bot; remainder: string } | null {
+  const match = AT_BOT_PREFIX_RE.exec(rawValue);
+  if (!match) return null;
+  const token = (match[1] ?? '').trim().toLowerCase();
+  if (!token) return null;
+  const remainder = (match[2] ?? '').trimStart();
+
+  const matched = bots.find((bot) => {
+    if (bot.archived_at) return false;
+    const cleanName = bot.name.trim().replace(/^@+/, '').toLowerCase();
+    const compactName = cleanName.replace(/\s+/g, '-');
+    return (
+      cleanName === token ||
+      compactName === token ||
+      bot.id.toLowerCase() === token
+    );
+  });
+  return matched ? { bot: matched, remainder } : null;
+}
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -463,35 +500,31 @@ export function CommandPaletteDialog({
       return result;
     }
 
-    // 1. Needs you（由统一 useAttention() 去重并按 waiting_since ?? created_at 升序提供，外加等待用户输入会话兜底）
+    // 1. Needs you（由统一 useAttention() 去重并按等待最久排前提供；无搜索词时最多展示 3 条 + 第 4 行「查看全部 N 项」）
+    const attentionQueueOrder = buildAttentionDeckQueueOrder(attention.items);
     const seenNeedsYou = new Set<string>();
+    const allNeedsYouItems: PaletteItem[] = [];
     for (const entry of attention.items) {
       if (chip?.kind === 'bot' && entry.botId !== chip.bot.id) continue;
       const botLabel = botLabelById.get(entry.botId) ?? entry.botName ?? '';
+      const kindBadge = formatAttentionKindLabel(entry.inboxKind, locale);
       const label =
         entry.title.trim() || entry.summary.trim() || t('palette.needsYou');
       const hay =
-        `${label} ${entry.summary} ${entry.workItem?.description ?? ''} ${botLabel}`.toLowerCase();
+        `${label} ${entry.summary} ${kindBadge} ${entry.workItem?.description ?? ''} ${botLabel}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       if (entry.sessionId) seenNeedsYou.add(entry.sessionId);
-      result.push({
+      allNeedsYouItems.push({
         id: entry.id,
         group: 'needs_you',
         label,
-        subtitle: entry.summary || botLabel || undefined,
+        kindBadge,
+        subtitle: botLabel || entry.summary || undefined,
         timestamp: entry.waitingSince,
         icon: <StatusDot status="needs_you" />,
         onSelect: () => {
           close();
-          const isCmdApproval =
-            entry.inboxItem !== null && entry.inboxItem.kind === 'cmd';
-          if (entry.workItemId && !isCmdApproval) {
-            openDeckItem(entry.workItemId);
-          } else if (entry.sessionId) {
-            navigate(entry.sessionId);
-          } else {
-            navigateTo(paths.missionControl.getHref());
-          }
+          openDeckItem(entry.deckTargetId, attentionQueueOrder);
         },
       });
     }
@@ -502,7 +535,7 @@ export function CommandPaletteDialog({
       const label = session.title.trim() || botLabel;
       const hay = `${label} ${botLabel} ${session.bot_name}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      result.push({
+      allNeedsYouItems.push({
         id: `waiting:${session.id}`,
         group: 'needs_you',
         label,
@@ -514,6 +547,33 @@ export function CommandPaletteDialog({
           navigate(session.id);
         },
       });
+    }
+
+    if (!q && allNeedsYouItems.length > MAX_UNFILTERED_NEEDS_YOU) {
+      const totalNeedsYou = allNeedsYouItems.length;
+      result.push(...allNeedsYouItems.slice(0, MAX_UNFILTERED_NEEDS_YOU));
+      result.push({
+        id: 'needs_you:view-all-deck',
+        group: 'needs_you',
+        label: pick({
+          zh: `查看全部 ${totalNeedsYou} 项（打开一叠集中批阅 ↵）`,
+          en: `View all ${totalNeedsYou} items (Open review deck ↵)`,
+        }),
+        shortcutBadge: '⌘⇧D',
+        accentLink: true,
+        icon: <Layers aria-hidden="true" className="size-3.5 text-link" />,
+        onSelect: () => {
+          close();
+          const firstTarget = attentionQueueOrder[0];
+          if (firstTarget) {
+            openDeckItem(firstTarget, attentionQueueOrder);
+          } else {
+            navigateTo(paths.root.getHref());
+          }
+        },
+      });
+    } else {
+      result.push(...allNeedsYouItems);
     }
 
     // 2. Bots（未收窄到具体 Bot 时展示纯名）
@@ -690,7 +750,7 @@ export function CommandPaletteDialog({
       },
       {
         id: 'cmd:mission-control',
-        label: t('palette.missionControl'),
+        label: pick({ zh: '全局指挥舞台', en: 'Command Stage' }),
         icon: (
           <LayoutGrid
             aria-hidden="true"
@@ -699,7 +759,7 @@ export function CommandPaletteDialog({
         ),
         onSelect: () => {
           close();
-          navigateTo(paths.missionControl.getHref());
+          navigateTo(paths.root.getHref());
         },
       },
       {
@@ -1001,6 +1061,42 @@ export function CommandPaletteDialog({
     [close, items, listReady, safeIndex],
   );
 
+  const handleInputValueChange = useCallback(
+    (nextValue: string) => {
+      if (chip === null) {
+        const parsed = parsePastedBotMention(nextValue, bots);
+        if (parsed) {
+          setChip({ kind: 'bot', bot: parsed.bot });
+          setQuery(parsed.remainder);
+          setActiveIndex(0);
+          return;
+        }
+      }
+      setQuery(nextValue);
+      setActiveIndex(0);
+    },
+    [bots, chip],
+  );
+
+  const handleInputPaste = useCallback(
+    (event: ReactClipboardEvent<HTMLInputElement>) => {
+      if (chip !== null) return;
+      const pasted = event.clipboardData.getData('text');
+      if (!pasted) return;
+      const input = event.currentTarget;
+      const start = input.selectionStart ?? query.length;
+      const end = input.selectionEnd ?? query.length;
+      const combined = `${query.slice(0, start)}${pasted}${query.slice(end)}`;
+      const parsed = parsePastedBotMention(combined, bots);
+      if (!parsed) return;
+      event.preventDefault();
+      setChip({ kind: 'bot', bot: parsed.bot });
+      setQuery(parsed.remainder);
+      setActiveIndex(0);
+    },
+    [bots, chip, query],
+  );
+
   const handleInputKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
       if (event.nativeEvent.isComposing) return;
@@ -1103,9 +1199,9 @@ export function CommandPaletteDialog({
             placeholder={t('palette.placeholder')}
             aria-label={t('palette.placeholder')}
             onChange={(event) => {
-              setQuery(event.target.value);
-              setActiveIndex(0);
+              handleInputValueChange(event.target.value);
             }}
+            onPaste={handleInputPaste}
             onKeyDown={handleInputKeyDown}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
@@ -1157,9 +1253,19 @@ export function CommandPaletteDialog({
                         <span className="flex size-5 shrink-0 items-center justify-center">
                           {item.icon}
                         </span>
-                        <span className="min-w-0 flex-1 truncate font-medium">
+                        <span
+                          className={cn(
+                            'min-w-0 flex-1 truncate font-medium',
+                            item.accentLink && 'text-link',
+                          )}
+                        >
                           {item.label}
                         </span>
+                        {item.kindBadge ? (
+                          <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-sm)] bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
+                            {item.kindBadge}
+                          </span>
+                        ) : null}
                         {item.subtitle ? (
                           <span className="max-w-[160px] shrink-0 truncate text-[11px] text-muted-foreground">
                             {item.subtitle}
@@ -1176,7 +1282,11 @@ export function CommandPaletteDialog({
                             className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
                           />
                         ) : null}
-                        {shortcutNumber !== null ? (
+                        {item.shortcutBadge ? (
+                          <Kbd aria-hidden="true" className="shrink-0">
+                            {item.shortcutBadge}
+                          </Kbd>
+                        ) : shortcutNumber !== null ? (
                           <Kbd aria-hidden="true" className="shrink-0">
                             ⌘{shortcutNumber}
                           </Kbd>

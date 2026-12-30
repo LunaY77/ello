@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,7 +7,11 @@ import type { MemoryCandidateData } from '../model/memory-candidate';
 import { MemoryCandidateCard } from './MemoryCandidateCard';
 
 import { getPrefsActions } from '@/store/prefs';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const SAMPLE_CANDIDATE: MemoryCandidateData = {
   inboxItemId: 'inb_mem_1',
@@ -84,5 +88,63 @@ describe('MemoryCandidateCard', () => {
     expect(
       await screen.findByTestId('memory-candidate-resolved-inb_mem_2'),
     ).toHaveAttribute('data-candidate-status', 'rejected');
+  });
+
+  it('sends canonical decision field (never removed action field) when calling POST /v1/inbox/:id/resolve directly', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.inbox = [
+      {
+        id: 'inb_mem_live_1',
+        kind: 'memory_candidate',
+        state: 'pending',
+        bot_id: 'bot_dev',
+        session_id: 'ses_1',
+        title: 'Deploy schedule',
+        summary: 'Deploy Tuesday 10:00 UTC',
+        payload: {
+          scope: 'bot',
+          topic_name: 'deploy-window',
+          memory_type: 'project',
+          proposed_diff: 'Deploy Tuesday 10:00 UTC.',
+          source: 'owner',
+        },
+        created_at: '2026-12-22T09:00:00.000Z',
+        revision: 2,
+      },
+    ];
+
+    renderWithProviders(
+      <MemoryCandidateCard
+        candidate={{
+          ...SAMPLE_CANDIDATE,
+          inboxItemId: 'inb_mem_live_1',
+          revision: 2,
+        }}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const approveBtn = screen.getByTestId(
+      'memory-candidate-approve-inb_mem_live_1',
+    );
+    await waitFor(() => {
+      expect(approveBtn).toBeEnabled();
+    });
+    await user.click(approveBtn);
+
+    await waitFor(() => {
+      const req = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_mem_live_1/resolve',
+      );
+      expect(req).toBeDefined();
+      expect(req?.body).toMatchObject({
+        kind: 'memory_candidate',
+        decision: 'accept',
+        expected_revision: 2,
+      });
+      expect(req?.body).not.toHaveProperty('action');
+    });
   });
 });

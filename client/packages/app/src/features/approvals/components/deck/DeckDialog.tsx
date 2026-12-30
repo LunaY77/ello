@@ -33,7 +33,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 
+import { extractMemoryCandidateFromInbox } from '../../model/memory-candidate';
 import {
+  canSubmitDecisionForm,
   isEditableKeyboardTarget,
   type DecisionAttachment,
   type DecisionSubmitPayload,
@@ -44,6 +46,7 @@ import {
   clearDeckDraft,
   DEFAULT_VISIBLE_ACTIVITY_COUNT,
   formatDeckStatusLabel,
+  getDeckInboxFooterSpec,
   getDeckStackDepth,
   hasUnsavedDeckDraft,
   isImeComposingEvent,
@@ -56,12 +59,14 @@ import {
   type DeckAttachment,
   type DeckBotRef,
   type DeckDraftRecord,
+  type DeckInboxResolutionPayload,
   type DeckItem,
   type DeckItemStatus,
   type DeckOverflowAction,
   type DeckSourceAnchor,
   type DeckSwarmLink,
 } from './deck-types';
+import { DeckInboxBody } from './DeckInboxBody';
 import { DeckItemStatusIcon } from './DeckItemStatusIcon';
 import { DeckMarkdown } from './DeckMarkdown';
 import {
@@ -595,6 +600,16 @@ export interface DeckDialogProps {
     itemId: string,
     payload: DecisionSubmitPayload,
   ) => void | Promise<void>;
+  /** 5 类非 `choice` 阻塞卡（`cmd`/`bot_offer`/`soul_edit`/`memory_candidate`/`fail`）统一 Sticky 底栏拍板回调。 */
+  onInboxResolve?: (
+    payload: DeckInboxResolutionPayload,
+  ) => void | Promise<void>;
+  /** 非 `choice` 阻塞卡正在提交中态。 */
+  inboxResolving?: boolean;
+  /** 非 `choice` 阻塞卡提交失败错误文案。 */
+  inboxErrorMessage?: string | null;
+  /** 非 `choice` 阻塞卡处理完成后的简洁回执摘要。 */
+  inboxResolvedReceipt?: string | null;
   /** 在决策区追加草稿附件回调。 */
   onAddDecisionAttachment?: (itemId: string) => void;
   /** 在决策区通过剪贴板粘贴或拖拽直接上传文件列表。 */
@@ -675,6 +690,10 @@ export function DeckDialog({
   onNextItem,
   onDecisionSubmit,
   onDecisionRetry,
+  onInboxResolve,
+  inboxResolving = false,
+  inboxErrorMessage = null,
+  inboxResolvedReceipt = null,
   onAddDecisionAttachment,
   onAddDecisionFiles,
   decisionAttachmentsUploading = false,
@@ -752,6 +771,8 @@ export function DeckDialog({
   const [followUpErrorByItem, setFollowUpErrorByItem] = useState<
     Record<string, string | null>
   >({});
+  const [memoryEditing, setMemoryEditing] = useState(false);
+  const [memoryDraftBody, setMemoryDraftBody] = useState<string | null>(null);
   const [isStackedLayout, setIsStackedLayout] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.innerWidth <= STACKED_BREAKPOINT_PX
@@ -780,6 +801,8 @@ export function DeckDialog({
     if (resetActivityCollapse) {
       setActivitiesExpanded(false);
       setExpandedFoldedAsks(new Set());
+      setMemoryEditing(false);
+      setMemoryDraftBody(null);
       followUpDragDepthRef.current = 0;
       setFollowUpDragOver(false);
     }
@@ -1086,6 +1109,71 @@ export function DeckDialog({
         event.preventDefault();
         onClose();
         return;
+      }
+
+      if (
+        event.key === 'Enter' &&
+        !isImeComposingEvent(event) &&
+        !event.repeat
+      ) {
+        if (
+          anyMenuOpen ||
+          hasVisibleRadixPopper() ||
+          inlineOverflowMode !== null
+        ) {
+          return;
+        }
+        const active = document.activeElement;
+        const isMetaEnter = event.metaKey || event.ctrlKey;
+        const isNonInteractiveFocus =
+          !(active instanceof HTMLButtonElement) &&
+          !(active instanceof HTMLAnchorElement) &&
+          !isEditableKeyboardTarget(active);
+
+        if (
+          item?.inboxItem &&
+          item.inboxKind &&
+          item.inboxKind !== 'choice' &&
+          item.status === 'needs_you' &&
+          !isResolved &&
+          !inboxResolving &&
+          (isMetaEnter || isNonInteractiveFocus)
+        ) {
+          const originalBody =
+            item.inboxKind === 'memory_candidate'
+              ? extractMemoryCandidateFromInbox(item.inboxItem, {
+                  botName: stripLeadingAtPrefix(item.bot.name),
+                }).proposedBody
+              : '';
+          const effectiveBody =
+            memoryDraftBody !== null ? memoryDraftBody : originalBody;
+          const trimmedDraft = effectiveBody.trim();
+          const isBlankMemory =
+            item.inboxKind === 'memory_candidate' && trimmedDraft.length === 0;
+          if (isBlankMemory) {
+            return;
+          }
+          const hasEdits =
+            item.inboxKind === 'memory_candidate' &&
+            trimmedDraft.length > 0 &&
+            trimmedDraft !== originalBody.trim();
+          const spec = getDeckInboxFooterSpec(item.inboxKind, locale, {
+            hasMemoryEdits: hasEdits,
+          });
+          event.preventDefault();
+          const editedBody =
+            item.inboxKind === 'memory_candidate' &&
+            spec.primaryDecision === 'edit_accept'
+              ? trimmedDraft
+              : undefined;
+          void onInboxResolve?.({
+            inboxItemId: item.inboxItem.id,
+            kind: item.inboxKind,
+            decision: spec.primaryDecision,
+            ...(editedBody !== undefined ? { editedBody } : {}),
+          });
+          return;
+        }
       }
 
       if (event.key === 'Tab' && presentation === 'modal') {
@@ -1484,7 +1572,38 @@ export function DeckDialog({
   const botPureName = stripLeadingAtPrefix(item.bot.name);
   const statusLabel = formatDeckStatusLabel(item.status, locale);
   const statusTriggerTone = getInlineStatusTriggerTone(item.status);
+  const isNonChoiceInboxCard = Boolean(
+    item.inboxItem &&
+    item.inboxKind &&
+    item.inboxKind !== 'choice' &&
+    item.status === 'needs_you' &&
+    !isResolved,
+  );
+  const nonChoiceInboxKind =
+    isNonChoiceInboxCard && item.inboxKind && item.inboxKind !== 'choice'
+      ? item.inboxKind
+      : null;
+  const originalMemoryBody =
+    nonChoiceInboxKind === 'memory_candidate' && item.inboxItem
+      ? extractMemoryCandidateFromInbox(item.inboxItem, {
+          botName: botPureName,
+        }).proposedBody
+      : '';
+  const effectiveMemoryBody =
+    memoryDraftBody !== null ? memoryDraftBody : originalMemoryBody;
+  const trimmedMemoryDraft = effectiveMemoryBody.trim();
+  const hasMemoryEdits =
+    nonChoiceInboxKind === 'memory_candidate' &&
+    trimmedMemoryDraft.length > 0 &&
+    trimmedMemoryDraft !== originalMemoryBody.trim();
+  const isMemoryDraftBlank =
+    nonChoiceInboxKind === 'memory_candidate' &&
+    trimmedMemoryDraft.length === 0;
+  const nonChoiceFooterSpec = nonChoiceInboxKind
+    ? getDeckInboxFooterSpec(nonChoiceInboxKind, locale, { hasMemoryEdits })
+    : null;
   const showQuestionBlock =
+    !isNonChoiceInboxCard &&
     Boolean(item.question) &&
     (isConflictResolved || (item.status === 'needs_you' && !answered));
   const remainingCount = remainingNeedsYouCount ?? 0;
@@ -1498,8 +1617,32 @@ export function DeckDialog({
     activitiesExpanded,
     DEFAULT_VISIBLE_ACTIVITY_COUNT,
   );
-  const hasFooterContent = isResolved || remainingCount > 0;
-  const showBottomBar = !showQuestionBlock || hasFooterContent;
+  const showFollowUpComposer =
+    !showQuestionBlock && !isNonChoiceInboxCard && item.kind !== 'inbox_item';
+  const showChoicePrimaryFooter = showQuestionBlock && !isConflictResolved;
+  const choiceCanSubmit =
+    showChoicePrimaryFooter && item.question
+      ? canSubmitDecisionForm({
+          mode: currentDraft.mode,
+          multiSelect: Boolean(item.question.multiSelect),
+          hasOptions: Boolean(
+            item.question.options && item.question.options.length > 0,
+          ),
+          selectedOptionIds: currentDraft.selectedOptionIds,
+          draftText: currentDraft.text,
+          draftAttachments: currentDraft.attachments,
+        })
+      : false;
+  const choiceBusy =
+    item.question?.submitPhase === 'submitting' || decisionAttachmentsUploading;
+  const resolvedReceiptText =
+    inboxResolvedReceipt || item.question?.resolvedAnswer || null;
+  const hasFooterContent =
+    isResolved ||
+    isNonChoiceInboxCard ||
+    showChoicePrimaryFooter ||
+    remainingCount > 0;
+  const showBottomBar = showFollowUpComposer || hasFooterContent;
   const showSingleColumnSessionMeta = Boolean(
     (!hasRightPane || isStackedLayout) && item.sessionTitle,
   );
@@ -1509,6 +1652,52 @@ export function DeckDialog({
       currentDraft.followUpAttachments.length > 0) &&
     !currentFollowUpSubmitting &&
     !followUpAttachmentsUploading;
+
+  const handleTriggerChoicePrimary = () => {
+    if (!showChoicePrimaryFooter || !choiceCanSubmit || choiceBusy) return;
+    void handleDecisionSubmitWrapped({
+      mode: currentDraft.mode,
+      selectedOptionIds:
+        currentDraft.mode === 'note' ? [] : [...currentDraft.selectedOptionIds],
+      text: currentDraft.text.trim(),
+      attachments: [...currentDraft.attachments],
+    });
+  };
+
+  const handleTriggerInboxDecision = (decision: string) => {
+    if (!item.inboxItem || !nonChoiceInboxKind || inboxResolving) return;
+    if (
+      nonChoiceInboxKind === 'memory_candidate' &&
+      decision !== 'reject' &&
+      isMemoryDraftBlank
+    ) {
+      return;
+    }
+    const effectiveDecision =
+      nonChoiceInboxKind === 'memory_candidate' && decision !== 'reject'
+        ? hasMemoryEdits
+          ? 'edit_accept'
+          : 'accept'
+        : decision;
+    const editedBody =
+      nonChoiceInboxKind === 'memory_candidate' &&
+      effectiveDecision === 'edit_accept'
+        ? trimmedMemoryDraft
+        : undefined;
+    void onInboxResolve?.({
+      inboxItemId: item.inboxItem.id,
+      kind: nonChoiceInboxKind,
+      decision: effectiveDecision,
+      ...(editedBody !== undefined ? { editedBody } : {}),
+    });
+  };
+
+  const handleMemoryEditingToggle = (nextEditing: boolean) => {
+    if (nextEditing && memoryDraftBody === null && item.inboxItem) {
+      setMemoryDraftBody(originalMemoryBody);
+    }
+    setMemoryEditing(nextEditing);
+  };
 
   // 队列进度胶囊仅在多件时展示
   const showQueueCounter =
@@ -1948,7 +2137,7 @@ export function DeckDialog({
                   {botPureName}
                 </span>
 
-                {onOverflowAction ? (
+                {onOverflowAction && item.kind !== 'inbox_item' ? (
                   <DropdownMenu onOpenChange={setStatusMenuOpen}>
                     <DropdownMenuTrigger asChild>
                       <button
@@ -2051,6 +2240,8 @@ export function DeckDialog({
                   )}
                   <DeckOverflowMenu
                     itemId={item.id}
+                    internalRefId={item.internalRefId ?? item.id}
+                    showWorkItemActions={item.kind !== 'inbox_item'}
                     currentStatus={item.status}
                     currentOwnerBotId={item.bot.id}
                     availableBots={availableBots}
@@ -2073,6 +2264,29 @@ export function DeckDialog({
               >
                 {item.title}
               </h2>
+
+              {(item.lineageText ||
+                (item.workItemTitle && item.workItemTitle !== item.title)) && (
+                <div
+                  data-testid="deck-lineage-row"
+                  className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground"
+                >
+                  {item.lineageText ? <span>{item.lineageText}</span> : null}
+                  {item.workItemTitle && item.workItemTitle !== item.title ? (
+                    <>
+                      {item.lineageText ? (
+                        <span aria-hidden="true">·</span>
+                      ) : null}
+                      <span className="min-w-0 truncate">
+                        {pick({ zh: '关联任务：', en: 'Task: ' })}
+                        <span className="text-foreground">
+                          {item.workItemTitle}
+                        </span>
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              )}
 
               {(hasAttachments || hasSwarmLinks) && (
                 <DeckLinkChipsRow
@@ -2122,7 +2336,46 @@ export function DeckDialog({
                 onScroll={updateLeftScrollOverflow}
                 className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-3.5 pb-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
               >
-                {showQuestionBlock && item.question ? (
+                {isNonChoiceInboxCard && item.inboxItem ? (
+                  <>
+                    <div
+                      ref={decisionZoneRef}
+                      data-testid="deck-inbox-body-zone"
+                      className="flex min-w-0 flex-col gap-3"
+                    >
+                      <DeckInboxBody
+                        item={item}
+                        inboxItem={item.inboxItem}
+                        memoryEditing={memoryEditing}
+                        memoryDraftBody={effectiveMemoryBody}
+                        onMemoryEditingChange={
+                          item.inboxItem.kind === 'memory_candidate'
+                            ? handleMemoryEditingToggle
+                            : undefined
+                        }
+                        onMemoryDraftBodyChange={setMemoryDraftBody}
+                      />
+
+                      {inboxErrorMessage ? (
+                        <div
+                          role="alert"
+                          data-testid="deck-inbox-error"
+                          className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-1.5 text-xs text-destructive"
+                        >
+                          <AlertCircle
+                            aria-hidden
+                            className="size-3.5 shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                            {inboxErrorMessage}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                    {metadataDlNode}
+                    {activityTimelineNode}
+                  </>
+                ) : showQuestionBlock && item.question ? (
                   <>
                     <div
                       ref={decisionZoneRef}
@@ -2158,6 +2411,7 @@ export function DeckDialog({
                         key={`${item.id}:${item.question.askId}`}
                         decisionId={`${item.id}:${item.question.askId}`}
                         surfaceVariant="deck"
+                        hideSubmitButton
                         options={item.question.options}
                         multiSelect={item.question.multiSelect}
                         shortcutsEnabled={
@@ -2238,16 +2492,35 @@ export function DeckDialog({
               )}
             </div>
 
-            {/* 3. 底部固定栏：非待决态呈现续说输入区 + 队列导航；待决态仅在有下一件/收敛收尾时呈现极轻队列导航 */}
+            {/* 3. 左栏 Sticky 底栏：全部 6 类阻塞卡统一将主/次拍板钮锚定于右下角，与左下角「先看下一件」同行对齐 */}
             {showBottomBar && (
               <div
                 data-testid="deck-left-pinned-bottom"
                 className={cn(
                   'ello-deck-left-pinned-bottom flex min-w-0 flex-col border-t border-border-subtle bg-paper px-5',
-                  showQuestionBlock ? 'py-2' : 'pt-2.5 pb-3',
+                  showFollowUpComposer ? 'pt-2.5 pb-3' : 'py-2.5',
                 )}
               >
-                {!showQuestionBlock && (
+                {answered && resolvedReceiptText && !showFollowUpComposer ? (
+                  <div
+                    data-testid="deck-answered-receipt"
+                    className="ello-enter-morph mb-2 flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2 text-xs text-muted-foreground"
+                  >
+                    <Check
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-success"
+                      strokeWidth={2.4}
+                    />
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                      {pick({ zh: '已处理', en: 'Resolved' })} →{' '}
+                      <strong className="font-medium text-foreground">
+                        {resolvedReceiptText}
+                      </strong>
+                    </span>
+                  </div>
+                ) : null}
+
+                {showFollowUpComposer && (
                   <div
                     data-testid="deck-followup-zone"
                     className="flex min-w-0 flex-col gap-2"
@@ -2534,7 +2807,7 @@ export function DeckDialog({
                     data-testid="deck-footer"
                     className={cn(
                       'flex min-w-0 shrink-0 flex-col gap-1.5',
-                      !showQuestionBlock && 'mt-2.5',
+                      showFollowUpComposer && 'mt-2.5',
                     )}
                   >
                     {isResolved ? (
@@ -2589,6 +2862,142 @@ export function DeckDialog({
                           </button>
                         </div>
                       )
+                    ) : isNonChoiceInboxCard && nonChoiceFooterSpec ? (
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        {remainingCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="deck-skip-next-btn"
+                            onClick={() => {
+                              if (onNextItem) {
+                                onNextItem();
+                              } else if (nextItemPreview) {
+                                onSelectItem?.(nextItemPreview.id);
+                              }
+                            }}
+                            className="ello-press-subtle inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-md)] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <span>
+                              {pick({
+                                zh: `先看下一件（还有 ${remainingCount} 件）`,
+                                en: `Next (${remainingCount} left)`,
+                              })}
+                            </span>
+                            <ArrowRight
+                              aria-hidden
+                              className="size-3 shrink-0"
+                            />
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+
+                        <div className="ml-auto flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={inboxResolving}
+                            data-testid="deck-secondary-cta"
+                            onClick={() => {
+                              handleTriggerInboxDecision(
+                                nonChoiceFooterSpec.secondaryDecision,
+                              );
+                            }}
+                            className={cn(
+                              'ello-press inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] border border-border bg-paper px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45',
+                              nonChoiceFooterSpec.secondaryDanger
+                                ? 'text-destructive hover:bg-destructive/10'
+                                : 'text-foreground hover:bg-paper-inset',
+                            )}
+                          >
+                            {nonChoiceFooterSpec.secondaryLabel}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={inboxResolving || isMemoryDraftBlank}
+                            data-testid="deck-primary-cta"
+                            onClick={() => {
+                              handleTriggerInboxDecision(
+                                nonChoiceFooterSpec.primaryDecision,
+                              );
+                            }}
+                            className="ello-press inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-primary px-3.5 text-xs font-medium whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            {inboxResolving ? (
+                              <Loader2
+                                aria-hidden
+                                className="size-3.5 shrink-0 animate-spin"
+                              />
+                            ) : null}
+                            <span>{nonChoiceFooterSpec.primaryLabel}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : showChoicePrimaryFooter && item.question ? (
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        {remainingCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="deck-skip-next-btn"
+                            onClick={() => {
+                              if (onNextItem) {
+                                onNextItem();
+                              } else if (nextItemPreview) {
+                                onSelectItem?.(nextItemPreview.id);
+                              }
+                            }}
+                            className="ello-press-subtle inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-md)] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <span>
+                              {pick({
+                                zh: `先看下一件（还有 ${remainingCount} 件）`,
+                                en: `Next (${remainingCount} left)`,
+                              })}
+                            </span>
+                            <ArrowRight
+                              aria-hidden
+                              className="size-3 shrink-0"
+                            />
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={!choiceCanSubmit || choiceBusy}
+                          data-testid="deck-primary-cta"
+                          data-choice-mode={currentDraft.mode}
+                          onClick={handleTriggerChoicePrimary}
+                          className={cn(
+                            'ello-press ml-auto inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-3.5 text-xs font-medium whitespace-nowrap transition-opacity focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45',
+                            currentDraft.mode === 'note'
+                              ? 'border border-border bg-paper text-foreground hover:bg-paper-inset'
+                              : 'bg-primary text-primary-foreground hover:opacity-90',
+                          )}
+                        >
+                          {item.question.submitPhase === 'submitting' ? (
+                            <Loader2
+                              aria-hidden
+                              className="size-3.5 shrink-0 animate-spin"
+                            />
+                          ) : null}
+                          <span>
+                            {currentDraft.mode === 'note'
+                              ? pick({ zh: '添加补充 ↵', en: 'Add note ↵' })
+                              : item.question.multiSelect
+                                ? currentDraft.selectedOptionIds.length > 0
+                                  ? pick({
+                                      zh: `确认选择 (${currentDraft.selectedOptionIds.length}) ↵`,
+                                      en: `Confirm (${currentDraft.selectedOptionIds.length}) ↵`,
+                                    })
+                                  : pick({
+                                      zh: '确认选择 ↵',
+                                      en: 'Confirm ↵',
+                                    })
+                                : pick({ zh: '确认提交 ↵', en: 'Submit ↵' })}
+                          </span>
+                        </button>
+                      </div>
                     ) : remainingCount > 0 ? (
                       <button
                         type="button"

@@ -59,7 +59,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     engine: 'native',
     effort: 'medium',
     fast: false,
-    perm: 'accept_edits',
+    perm: 'inherit',
   },
   {
     key: 'dev',

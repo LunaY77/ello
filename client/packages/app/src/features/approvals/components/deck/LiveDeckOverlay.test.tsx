@@ -263,13 +263,17 @@ describe('LiveDeckOverlay', () => {
       await within(dialog).findByTestId('deck-queue-counter'),
     ).toHaveTextContent('1 / 2');
 
-    // 1. 「只补充」提交 plain: true 评论，不改变 needs_you
+    // 1. 「只补充」提交 plain: true 评论，不改变 needs_you（统一通过左栏 Sticky 底栏右下角主钮提交，无重复 [↑] 图标钮）
     await user.click(within(dialog).getByTestId('decision-mode-note'));
+    expect(within(dialog).queryByTestId('decision-submit-btn')).toBeNull();
     await user.type(
       within(dialog).getByTestId('decision-reply-input'),
       '补充核对记录',
     );
-    await user.click(within(dialog).getByTestId('decision-submit-btn'));
+    expect(within(dialog).getByTestId('deck-primary-cta')).toHaveTextContent(
+      '添加补充',
+    );
+    await user.click(within(dialog).getByTestId('deck-primary-cta'));
     await waitFor(() => {
       const cmtReq = backend.requests.find(
         (r) => r.method === 'POST' && r.path === '/v1/items/wi_q_1/comments',
@@ -629,7 +633,7 @@ describe('LiveDeckOverlay', () => {
       (r) => r.method === 'POST' && r.path === '/v1/inbox/inb_idem_409/resolve',
       { status: 409, code: 'common.idempotency_conflict' },
     );
-    await user.click(within(dialog).getByTestId('decision-submit-btn'));
+    await user.click(within(dialog).getByTestId('deck-primary-cta'));
 
     // 409 common.idempotency_conflict 绝不误判为他端已答，完整保留草稿并展示重试按钮
     expect(
@@ -737,7 +741,7 @@ describe('LiveDeckOverlay', () => {
       within(dialog).getByTestId('decision-reply-input'),
       '补充上下文不影响右栏翻页',
     );
-    await user.click(within(dialog).getByTestId('decision-submit-btn'));
+    await user.click(within(dialog).getByTestId('deck-primary-cta'));
     await waitFor(() => {
       expect(
         backend.requests.some(
@@ -1366,5 +1370,345 @@ describe('LiveDeckOverlay', () => {
     expect(
       within(dialog).getByTestId('decision-attachment-error'),
     ).toBeInTheDocument();
+  });
+
+  it('binds right-pane transcript strictly to inbox_item.session_id + source_node_seq first and resolves all 6 blocking kinds via canonical decision field', async () => {
+    const backend = new FakeBackend();
+    const parentSession = backend.addSession({
+      id: 'sess_parent_deck',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: '父协调会话',
+    });
+    const childSession = backend.addSession({
+      id: 'sess_child_deck',
+      bot_id: SEED_BOT_IDS.qaWatch,
+      title: '子委派会话',
+    });
+    backend.startRun(parentSession.id, 'run_parent_deck');
+    backend.appendItem(parentSession.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '这是父会话消息' }],
+    });
+    backend.endRun(parentSession.id);
+
+    backend.startRun(childSession.id, 'run_child_deck');
+    backend.appendItem(childSession.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '这是子委派第 2 层原话锚点' }],
+    });
+    backend.endRun(childSession.id);
+
+    const childRecords = backend.recordsOf(childSession.id);
+    const anchorSeq = childRecords[childRecords.length - 1]?.seq ?? 1;
+
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_depth2_parent',
+        title: '发布前回归验收',
+        status: 'needs_you',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        session_id: parentSession.id,
+        pending_inbox_ids: ['inb_depth2_choice'],
+        active_ask: {
+          inbox_item_id: 'inb_depth2_choice',
+          comment_id: 'cmt_depth2_1',
+          question: '是否开启金丝雀灰度？',
+          options: [
+            { id: 'opt_yes', label: '先放 5% 灰度', recommended: true },
+          ],
+          multi_select: false,
+          state: 'pending',
+          created_at: '2026-12-22T09:00:00.000Z',
+        },
+      }),
+    ];
+    backend.inbox = [
+      {
+        id: 'inb_depth2_choice',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.qaWatch,
+        session_id: childSession.id,
+        source_node_seq: anchorSeq,
+        title: '是否开启金丝雀灰度？',
+        summary: '来自子委派的灰度决策',
+        payload: {
+          work_item_id: 'wi_depth2_parent',
+          question: '是否开启金丝雀灰度？',
+          options: [
+            { id: 'opt_yes', label: '先放 5% 灰度', recommended: true },
+          ],
+        },
+        created_at: '2026-12-22T09:00:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_mem_deck',
+        kind: 'memory_candidate',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: parentSession.id,
+        title: '晋升部署约定',
+        summary: '固定周二 10:00 UTC 发布',
+        payload: {
+          scope: 'bot',
+          topic_name: 'deploy-policy',
+          memory_type: 'reference',
+          proposed_diff: '每周二 10:00 UTC 执行正式发布。',
+          source: 'owner',
+        },
+        created_at: '2026-12-22T09:01:00.000Z',
+        revision: 1,
+      },
+      {
+        id: 'inb_cmd_deck',
+        kind: 'cmd',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: parentSession.id,
+        title: '执行数据库迁移',
+        summary: 'db migrate up',
+        payload: {
+          tool: 'bash',
+          arguments: JSON.stringify({ command: 'make db-migrate' }),
+        },
+        created_at: '2026-12-22T09:02:00.000Z',
+        revision: 1,
+      },
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/');
+
+    // 1. Open depth=2 choice: right pane MUST load childSession (not parentSession) using around_seq
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_depth2_parent', [
+        'wi_depth2_parent',
+        'inbox:inb_mem_deck',
+        'inbox:inb_cmd_deck',
+      ]);
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId('deck-readonly-transcript'),
+      ).toHaveTextContent('这是子委派第 2 层原话锚点');
+    });
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'GET' &&
+          r.path === `/v1/sessions/${childSession.id}/records` &&
+          r.query.get('around_seq') === String(anchorSeq),
+      ),
+    ).toBe(true);
+
+    // 2. Skip to memory_candidate card -> approve from Sticky bottom-right CTA -> MUST send `decision` (never `action`)
+    await user.click(within(dialog).getByTestId('deck-skip-next-btn'));
+    expect(
+      await within(dialog).findByTestId('deck-memory-card'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByTestId('deck-primary-cta'));
+    await waitFor(() => {
+      const memReq = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_mem_deck/resolve',
+      );
+      expect(memReq).toBeDefined();
+      expect(memReq?.body).toMatchObject({
+        kind: 'memory_candidate',
+        decision: 'accept',
+        decided_via: 'app',
+      });
+      expect(memReq?.body).not.toHaveProperty('action');
+    });
+
+    // 3. Advance to cmd card -> Sticky footer has Deny + Approve & run, zero mid-card action buttons
+    await user.click(within(dialog).getByTestId('deck-next-primary-btn'));
+    expect(
+      await within(dialog).findByTestId('deck-security-card'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByTestId('deck-secondary-cta')).toHaveTextContent(
+      '拒绝',
+    );
+    expect(within(dialog).getByTestId('deck-primary-cta')).toHaveTextContent(
+      '批准执行',
+    );
+    await user.click(within(dialog).getByTestId('deck-primary-cta'));
+    await waitFor(() => {
+      const cmdReq = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_cmd_deck/resolve',
+      );
+      expect(cmdReq?.body).toMatchObject({
+        kind: 'cmd',
+        decision: 'allow',
+        decided_via: 'app',
+      });
+    });
+  });
+
+  it('R1 P1-1: uploads attachments for inbox:<id> choice items against linked work_item_id and hides attachment button for orphan inbox items', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_child_att',
+        title: '并发子提问父任务',
+        status: 'needs_you',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        pending_inbox_ids: ['inb_child_att_1', 'inb_child_att_2'],
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_child_att_1',
+        title: '并发子提问 #1',
+        payload: {
+          work_item_id: 'wi_child_att',
+          question: '请附验证截图',
+          options: [{ id: 'ok', label: '确认通过', recommended: true }],
+        },
+      }),
+      makeChoiceInbox({
+        id: 'inb_orphan_no_wi',
+        title: '无工作项孤立提问',
+        payload: {
+          question: '是否继续？',
+          options: [{ id: 'yes', label: '继续', recommended: true }],
+        },
+      }),
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/');
+
+    // 1. Concurrent inbox:<id> linked to wi_child_att uploads to /v1/items/wi_child_att/attachments (never inbox%3A...)
+    act(() => {
+      getOverlaysActions().openDeckItem('inbox:inb_child_att_1', [
+        'inbox:inb_child_att_1',
+        'inbox:inb_orphan_no_wi',
+      ]);
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    expect(
+      await within(dialog).findByTestId('decision-add-attachment-btn'),
+    ).toBeInTheDocument();
+
+    const fileInput = screen.getByTestId<HTMLInputElement>(
+      'deck-attachment-file-input',
+    );
+    await user.upload(
+      fileInput,
+      new File(['child-proof'], 'child-proof.png', { type: 'image/png' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) =>
+            r.method === 'POST' &&
+            r.path === '/v1/items/wi_child_att/attachments',
+        ),
+      ).toBe(true);
+    });
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'POST' && r.path.includes('inbox%3Ainb_child_att_1'),
+      ),
+    ).toBe(false);
+    expect(
+      within(dialog).getByTestId('decision-draft-attachments'),
+    ).toHaveTextContent('child-proof.png');
+
+    // 2. Orphan inbox:<id> without linked work_item_id hides attachment upload button
+    await user.click(within(dialog).getByTestId('deck-skip-next-btn'));
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+        '无工作项孤立提问',
+      );
+    });
+    expect(
+      within(dialog).queryByTestId('decision-add-attachment-btn'),
+    ).toBeNull();
+  });
+
+  it('R1 P1-2: preserves memory_candidate edits after Done editing, disables promote on blank body, and sends decision edit_accept with edited_body', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [
+      {
+        id: 'inb_mem_edit_r1',
+        kind: 'memory_candidate',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        title: '晋升部署策略',
+        summary: '初始原稿摘要',
+        payload: {
+          scope: 'bot',
+          topic_name: 'release-policy',
+          memory_type: 'reference',
+          proposed_diff: '原始未修改正文内容。',
+          source: 'owner',
+        },
+        created_at: '2026-12-22T09:05:00.000Z',
+        revision: 3,
+      },
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/');
+
+    act(() => {
+      getOverlaysActions().openDeckItem('inbox:inb_mem_edit_r1', [
+        'inbox:inb_mem_edit_r1',
+      ]);
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    expect(
+      await within(dialog).findByTestId('deck-memory-preview'),
+    ).toHaveTextContent('原始未修改正文内容。');
+
+    // 1. Click "微调正文", clear textarea -> primary CTA disabled & Cmd+Enter blocked
+    await user.click(within(dialog).getByTestId('deck-memory-edit-toggle'));
+    const editor = await within(dialog).findByTestId('deck-memory-editor');
+    await user.clear(editor);
+    expect(within(dialog).getByTestId('deck-primary-cta')).toBeDisabled();
+    fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
+    expect(
+      backend.requests.some(
+        (r) => r.path === '/v1/inbox/inb_mem_edit_r1/resolve',
+      ),
+    ).toBe(false);
+
+    // 2. Type edited body -> click "完成编辑" -> preview MUST display edited body
+    await user.type(editor, '微调后的周三 14:00 UTC 发布规范。');
+    await user.click(within(dialog).getByTestId('deck-memory-edit-toggle'));
+    expect(
+      await within(dialog).findByTestId('deck-memory-preview'),
+    ).toHaveTextContent('微调后的周三 14:00 UTC 发布规范。');
+
+    // 3. Click Sticky footer primary CTA -> MUST send decision: 'edit_accept' + edited_body
+    const promoteBtn = within(dialog).getByTestId('deck-primary-cta');
+    expect(promoteBtn).toBeEnabled();
+    await user.click(promoteBtn);
+
+    await waitFor(() => {
+      const req = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_mem_edit_r1/resolve',
+      );
+      expect(req).toBeDefined();
+      expect(req?.body).toMatchObject({
+        kind: 'memory_candidate',
+        decision: 'edit_accept',
+        edited_body: '微调后的周三 14:00 UTC 发布规范。',
+        expected_revision: 3,
+        decided_via: 'app',
+      });
+      expect(req?.body).not.toHaveProperty('action');
+    });
   });
 });

@@ -126,7 +126,8 @@ export function MemoryCandidateCard({
           {
             body: {
               kind: 'memory_candidate',
-              action,
+              decision: action,
+              decided_via: 'app',
               ...(action === 'edit_accept' ? { edited_body: cleanEdited } : {}),
               ...(candidate.revision !== undefined
                 ? { expected_revision: candidate.revision }

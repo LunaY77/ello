@@ -957,9 +957,9 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       { initialEntries: ['/s/sess-42'] },
     );
 
-    // Level 3: 所有 Bot › [Avatar] 主控 › 发布前检查清单 · 来自 运维
+    // Level 3: 全局舞台 › [Avatar] 主控 › 发布前检查清单 · 来自 运维
     expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
-      '所有 Bot',
+      '全局舞台',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
       '主控',
@@ -1208,7 +1208,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
 
     expect(container.textContent).not.toMatch(CJK_RE);
     expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
-      'All Bots',
+      'Command Stage',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
       'Lead',

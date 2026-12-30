@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -16,7 +16,7 @@ import {
   formatChoiceAnswerLabel,
 } from '../../model/choice';
 import { approvalStatusOf } from '../../model/status';
-import { useAttention } from '../../model/use-attention';
+import { parseDeckTargetId, useAttention } from '../../model/use-attention';
 import {
   formatSelectedOptionLabels,
   type DecisionAttachment,
@@ -29,6 +29,7 @@ import {
 import {
   buildDecisionIdempotencyFingerprint,
   buildLiveDeckItem,
+  buildLiveInboxDeckItem,
   extractDeckConflictResolution,
   isCommandApprovalInboxKind,
   isDeckConflictError,
@@ -40,7 +41,7 @@ import {
   mergeSessionRecordLines,
   mergeWorkItemComments,
   removePersistedDeckDraft,
-  resolvePrimaryWorkItemAnchor,
+  resolveDeckTargetSessionAndAnchor,
   savePersistedDeckDraft,
   type DeckUploadedAttachment,
 } from './deck-live-helpers';
@@ -54,6 +55,7 @@ import {
   type DeckAttachment,
   type DeckBotRef,
   type DeckDraftRecord,
+  type DeckInboxResolutionPayload,
   type DeckItem,
   type DeckOverflowAction,
   type DeckQueueState,
@@ -343,6 +345,7 @@ function LiveDeckOverlaySession({
   const laterPaginationAbortRef = useRef<AbortController | null>(null);
   const inFlightDecisionItemsRef = useRef<Set<string>>(new Set());
   const inFlightOverflowItemsRef = useRef<Set<string>>(new Set());
+  const inFlightInboxResolveRef = useRef<Set<string>>(new Set());
 
   useWorkItemRealtimeSync();
 
@@ -479,25 +482,73 @@ function LiveDeckOverlaySession({
     Record<string, string | null>
   >({});
 
-  // 拉取当前工作项真实详情 + 评论 + 关联待审批收件箱卡片
-  const detailQuery = useWorkItemDetailQuery(
-    currentItemId,
-    Boolean(currentItemId),
+  // 拉取当前卡片（支持工作项 ID 与 `inbox:<id>` 全部 6 类阻塞卡）
+  const parsedTarget = useMemo(
+    () => parseDeckTargetId(currentItemId),
+    [currentItemId],
   );
-  const commentsQuery = useWorkItemCommentsQuery(
-    currentItemId,
-    Boolean(currentItemId),
-  );
+  const directInboxId =
+    parsedTarget?.kind === 'inbox' ? parsedTarget.inboxItemId : null;
+  const directWorkItemId =
+    parsedTarget?.kind === 'work_item' ? parsedTarget.workItemId : null;
 
-  // 详情尚未返回前优先从 attention 缓存拿到基础工作项视图，杜绝首帧白屏闪烁
+  const directInboxQuery = useQuery<InboxItem>({
+    queryKey: queryKeys.inboxItem(directInboxId ?? ''),
+    enabled: Boolean(shell && directInboxId),
+    queryFn: ({ signal }) => {
+      if (!shell || !directInboxId) throw new Error('Shell not connected');
+      return shell.api.getInboxItem(directInboxId, signal);
+    },
+  });
+
+  // 详情尚未返回前优先从 attention 缓存拿到基础工作项/收件箱快照，杜绝首帧白屏闪烁
   const fallbackAttentionEntry = useMemo(
     () =>
       currentItemId
         ? (attention.items.find(
-            (entry) => entry.workItemId === currentItemId,
+            (entry) =>
+              entry.deckTargetId === currentItemId ||
+              entry.workItemId === currentItemId ||
+              (directInboxId !== null && entry.inboxId === directInboxId),
           ) ?? null)
         : null,
-    [attention.items, currentItemId],
+    [attention.items, currentItemId, directInboxId],
+  );
+
+  const directInboxItem = useMemo<InboxItem | null>(() => {
+    if (!directInboxId) return null;
+    if (directInboxQuery.data) return directInboxQuery.data;
+    if (fallbackAttentionEntry?.inboxItem?.id === directInboxId) {
+      return fallbackAttentionEntry.inboxItem;
+    }
+    return (
+      attention.pendingInbox.find((inb) => inb.id === directInboxId) ?? null
+    );
+  }, [
+    attention.pendingInbox,
+    directInboxId,
+    directInboxQuery.data,
+    fallbackAttentionEntry?.inboxItem,
+  ]);
+
+  const linkedWorkItemIdFromInbox = useMemo(
+    () =>
+      directInboxItem ? extractLinkedWorkItemId(directInboxItem.payload) : null,
+    [directInboxItem],
+  );
+  const effectiveWorkItemId =
+    directWorkItemId ??
+    linkedWorkItemIdFromInbox ??
+    fallbackAttentionEntry?.workItemId ??
+    null;
+
+  const detailQuery = useWorkItemDetailQuery(
+    effectiveWorkItemId,
+    Boolean(effectiveWorkItemId),
+  );
+  const commentsQuery = useWorkItemCommentsQuery(
+    effectiveWorkItemId,
+    Boolean(effectiveWorkItemId),
   );
 
   const activeWorkItem =
@@ -510,6 +561,7 @@ function LiveDeckOverlaySession({
   );
 
   const pendingInboxIds = useMemo(() => {
+    if (directInboxId) return [];
     const ids = new Set<string>();
     if (activeWorkItem?.active_ask?.inbox_item_id) {
       ids.add(activeWorkItem.active_ask.inbox_item_id);
@@ -523,12 +575,15 @@ function LiveDeckOverlaySession({
       }
     }
     return Array.from(ids);
-  }, [activeWorkItem, detailQuery.data?.links]);
+  }, [activeWorkItem, detailQuery.data?.links, directInboxId]);
 
   const fetchedPendingInboxes = useWorkItemPendingInboxQueries(pendingInboxIds);
 
   const allLinkedInboxes = useMemo(() => {
     const byId = new Map<string, (typeof fetchedPendingInboxes)[number]>();
+    if (directInboxItem) {
+      byId.set(directInboxItem.id, directInboxItem);
+    }
     for (const inb of fallbackAttentionEntry?.linkedInboxItems ?? []) {
       byId.set(inb.id, inb);
     }
@@ -536,9 +591,16 @@ function LiveDeckOverlaySession({
       byId.set(inb.id, inb);
     }
     return Array.from(byId.values());
-  }, [fallbackAttentionEntry?.linkedInboxItems, fetchedPendingInboxes]);
+  }, [
+    directInboxItem,
+    fallbackAttentionEntry?.linkedInboxItems,
+    fetchedPendingInboxes,
+  ]);
 
   const activeChoiceInbox = useMemo(() => {
+    if (directInboxItem) {
+      return directInboxItem.kind === 'choice' ? directInboxItem : null;
+    }
     const preferredId = activeWorkItem?.active_ask?.inbox_item_id;
     if (preferredId) {
       const exact = allLinkedInboxes.find(
@@ -551,9 +613,14 @@ function LiveDeckOverlaySession({
         (inb) => inb.kind === 'choice' && inb.state === 'pending',
       ) ?? null
     );
-  }, [activeWorkItem?.active_ask?.inbox_item_id, allLinkedInboxes]);
+  }, [
+    activeWorkItem?.active_ask?.inbox_item_id,
+    allLinkedInboxes,
+    directInboxItem,
+  ]);
 
   const hasCommandApprovalOnly = useMemo(() => {
+    if (directInboxId) return false;
     if (!activeWorkItem) return false;
     if (activeChoiceInbox || activeWorkItem.active_ask) return false;
     const pendingInboxes = allLinkedInboxes.filter(
@@ -563,32 +630,50 @@ function LiveDeckOverlaySession({
       pendingInboxes.length > 0 &&
       pendingInboxes.every((inb) => isCommandApprovalInboxKind(inb.kind))
     );
-  }, [activeChoiceInbox, activeWorkItem, allLinkedInboxes]);
+  }, [activeChoiceInbox, activeWorkItem, allLinkedInboxes, directInboxId]);
 
-  // 解析原话锚点与右栏只读会话切片（GET /v1/sessions/{sid}/records?around_seq=...）
-  const primaryAnchor = useMemo(
+  // 严格按 `activeInboxItem.session_id` 优先 → 回退 `activeWorkItem.session_id` 解析右栏目标会话与锚点（根治 depth=2 错位）
+  const activeInboxForSource = directInboxItem ?? activeChoiceInbox;
+  const { sessionId: targetSessionId, anchor: resolvedAnchor } = useMemo(
     () =>
-      activeWorkItem
-        ? resolvePrimaryWorkItemAnchor(activeWorkItem, mergedComments)
-        : null,
-    [activeWorkItem, mergedComments],
+      resolveDeckTargetSessionAndAnchor({
+        activeInboxItem: activeInboxForSource,
+        activeWorkItem,
+        comments: mergedComments,
+      }),
+    [activeInboxForSource, activeWorkItem, mergedComments],
   );
-
-  const targetSessionId =
-    primaryAnchor?.sessionId ??
-    activeWorkItem?.session_id ??
-    activeChoiceInbox?.session_id ??
-    null;
 
   const { data: targetSession } = useSession(targetSessionId);
 
   const [transcriptSlice, setTranscriptSlice] =
     useState<TranscriptSliceState>(EMPTY_SLICE);
 
+  // 若加载的会话切片中已存在对应 `source_node_seq` 节点，补全真实 `nodeId` / `runId` 供精准标框
+  const primaryAnchor = useMemo<DeckSourceAnchor | null>(() => {
+    if (!resolvedAnchor) return null;
+    if (
+      transcriptSlice.sessionId === resolvedAnchor.sessionId &&
+      transcriptSlice.records.length > 0
+    ) {
+      const exactRec = transcriptSlice.records.find(
+        (rec) => rec.seq === resolvedAnchor.seq,
+      );
+      if (exactRec) {
+        return {
+          ...resolvedAnchor,
+          nodeId: exactRec.node_id?.trim() || resolvedAnchor.nodeId,
+          runId: exactRec.run_id ?? resolvedAnchor.runId ?? null,
+        };
+      }
+    }
+    return resolvedAnchor;
+  }, [resolvedAnchor, transcriptSlice.records, transcriptSlice.sessionId]);
+
   // 严格提取标量依赖：禁止把每次渲染重建的 `primaryAnchor` 对象引用放入依赖数组，
   // 防止评论提交/SSE 刷新误中止并清空用户已展开的「加载更早 / 加载后续」翻页记录。
-  const anchorSessionId = primaryAnchor?.sessionId ?? null;
-  const anchorSeq = primaryAnchor?.reachable ? primaryAnchor.seq : null;
+  const anchorSessionId = resolvedAnchor?.sessionId ?? null;
+  const anchorSeq = resolvedAnchor?.reachable ? resolvedAnchor.seq : null;
   const anchorFetchKey = targetSessionId
     ? `${targetSessionId}:${anchorSessionId ?? ''}:${anchorSeq ?? 'tail'}`
     : 'none';
@@ -776,6 +861,13 @@ function LiveDeckOverlaySession({
   );
 
   const pendingQuestionPromptForTranscript = useMemo(() => {
+    if (currentItemId && queue.answeredIds.includes(currentItemId)) return null;
+    if (directInboxItem) {
+      if (directInboxItem.state !== 'pending') return null;
+      return (
+        directInboxItem.title.trim() || directInboxItem.summary.trim() || null
+      );
+    }
     if (!activeWorkItem || activeWorkItem.status !== 'needs_you') return null;
     if (queue.answeredIds.includes(activeWorkItem.id)) return null;
     return (
@@ -783,7 +875,13 @@ function LiveDeckOverlaySession({
       activeChoiceInbox?.title.trim() ||
       activeWorkItem.title
     );
-  }, [activeChoiceInbox?.title, activeWorkItem, queue.answeredIds]);
+  }, [
+    activeChoiceInbox?.title,
+    activeWorkItem,
+    currentItemId,
+    directInboxItem,
+    queue.answeredIds,
+  ]);
 
   const sourceExcerpt = useMemo<DeckSourceExcerpt | null>(() => {
     if (!targetSessionId) {
@@ -847,12 +945,31 @@ function LiveDeckOverlaySession({
       : undefined;
 
   const isEffectivelyWaiting =
-    activeWorkItem?.status === 'needs_you' &&
-    !queue.answeredIds.includes(activeWorkItem.id) &&
+    ((directInboxItem !== null && directInboxItem.state === 'pending') ||
+      activeWorkItem?.status === 'needs_you') &&
+    !(currentItemId && queue.answeredIds.includes(currentItemId)) &&
     currentSubmitState?.phase !== 'conflict';
   const clockNow = useNow(isEffectivelyWaiting, 60_000);
 
   const currentDeckItem = useMemo<DeckItem | null>(() => {
+    if (directInboxId) {
+      if (!directInboxItem || !currentItemId) return null;
+      return buildLiveInboxDeckItem({
+        targetId: currentItemId,
+        inboxItem: directInboxItem,
+        linkedWorkItem: activeWorkItem,
+        comments: mergedComments,
+        botsById,
+        sourceExcerpt,
+        locale,
+        clockNow,
+        submitPhase: currentSubmitState?.phase ?? 'idle',
+        errorMessage: currentSubmitState?.errorMessage ?? null,
+        conflictResolution: currentSubmitState?.conflictResolution ?? null,
+        resolvedAnswer: currentSubmitState?.resolvedAnswer ?? null,
+        localNotes: currentSubmitState?.localNotes ?? [],
+      });
+    }
     if (!activeWorkItem) return null;
     return buildLiveDeckItem({
       item: activeWorkItem,
@@ -874,7 +991,10 @@ function LiveDeckOverlaySession({
     activeWorkItem,
     botsById,
     clockNow,
+    currentItemId,
     currentSubmitState,
+    directInboxId,
+    directInboxItem,
     hasCommandApprovalOnly,
     locale,
     mergedComments,
@@ -1071,6 +1191,25 @@ function LiveDeckOverlaySession({
     ) => {
       if (files.length === 0 || !shell || !itemId) return;
 
+      const parsedUploadTarget = parseDeckTargetId(itemId);
+      const uploadWorkItemId =
+        parsedUploadTarget?.kind === 'work_item' ? itemId : effectiveWorkItemId;
+      if (!uploadWorkItemId) {
+        const missingWorkItemMsg = pick({
+          zh: '当前待拍板事项未关联工作项，暂不支持上传附件。',
+          en: 'This item is not linked to a work item and does not support attachments.',
+        });
+        if (slot === 'decision') {
+          setUploadErrorByItem((prev) => ({
+            ...prev,
+            [itemId]: missingWorkItemMsg,
+          }));
+        } else {
+          toast.error(missingWorkItemMsg);
+        }
+        return;
+      }
+
       const { valid, rejected } = validateAttachmentFiles(files);
       const firstRejected = rejected[0];
       const validationError = firstRejected
@@ -1110,7 +1249,7 @@ function LiveDeckOverlaySession({
           const res =
             await shell.api.requestJson<WorkItemAttachmentUploadResponse>(
               'POST',
-              `/v1/items/${encodeURIComponent(itemId)}/attachments`,
+              `/v1/items/${encodeURIComponent(uploadWorkItemId)}/attachments`,
               {
                 body: {
                   filename,
@@ -1166,7 +1305,7 @@ function LiveDeckOverlaySession({
         }
       }
     },
-    [locale, shell],
+    [effectiveWorkItemId, locale, pick, shell],
   );
 
   const handleFileInputChange = useCallback(
@@ -1211,9 +1350,14 @@ function LiveDeckOverlaySession({
       try {
         // 1. 「只补充」模式：plain: true 评论，不改变 needs_you 状态、不唤醒 Bot
         if (payload.mode === 'note') {
+          const commentWorkItemId =
+            parseDeckTargetId(itemId)?.kind === 'work_item'
+              ? itemId
+              : effectiveWorkItemId;
+          if (!commentWorkItemId) return;
           const fingerprint = buildDecisionIdempotencyFingerprint([
             'note',
-            itemId,
+            commentWorkItemId,
             trimmedText,
             attachmentUris,
           ]);
@@ -1231,7 +1375,7 @@ function LiveDeckOverlaySession({
           }));
           try {
             await persistCommentWithFallback({
-              itemId,
+              itemId: commentWorkItemId,
               body: trimmedText,
               attachmentUris,
               fallbackNames: attachmentNames,
@@ -1263,7 +1407,7 @@ function LiveDeckOverlaySession({
                 },
               ],
             }));
-            invalidateWorkItemQueries(queryClient, itemId);
+            invalidateWorkItemQueries(queryClient, commentWorkItemId);
           } catch (err) {
             if (!mountedRef.current) return;
             if (isIdempotencyConflictError(err)) {
@@ -1278,25 +1422,46 @@ function LiveDeckOverlaySession({
           return;
         }
 
-        // 2. 「决定」模式：严格按 itemId 绑定所属 choice inbox，禁止跨卡串台与冷加载静默降级
+        // 2. 「决定」模式：支持工作项绑定的 choice 与并发/独立 `inbox:<id>` choice
+        const parsedSubmitTarget = parseDeckTargetId(itemId);
         const targetWorkItem =
-          activeWorkItem?.id === itemId ? activeWorkItem : null;
-        if (!targetWorkItem) return;
+          parsedSubmitTarget?.kind === 'work_item' &&
+          activeWorkItem?.id === itemId
+            ? activeWorkItem
+            : parsedSubmitTarget?.kind === 'inbox'
+              ? activeWorkItem
+              : null;
+
+        let inboxToResolve: InboxItem | null = null;
+        if (parsedSubmitTarget?.kind === 'inbox') {
+          if (
+            directInboxItem &&
+            directInboxItem.id === parsedSubmitTarget.inboxItemId &&
+            directInboxItem.kind === 'choice'
+          ) {
+            inboxToResolve = directInboxItem;
+          }
+        } else {
+          if (!targetWorkItem) return;
+          const targetAskInboxId =
+            targetWorkItem.active_ask?.inbox_item_id ?? null;
+          const targetPendingInboxIds = targetWorkItem.pending_inbox_ids;
+          const isInboxOwnedByTarget = (inb: InboxItem): boolean => {
+            if (inb.kind !== 'choice') return false;
+            if (targetAskInboxId && inb.id === targetAskInboxId) return true;
+            if (targetPendingInboxIds.includes(inb.id)) return true;
+            return extractLinkedWorkItemId(inb.payload) === itemId;
+          };
+          if (activeChoiceInbox && isInboxOwnedByTarget(activeChoiceInbox)) {
+            inboxToResolve = activeChoiceInbox;
+          }
+        }
 
         const targetAskInboxId =
-          targetWorkItem.active_ask?.inbox_item_id ?? null;
-        const targetPendingInboxIds = targetWorkItem.pending_inbox_ids;
-        const isInboxOwnedByTarget = (inb: InboxItem): boolean => {
-          if (inb.kind !== 'choice') return false;
-          if (targetAskInboxId && inb.id === targetAskInboxId) return true;
-          if (targetPendingInboxIds.includes(inb.id)) return true;
-          return extractLinkedWorkItemId(inb.payload) === itemId;
-        };
-
-        let inboxToResolve: InboxItem | null =
-          activeChoiceInbox && isInboxOwnedByTarget(activeChoiceInbox)
-            ? activeChoiceInbox
-            : null;
+          parsedSubmitTarget?.kind === 'inbox'
+            ? parsedSubmitTarget.inboxItemId
+            : (targetWorkItem?.active_ask?.inbox_item_id ?? null);
+        const targetPendingInboxIds = targetWorkItem?.pending_inbox_ids ?? [];
 
         setItemSubmitState(itemId, (prev) => ({
           ...prev,
@@ -1416,9 +1581,19 @@ function LiveDeckOverlaySession({
                   ? prev.answeredIds
                   : [...prev.answeredIds, itemId],
               }));
-              invalidateWorkItemQueries(queryClient, itemId);
+              const resolvedWorkItemId =
+                parseDeckTargetId(itemId)?.kind === 'work_item'
+                  ? itemId
+                  : effectiveWorkItemId;
+              if (resolvedWorkItemId) {
+                invalidateWorkItemQueries(queryClient, resolvedWorkItemId);
+              } else {
+                void queryClient.invalidateQueries({
+                  queryKey: workItemQueryKeys.all(),
+                });
+              }
               void queryClient.invalidateQueries({
-                queryKey: queryKeys.inbox(),
+                queryKey: ['inbox'],
               });
               return;
             }
@@ -1467,8 +1642,14 @@ function LiveDeckOverlaySession({
               ? prev.answeredIds
               : [...prev.answeredIds, itemId],
           }));
-          invalidateWorkItemQueries(queryClient, itemId);
-          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+          if (effectiveWorkItemId) {
+            invalidateWorkItemQueries(queryClient, effectiveWorkItemId);
+          } else {
+            void queryClient.invalidateQueries({
+              queryKey: workItemQueryKeys.all(),
+            });
+          }
+          void queryClient.invalidateQueries({ queryKey: ['inbox'] });
         } catch (err) {
           if (!mountedRef.current) return;
           if (isIdempotencyConflictError(err)) {
@@ -1495,8 +1676,18 @@ function LiveDeckOverlaySession({
                 ? prev.answeredIds
                 : [...prev.answeredIds, itemId],
             }));
-            void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
-            invalidateWorkItemQueries(queryClient, itemId);
+            void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+            const conflictWorkItemId =
+              parseDeckTargetId(itemId)?.kind === 'work_item'
+                ? itemId
+                : effectiveWorkItemId;
+            if (conflictWorkItemId) {
+              invalidateWorkItemQueries(queryClient, conflictWorkItemId);
+            } else {
+              void queryClient.invalidateQueries({
+                queryKey: workItemQueryKeys.all(),
+              });
+            }
             if (inboxToResolve) {
               void shell.api
                 .getInboxItem(inboxToResolve.id)
@@ -1528,6 +1719,8 @@ function LiveDeckOverlaySession({
       activeChoiceInbox,
       activeWorkItem,
       currentDeckItem?.question?.options,
+      directInboxItem,
+      effectiveWorkItemId,
       locale,
       persistCommentWithFallback,
       pick,
@@ -1535,6 +1728,155 @@ function LiveDeckOverlaySession({
       setItemSubmitState,
       shell,
       uploadingSlotByItem,
+    ],
+  );
+
+  // 5 类非 `choice` 阻塞卡（`cmd`/`bot_offer`/`soul_edit`/`memory_candidate`/`fail`）统一走标准 `decision` 决议
+  const handleInboxResolve = useCallback(
+    async (payload: DeckInboxResolutionPayload) => {
+      if (!shell || !currentItemId) return;
+      const targetId = currentItemId;
+      if (inFlightInboxResolveRef.current.has(targetId)) return;
+
+      const targetInbox =
+        directInboxItem?.id === payload.inboxItemId
+          ? directInboxItem
+          : (attention.pendingInbox.find((i) => i.id === payload.inboxItemId) ??
+            null);
+
+      inFlightInboxResolveRef.current.add(targetId);
+      setItemSubmitState(targetId, (prev) => ({
+        ...prev,
+        phase: 'submitting',
+        errorMessage: null,
+      }));
+
+      try {
+        const resolveBody: InboxResolveRequest = {
+          kind: payload.kind,
+          decision: payload.decision,
+          decided_via: 'app',
+          ...(payload.kind === 'cmd' ? { remember_scope: 'once' } : {}),
+          ...(targetInbox ? { expected_revision: targetInbox.revision } : {}),
+          ...(targetInbox?.args_hash
+            ? { expected_args_hash: targetInbox.args_hash }
+            : {}),
+          ...(payload.kind === 'memory_candidate' &&
+          payload.decision === 'edit_accept' &&
+          payload.editedBody !== undefined
+            ? { edited_body: payload.editedBody }
+            : {}),
+        };
+
+        await shell.resolveInboxItem(
+          payload.inboxItemId,
+          resolveBody,
+          createIdempotencyKey(),
+        );
+        if (!mountedRef.current) return;
+
+        const receiptLabel = (() => {
+          const isEn = locale === 'en';
+          switch (payload.decision) {
+            case 'allow':
+              return isEn ? 'Approved' : '已批准';
+            case 'deny':
+              return isEn ? 'Denied' : '已拒绝';
+            case 'dismiss':
+              return isEn ? 'Dismissed' : '已忽略';
+            case 'accept':
+              return isEn ? 'Promoted to memory' : '已晋升写入记忆';
+            case 'edit_accept':
+              return isEn ? 'Edited & promoted' : '已微调并晋升写入记忆';
+            case 'reject':
+              return isEn ? 'Ignored candidate' : '已忽略候选';
+            case 'retry':
+              return isEn ? 'Retry scheduled' : '已发起重试运行';
+            case 'mark_handled':
+            case 'ignore':
+              return isEn ? 'Acknowledged' : '已标记已知晓';
+            default:
+              return isEn ? 'Resolved' : '已处理';
+          }
+        })();
+
+        setItemSubmitState(targetId, (prev) => ({
+          ...prev,
+          phase: 'idle',
+          errorMessage: null,
+          resolvedAnswer: receiptLabel,
+        }));
+        setQueue((prev) => ({
+          ...prev,
+          answeredIds: prev.answeredIds.includes(targetId)
+            ? prev.answeredIds
+            : [...prev.answeredIds, targetId],
+        }));
+
+        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+        void queryClient.invalidateQueries({
+          queryKey: workItemQueryKeys.all(),
+        });
+        if (targetInbox?.bot_id) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botSoul(targetInbox.bot_id),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botMemory(targetInbox.bot_id),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botMemoryIndex(targetInbox.bot_id),
+          });
+        }
+        if (targetSessionId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.transcript(targetSessionId),
+          });
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (isDeckConflictError(err)) {
+          setItemSubmitState(targetId, (prev) => ({
+            ...prev,
+            phase: 'conflict',
+            errorMessage: null,
+            resolvedAnswer: pick({
+              zh: '已在其他设备完成处理',
+              en: 'Resolved elsewhere',
+            }),
+          }));
+          setQueue((prev) => ({
+            ...prev,
+            answeredIds: prev.answeredIds.includes(targetId)
+              ? prev.answeredIds
+              : [...prev.answeredIds, targetId],
+          }));
+          void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+          void queryClient.invalidateQueries({
+            queryKey: workItemQueryKeys.all(),
+          });
+          return;
+        }
+        setItemSubmitState(targetId, (prev) => ({
+          ...prev,
+          phase: 'error',
+          errorMessage: describeError(err, locale).text,
+        }));
+      } finally {
+        inFlightInboxResolveRef.current.delete(targetId);
+      }
+    },
+    [
+      attention.pendingInbox,
+      currentItemId,
+      directInboxItem,
+      locale,
+      pick,
+      queryClient,
+      setItemSubmitState,
+      shell,
+      targetSessionId,
     ],
   );
 
@@ -1602,7 +1944,7 @@ function LiveDeckOverlaySession({
           if (!mountedRef.current) return;
           setDrafts(removePersistedDeckDraft(itemId));
           invalidateWorkItemQueries(queryClient, itemId);
-          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+          void queryClient.invalidateQueries({ queryKey: ['inbox'] });
           toast.success(pick({ zh: '已删除任务', en: 'Task deleted' }));
 
           // 基于最新状态核对归属：若在途期间用户已切到另一张卡，仅摘除被删项而不误关/误切当前卡
@@ -1744,14 +2086,15 @@ function LiveDeckOverlaySession({
     [handleSelectItem, onClose, onNavigate],
   );
 
+  const activePrimaryQuery = directInboxId ? directInboxQuery : detailQuery;
   const isLoadingColdItem =
     Boolean(currentItemId) &&
     !currentDeckItem &&
-    !detailQuery.isError &&
-    (detailQuery.isPending || detailQuery.isFetching || !shell);
+    !activePrimaryQuery.isError &&
+    (activePrimaryQuery.isPending || activePrimaryQuery.isFetching || !shell);
   const loadErrorMessage =
-    Boolean(currentItemId) && !currentDeckItem && detailQuery.isError
-      ? describeError(detailQuery.error, locale).text
+    Boolean(currentItemId) && !currentDeckItem && activePrimaryQuery.isError
+      ? describeError(activePrimaryQuery.error, locale).text
       : null;
 
   const activeUploadingSlot =
@@ -1787,7 +2130,7 @@ function LiveDeckOverlaySession({
         loading={isLoadingColdItem}
         loadErrorMessage={loadErrorMessage}
         onRetryLoad={() => {
-          void detailQuery.refetch();
+          void activePrimaryQuery.refetch();
         }}
         queueIndex={
           isReviewingNonNeedsYouAlone
@@ -1814,15 +2157,27 @@ function LiveDeckOverlaySession({
         onNextItem={handleNextItem}
         onDecisionSubmit={handleDecisionSubmit}
         onDecisionRetry={handleDecisionSubmit}
+        onInboxResolve={handleInboxResolve}
+        inboxResolving={currentSubmitState?.phase === 'submitting'}
+        inboxErrorMessage={
+          directInboxItem && directInboxItem.kind !== 'choice'
+            ? (currentSubmitState?.errorMessage ?? null)
+            : null
+        }
+        inboxResolvedReceipt={
+          directInboxItem && directInboxItem.kind !== 'choice'
+            ? (currentSubmitState?.resolvedAnswer ?? null)
+            : null
+        }
         onAddDecisionAttachment={
-          shell
+          shell && (!directInboxId || effectiveWorkItemId)
             ? (itemId) => {
                 handleTriggerUpload(itemId, 'decision');
               }
             : undefined
         }
         onAddDecisionFiles={
-          shell
+          shell && (!directInboxId || effectiveWorkItemId)
             ? (itemId, files) => {
                 void uploadAttachmentFiles(itemId, 'decision', files);
               }

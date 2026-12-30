@@ -4,29 +4,87 @@ import { useMemo } from 'react';
 import { extractLinkedWorkItemId } from './choice';
 
 import { useShell, workItemQueryKeys } from '@/features/connection';
-import type { InboxItem, WorkItemView } from '@/lib/api';
+import type { InboxItem, InboxKind, WorkItemView } from '@/lib/api';
+import type { Locale } from '@/lib/i18n';
 
 /** 单页最大拉取条数（对齐服务端 `MaxItemsPageLimit = 200` 与 `ListInboxItems` 上限 200）。 */
 const ATTENTION_PAGE_LIMIT = 200;
 /** 游标分页安全上限（最多 25 页 = 5,000 条），防止异常游标死循环。 */
 const MAX_ATTENTION_PAGES = 25;
 
-/** 待办条目来源：`work_item` 为 `needs_you` 工作项（已吸收其关联 pending inbox），`inbox` 为独立待审批项。 */
+/** 待办条目来源：`work_item` 为单提问/开放式 `needs_you` 工作项，`inbox` 为 6 类独立或并发待拍板卡。 */
 export type AttentionItemKind = 'work_item' | 'inbox';
 
-/** 统一去重排序后的单条待人类处理（Needs you / Pending Inbox）记录。 */
+/** 全端 6 类统一人工阻塞分类（与服务端 `inbox_items.kind` 一一对齐）。 */
+export type AttentionInboxKind = InboxKind;
+
+/** 解析一叠目标 ID 指向的是工作项还是具体 Inbox 卡片。 */
+export type ParsedDeckTarget =
+  | { readonly kind: 'work_item'; readonly workItemId: string }
+  | { readonly kind: 'inbox'; readonly inboxItemId: string };
+
+const INBOX_TARGET_PREFIX = 'inbox:';
+const INBOX_ID_RE = /^inb[_-]/i;
+
+/** 将任意一叠目标 ID 解析为强类型目标（支持 `wi_*`、`inbox:<id>` 与 `inb_*`）。 */
+export function parseDeckTargetId(
+  raw: string | null | undefined,
+): ParsedDeckTarget | null {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return null;
+  if (trimmed.startsWith(INBOX_TARGET_PREFIX)) {
+    const inboxId = trimmed.slice(INBOX_TARGET_PREFIX.length).trim();
+    return inboxId ? { kind: 'inbox', inboxItemId: inboxId } : null;
+  }
+  if (INBOX_ID_RE.test(trimmed)) {
+    return { kind: 'inbox', inboxItemId: trimmed };
+  }
+  return { kind: 'work_item', workItemId: trimmed };
+}
+
+/** 构造指向指定 Inbox 卡片的一叠目标 ID。 */
+export function makeInboxDeckTargetId(inboxId: string): string {
+  return `${INBOX_TARGET_PREFIX}${inboxId}`;
+}
+
+/** 返回 6 类阻塞卡的双语短标签（供指挥舞台、`⌘K` 与全局一叠共用）。 */
+export function formatAttentionKindLabel(
+  kind: AttentionInboxKind,
+  locale: Locale,
+): string {
+  switch (kind) {
+    case 'choice':
+      return locale === 'en' ? 'Question' : '工作项提问';
+    case 'cmd':
+      return locale === 'en' ? 'Command' : '命令审批';
+    case 'bot_offer':
+      return locale === 'en' ? 'Bot offer' : '新建 Bot 提议';
+    case 'soul_edit':
+      return locale === 'en' ? 'SOUL update' : '人设更新提案';
+    case 'memory_candidate':
+      return locale === 'en' ? 'Memory' : '长期记忆晋升';
+    case 'fail':
+      return locale === 'en' ? 'Failure' : '执行异常确认';
+  }
+}
+
+/** 统一去重排序后的单条待人类处理（Needs you / Pending Inbox 6 类阻塞）记录。 */
 export interface AttentionItem {
   /** 全局稳定唯一键：`work_item:<workItemId>` 或 `inbox:<inboxId>`。 */
   id: string;
   /** 来源分类。 */
   kind: AttentionItemKind;
+  /** 对应的 6 类统一阻塞种类（开放式 `needs_you` 工作项归为 `'choice'`）。 */
+  inboxKind: AttentionInboxKind;
+  /** 打开全局一叠 `LiveDeckOverlay` 使用的规范目标 ID（工作项 ID 或 `inbox:<inboxId>`）。 */
+  deckTargetId: string;
   /** 归属 Bot ID。 */
   botId: string;
   /** 归属 Bot 显示名（来自 WorkItem 时可直接读取，否则为 `null`）。 */
   botName: string | null;
-  /** 关联会话 ID（若存在，用于精准跳转对话现场）。 */
+  /** 关联会话 ID（严格优先 `inbox_item.session_id`，空时回退 `work_item.session_id`）。 */
   sessionId: string | null;
-  /** 关联工作项 ID（若存在，作为去重锚点与右栏详情直达 ID）。 */
+  /** 关联工作项 ID（若存在，作为去重锚点与关联上下文 ID）。 */
   workItemId: string | null;
   /** 关联主待处理 Inbox ID（若存在）。 */
   inboxId: string | null;
@@ -42,6 +100,20 @@ export interface AttentionItem {
   inboxItem: InboxItem | null;
   /** 合并到本条待办下的全部 pending Inbox 快照（按 `created_at` 升序）。 */
   linkedInboxItems: readonly InboxItem[];
+}
+
+/** 从统一待办列表提取与全站计数 1:1 恒等的一叠锁序目标队列。 */
+export function buildAttentionDeckQueueOrder(
+  items: readonly Pick<AttentionItem, 'deckTargetId'>[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!item.deckTargetId || seen.has(item.deckTargetId)) continue;
+    seen.add(item.deckTargetId);
+    out.push(item.deckTargetId);
+  }
+  return out;
 }
 
 /** 按 Bot ID 聚合后的待办计数与有序列表（按等待时长从久到近排序）。 */
@@ -154,6 +226,9 @@ export function collectAttentionSessionIds(
     if (item.sessionId) {
       ids.add(item.sessionId);
     }
+    if (item.workItem?.session_id) {
+      ids.add(item.workItem.session_id);
+    }
     for (const linked of item.linkedInboxItems) {
       if (linked.session_id) {
         ids.add(linked.session_id);
@@ -187,17 +262,14 @@ function compareInboxByCreatedAsc(a: InboxItem, b: InboxItem): number {
   return a.id.localeCompare(b.id);
 }
 
-function selectPrimaryLinkedInbox(
-  linked: readonly InboxItem[],
-): InboxItem | null {
-  if (linked.length === 0) return null;
-  const sorted = [...linked].sort(compareInboxByCreatedAsc);
-  return sorted.find((entry) => entry.kind === 'choice') ?? sorted[0] ?? null;
-}
-
 /**
- * 纯函数聚合器：合并 `needs_you` 工作项与 `pending` Inbox，按 `item_id` 严格去重，
- * 严格按 `waiting_since ?? created_at` 升序排列，并按 `botId` 同步生成聚合桶。
+ * 纯函数聚合器：全量聚合 6 类 `pending` `inbox_items`（`choice` / `cmd` / `bot_offer` /
+ * `soul_edit` / `memory_candidate` / `fail`）与 `status === 'needs_you'` 工作项，
+ * 按 `work_item_id` 严格执行唯一归并不变量：
+ * - 单 `needs_you` 工作项含 0 或 1 条关联 `pending` `choice` 时归并为 1 张待拍板卡；
+ * - 同一 `WorkItem` 下存在 `k >= 2` 条并存 `pending` `choice` 时精确产出 `k` 张待拍板卡（绝不把 `WorkItem` 重复多算 1 次）；
+ * - 其余 5 类 `pending` Inbox（`cmd` / `bot_offer` / `soul_edit` / `memory_candidate` / `fail`）各自独立成卡；
+ * - 严格按 `waiting_since ?? created_at` 升序排列，并按 `botId` 同步生成聚合桶。
  */
 export function computeAttention({
   needsYouWorkItems,
@@ -217,7 +289,7 @@ export function computeAttention({
     }
   }
 
-  const linkedInboxByWorkItemId = new Map<string, InboxItem[]>();
+  const linkedChoicesByWorkItemId = new Map<string, InboxItem[]>();
   const standaloneInboxes: InboxItem[] = [];
   const seenInboxIds = new Set<string>();
 
@@ -234,10 +306,16 @@ export function computeAttention({
       workItemIdByInboxId.get(inbox.id) ??
       null;
 
-    if (matchedWorkItemId && workItemById.has(matchedWorkItemId)) {
-      const bucket = linkedInboxByWorkItemId.get(matchedWorkItemId) ?? [];
+    // 仅 `choice` 类型与 `needs_you` 工作项按 `work_item_id` 归并；
+    // 其余 5 类高危/治理/异常 Inbox 始终作为独立待拍板卡进入统一漏斗。
+    if (
+      inbox.kind === 'choice' &&
+      matchedWorkItemId &&
+      workItemById.has(matchedWorkItemId)
+    ) {
+      const bucket = linkedChoicesByWorkItemId.get(matchedWorkItemId) ?? [];
       bucket.push(inbox);
-      linkedInboxByWorkItemId.set(matchedWorkItemId, bucket);
+      linkedChoicesByWorkItemId.set(matchedWorkItemId, bucket);
     } else {
       standaloneInboxes.push(inbox);
     }
@@ -245,95 +323,110 @@ export function computeAttention({
 
   const items: AttentionItem[] = [];
 
-  // 1. 输出去重后的 `needs_you` 工作项（已吸收对应 pending choice/linked inbox）
+  // 1. 输出去重后的 `needs_you` 工作项及其关联 `pending` `choice`：
+  //    - 0 或 1 条 choice：按 work_item_id 归并为 1 张卡；
+  //    - >= 2 条并发 choice：按每条 choice 各出 1 张卡（绝不把 WorkItem 多算 1 次）。
   for (const wi of workItemById.values()) {
-    const linked = [...(linkedInboxByWorkItemId.get(wi.id) ?? [])].sort(
-      compareInboxByCreatedAsc,
-    );
-    const primaryInbox = selectPrimaryLinkedInbox(linked);
-    const title =
-      nonEmptyTrimmed(wi.title) ??
-      nonEmptyTrimmed(primaryInbox?.title) ??
-      nonEmptyTrimmed(primaryInbox?.summary) ??
-      '';
-    const summary =
-      nonEmptyTrimmed(primaryInbox?.summary) ??
-      nonEmptyTrimmed(wi.waiting_note) ??
-      nonEmptyTrimmed(wi.description) ??
-      '';
+    const linkedChoices = [
+      ...(linkedChoicesByWorkItemId.get(wi.id) ?? []),
+    ].sort(compareInboxByCreatedAsc);
 
-    items.push({
-      id: `work_item:${wi.id}`,
-      kind: 'work_item',
-      botId: wi.owner_bot_id,
-      botName: nonEmptyTrimmed(wi.owner_bot_name),
-      sessionId: wi.session_id ?? primaryInbox?.session_id ?? null,
-      workItemId: wi.id,
-      inboxId: primaryInbox?.id ?? wi.pending_inbox_ids[0] ?? null,
-      title,
-      summary,
-      waitingSince: resolveAttentionWaitingSince(wi),
-      workItem: wi,
-      inboxItem: primaryInbox,
-      linkedInboxItems: linked,
-    });
-  }
+    if (linkedChoices.length <= 1) {
+      const primaryInbox = linkedChoices[0] ?? null;
+      const title =
+        nonEmptyTrimmed(wi.title) ??
+        nonEmptyTrimmed(primaryInbox?.title) ??
+        nonEmptyTrimmed(primaryInbox?.summary) ??
+        '';
+      const summary =
+        nonEmptyTrimmed(primaryInbox?.summary) ??
+        nonEmptyTrimmed(wi.waiting_note) ??
+        nonEmptyTrimmed(wi.description) ??
+        '';
 
-  // 2. 输出未归属到 `needs_you` 工作项的独立 pending Inbox（命令授权、写文件、人工接力等）；
-  //    对指向同一 `item_id` 的多余未关联 `choice` inbox 同样按 `item_id` 去重。
-  const unattachedChoiceByWorkItemId = new Map<string, InboxItem[]>();
-  const directStandaloneInboxes: InboxItem[] = [];
+      items.push({
+        id: `work_item:${wi.id}`,
+        kind: 'work_item',
+        inboxKind: 'choice',
+        deckTargetId: wi.id,
+        botId: primaryInbox?.bot_id || wi.owner_bot_id,
+        botName:
+          primaryInbox?.bot_id && primaryInbox.bot_id !== wi.owner_bot_id
+            ? null
+            : nonEmptyTrimmed(wi.owner_bot_name),
+        // 严格优先 inbox_item.session_id，空时回退 work_item.session_id（根治 depth=2 错位）
+        sessionId: primaryInbox?.session_id ?? wi.session_id ?? null,
+        workItemId: wi.id,
+        inboxId: primaryInbox?.id ?? wi.pending_inbox_ids[0] ?? null,
+        title,
+        summary,
+        waitingSince: resolveAttentionWaitingSince(wi),
+        workItem: wi,
+        inboxItem: primaryInbox,
+        linkedInboxItems: linkedChoices,
+      });
+      continue;
+    }
 
-  for (const inbox of standaloneInboxes) {
-    const linkedId = extractLinkedWorkItemId(inbox.payload);
-    if (inbox.kind === 'choice' && linkedId) {
-      const group = unattachedChoiceByWorkItemId.get(linkedId) ?? [];
-      group.push(inbox);
-      unattachedChoiceByWorkItemId.set(linkedId, group);
-    } else {
-      directStandaloneInboxes.push(inbox);
+    for (const choice of linkedChoices) {
+      const title =
+        nonEmptyTrimmed(choice.title) ??
+        nonEmptyTrimmed(choice.summary) ??
+        nonEmptyTrimmed(wi.title) ??
+        '';
+      const summary =
+        nonEmptyTrimmed(choice.summary) ??
+        nonEmptyTrimmed(wi.waiting_note) ??
+        nonEmptyTrimmed(wi.description) ??
+        '';
+
+      items.push({
+        id: `inbox:${choice.id}`,
+        kind: 'inbox',
+        inboxKind: 'choice',
+        deckTargetId: makeInboxDeckTargetId(choice.id),
+        botId: choice.bot_id || wi.owner_bot_id,
+        botName:
+          choice.bot_id === wi.owner_bot_id
+            ? nonEmptyTrimmed(wi.owner_bot_name)
+            : null,
+        sessionId: choice.session_id ?? wi.session_id ?? null,
+        workItemId: wi.id,
+        inboxId: choice.id,
+        title,
+        summary,
+        waitingSince: choice.created_at,
+        workItem: wi,
+        inboxItem: choice,
+        linkedInboxItems: [choice],
+      });
     }
   }
 
-  for (const [linkedWorkItemId, group] of unattachedChoiceByWorkItemId) {
-    const sorted = [...group].sort(compareInboxByCreatedAsc);
-    const primary = sorted[0];
-    if (!primary) continue;
-    items.push({
-      id: `inbox:${primary.id}`,
-      kind: 'inbox',
-      botId: primary.bot_id,
-      botName: null,
-      sessionId: primary.session_id ?? null,
-      workItemId: linkedWorkItemId,
-      inboxId: primary.id,
-      title:
-        nonEmptyTrimmed(primary.title) ??
-        nonEmptyTrimmed(primary.summary) ??
-        '',
-      summary: nonEmptyTrimmed(primary.summary) ?? '',
-      waitingSince: primary.created_at,
-      workItem: null,
-      inboxItem: primary,
-      linkedInboxItems: sorted,
-    });
-  }
-
-  for (const inbox of directStandaloneInboxes) {
+  // 2. 输出全部独立或未归属到 `needs_you` 工作项的 6 类 pending Inbox（含已完成父任务下的并发子提问）。
+  for (const inbox of standaloneInboxes) {
     const linkedWorkItemId = extractLinkedWorkItemId(inbox.payload);
+    const linkedWorkItem = linkedWorkItemId
+      ? (workItemById.get(linkedWorkItemId) ?? null)
+      : null;
     items.push({
       id: `inbox:${inbox.id}`,
       kind: 'inbox',
+      inboxKind: inbox.kind,
+      deckTargetId: makeInboxDeckTargetId(inbox.id),
       botId: inbox.bot_id,
-      botName: null,
-      sessionId: inbox.session_id ?? null,
+      botName:
+        linkedWorkItem && linkedWorkItem.owner_bot_id === inbox.bot_id
+          ? nonEmptyTrimmed(linkedWorkItem.owner_bot_name)
+          : null,
+      sessionId: inbox.session_id ?? linkedWorkItem?.session_id ?? null,
       workItemId: linkedWorkItemId,
       inboxId: inbox.id,
       title:
         nonEmptyTrimmed(inbox.title) ?? nonEmptyTrimmed(inbox.summary) ?? '',
       summary: nonEmptyTrimmed(inbox.summary) ?? '',
       waitingSince: inbox.created_at,
-      workItem: null,
+      workItem: linkedWorkItem,
       inboxItem: inbox,
       linkedInboxItems: [inbox],
     });

@@ -4,7 +4,9 @@ import type { AttentionItem } from '../../model/use-attention';
 
 import {
   buildDecisionIdempotencyFingerprint,
+  buildDeckLineageText,
   buildLiveDeckItem,
+  buildLiveInboxDeckItem,
   isCommandApprovalInboxKind,
   isDeckConflictError,
   isIdempotencyConflictError,
@@ -16,6 +18,7 @@ import {
   mapWorkItemResources,
   removePersistedDeckDraft,
   resetPersistedDeckDrafts,
+  resolveDeckTargetSessionAndAnchor,
   savePersistedDeckDraft,
 } from './deck-live-helpers';
 import { createEmptyDeckDraft, readDeckDraft } from './deck-types';
@@ -102,24 +105,23 @@ function makeDetail(
 }
 
 describe('deck-live-helpers', () => {
-  it('maps PR snapshot, safe external URL, and swarm_id fallback chip cleanly', () => {
+  it('maps PR snapshot and safe external URL without leaking raw swarm ULID fallback chips', () => {
     const res = mapWorkItemResources(makeDetail(), 'zh-CN');
     expect(res.swarmLinks).toEqual([]);
-    expect(res.attachments).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'pr-418',
-          name: 'PR #418',
-          kind: 'pr',
-          statusLabel: 'CI ✓',
-          href: 'https://github.com/LunaY77/ello/pull/418',
-        }),
-        expect.objectContaining({
-          id: 'swarm-swm_01ABC',
-          kind: 'swarm',
-        }),
-      ]),
-    );
+    expect(res.attachments).toEqual([
+      expect.objectContaining({
+        id: 'pr-418',
+        name: 'PR #418',
+        kind: 'pr',
+        statusLabel: 'CI ✓',
+        href: 'https://github.com/LunaY77/ello/pull/418',
+      }),
+    ]);
+    expect(
+      res.attachments.some(
+        (att) => att.name.includes('swm_') || att.meta?.includes('stask_'),
+      ),
+    ).toBe(false);
 
     const basePr = makeDetail().github_pr_snapshot;
     if (!basePr) throw new Error('Expected seeded PR snapshot');
@@ -138,7 +140,7 @@ describe('deck-live-helpers', () => {
     ).toBe('Draft');
   });
 
-  it('identifies command/security inbox kinds and excludes cmd-only attention items from Deck queue', () => {
+  it('identifies command/security inbox kinds and projects all 6 blocking kinds into unified global Deck queue summaries', () => {
     expect(isCommandApprovalInboxKind('cmd')).toBe(true);
     expect(isCommandApprovalInboxKind('choice')).toBe(false);
 
@@ -150,8 +152,8 @@ describe('deck-live-helpers', () => {
       bot_id: BOT_ALPHA.id,
       session_id: 'sess_1',
       run_id: 'run_1',
-      title: 'bash',
-      summary: '',
+      title: 'Allow bash command',
+      summary: 'rm -rf ./dist',
       payload: {},
       resolution: null,
       created_at: '2026-12-22T08:00:00.000Z',
@@ -159,22 +161,87 @@ describe('deck-live-helpers', () => {
       expires_at: null,
       revision: 1,
     };
-    const cmdOnlyEntry: AttentionItem = {
-      id: 'att_cmd',
-      kind: 'work_item',
+    const cmdEntry: AttentionItem = {
+      id: 'inbox:inb_cmd_1',
+      kind: 'inbox',
+      inboxKind: 'cmd',
+      deckTargetId: 'inbox:inb_cmd_1',
       botId: BOT_ALPHA.id,
       botName: 'Dev Lead',
       sessionId: 'sess_1',
-      title: 'Run bash',
-      summary: '',
+      title: 'Allow bash command',
+      summary: 'rm -rf ./dist',
       waitingSince: '2026-12-22T08:00:00.000Z',
-      workItemId: 'wi_cmd',
+      workItemId: null,
       inboxId: cmdInbox.id,
-      workItem: makeDetail({ id: 'wi_cmd', active_ask: null }),
+      workItem: null,
       inboxItem: cmdInbox,
       linkedInboxItems: [cmdInbox],
     };
-    expect(mapAttentionItemToDeckSummary(cmdOnlyEntry, botsById)).toBeNull();
+    const summary = mapAttentionItemToDeckSummary(cmdEntry, botsById, 'zh-CN');
+    expect(summary).toMatchObject({
+      id: 'inbox:inb_cmd_1',
+      kind: 'inbox_item',
+      inboxKind: 'cmd',
+      internalRefId: 'inb_cmd_1',
+      status: 'needs_you',
+    });
+
+    // Right-pane session & anchor strictly prioritizes inboxItem.session_id + source_node_seq over workItem.session_id
+    const childInbox: InboxItem = {
+      ...cmdInbox,
+      id: 'inb_depth2',
+      kind: 'choice',
+      session_id: 'sess_depth2',
+      source_node_seq: 42,
+      run_id: 'run_depth2',
+    };
+    const parentWi = makeDetail({
+      id: 'wi_parent',
+      session_id: 'sess_parent',
+      source: {
+        session_id: 'sess_parent',
+        node_id: 'nd_parent',
+        seq: 5,
+        run_id: 'run_parent',
+        reachable: true,
+      },
+    });
+    const resolved = resolveDeckTargetSessionAndAnchor({
+      activeInboxItem: childInbox,
+      activeWorkItem: parentWi,
+      comments: [],
+    });
+    expect(resolved.sessionId).toBe('sess_depth2');
+    expect(resolved.anchor).toEqual({
+      sessionId: 'sess_depth2',
+      nodeId: 'seq-42',
+      seq: 42,
+      runId: 'run_depth2',
+      reachable: true,
+    });
+
+    // Human-readable lineage without ULIDs + buildLiveInboxDeckItem
+    expect(
+      buildDeckLineageText({
+        botName: '@reviewer',
+        originBotName: '@lead',
+        depth: 2,
+        locale: 'zh-CN',
+      }),
+    ).toBe('来自 reviewer · 委派自 lead（第 2 层）');
+
+    const inboxDeck = buildLiveInboxDeckItem({
+      targetId: 'inbox:inb_cmd_1',
+      inboxItem: cmdInbox,
+      botsById,
+      sourceExcerpt: null,
+      locale: 'zh-CN',
+      clockNow: Date.parse('2026-12-22T08:10:00.000Z'),
+    });
+    expect(inboxDeck.inboxKind).toBe('cmd');
+    expect(inboxDeck.internalRefId).toBe('inb_cmd_1');
+    expect(inboxDeck.lineageText).toBe('来自 Dev Lead');
   });
 
   it('maps session records to pure Deck transcript messages with folded process summary and clickable needs_you_anchor', () => {
@@ -677,6 +744,8 @@ describe('deck-live-helpers', () => {
     const summaryEntry: AttentionItem = {
       id: 'att_loc',
       kind: 'work_item',
+      inboxKind: 'choice',
+      deckTargetId: 'wi_att_loc',
       botId: BOT_ALPHA.id,
       botName: 'Dev Lead',
       sessionId: 'sess_1',

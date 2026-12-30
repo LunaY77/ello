@@ -496,7 +496,7 @@ describe('Chrome/AppShell', () => {
       'true',
     );
     expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
-      'All Bots',
+      'Command Stage',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
       'Lead',
@@ -932,7 +932,7 @@ describe('Chrome/AppShell', () => {
 
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*⌘⇧H/ }),
     ).toBeInTheDocument();
     await user.unhover(screen.getByTestId('chrome-zoom-all-bots'));
 
@@ -971,7 +971,7 @@ describe('Chrome/AppShell', () => {
 
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*⌘⇧H/ }),
     ).toBeInTheDocument();
     const tooltipKbd = document.querySelector(
       '[data-slot="chrome-tooltip-kbd"]',
@@ -1049,7 +1049,7 @@ describe('Chrome/AppShell', () => {
     );
     await user.hover(screen.getByTestId('chrome-zoom-all-bots'));
     expect(
-      await screen.findByRole('tooltip', { name: /所有 Bot.*Ctrl\+Shift\+H/ }),
+      await screen.findByRole('tooltip', { name: /全局舞台.*Ctrl\+Shift\+H/ }),
     ).toBeInTheDocument();
     await user.unhover(screen.getByTestId('chrome-zoom-all-bots'));
     await user.hover(screen.getByTestId('chrome-zoom-bot-sessions'));
@@ -1432,6 +1432,7 @@ describe('Chrome/AppShell', () => {
     const plusBtn = screen.getByTestId('chrome-new-session');
     expect(plusBtn).toHaveAttribute('data-action', 'new-tab');
     expect(plusBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+T');
+    expect(plusBtn).toHaveTextContent('分屏');
 
     await user.hover(plusBtn);
     expect(
@@ -1480,5 +1481,58 @@ describe('Chrome/AppShell', () => {
     expect(screen.getByTestId('chrome-connection-alert')).toHaveTextContent(
       '离线',
     );
+
+    // R1 P1-4: governance and bot-sessions pages hide both bare + and split button; / shows + 新建任务
+    const onNewTask = vi.fn();
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="all-bots"
+          onNewTask={onNewTask}
+          onNewTab={onNewTab}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('chrome-new-task')).toHaveTextContent('新建任务');
+    expect(screen.queryByTestId('chrome-new-session')).toBeNull();
+
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="global-page"
+          globalPage={{
+            id: 'automations',
+            title: { zh: '自动化', en: 'Automations' },
+          }}
+          onNewTab={onNewTab}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId('chrome-new-session')).toBeNull();
+    expect(screen.queryByTestId('chrome-new-task')).toBeNull();
+
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="bot-sessions"
+          activeBot={{ id: 'bot-1', name: '主控', sessionCount: 2 }}
+          onNewTab={onNewTab}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId('chrome-new-session')).toBeNull();
+    expect(screen.queryByTestId('chrome-new-task')).toBeNull();
   });
 });
