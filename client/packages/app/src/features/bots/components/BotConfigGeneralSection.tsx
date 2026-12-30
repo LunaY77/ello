@@ -25,6 +25,7 @@ import {
 } from '@/components/bot-avatar';
 import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { cn } from '@/utils/cn';
 
 const QUICK_AVATAR_PRESETS = BOT_AVATAR_PRESETS.slice(0, 4);
@@ -243,6 +244,7 @@ export function BotConfigGeneralSection({
     profile.name.replace(/^@+/, ''),
   );
 
+  const sectionRef = useRef<HTMLDivElement>(null);
   const avatarAnchorRef = useRef<HTMLDivElement>(null);
   const avatarBtnRef = useRef<HTMLButtonElement>(null);
   const folderAnchorRef = useRef<HTMLDivElement>(null);
@@ -281,9 +283,15 @@ export function BotConfigGeneralSection({
         setFolderPopOpen(false);
       }
     };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (isImeComposingKeyEvent(event)) return;
-      if (event.key === 'Escape' && !event.repeat) {
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [avatarPopOpen, folderPopOpen]);
+
+  useGlobalKeydown(
+    (event) => {
+      if (event.key === 'Escape') {
         event.preventDefault();
         if (avatarPopOpen) {
           setAvatarPopOpen(false);
@@ -294,14 +302,15 @@ export function BotConfigGeneralSection({
           folderTriggerRef.current?.focus();
         }
       }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [avatarPopOpen, folderPopOpen]);
+    },
+    {
+      enabled: avatarPopOpen || folderPopOpen,
+      target: 'document',
+      scopeRef: sectionRef,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const normalizedDraftName = formatPureBotName(nameDraft, '');
   const isNameEmpty = normalizedDraftName.length === 0;
@@ -342,6 +351,7 @@ export function BotConfigGeneralSection({
 
   return (
     <div
+      ref={sectionRef}
       id={sectionId}
       data-testid="bot-config-section-general"
       className={

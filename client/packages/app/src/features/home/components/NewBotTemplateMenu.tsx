@@ -8,7 +8,7 @@ import {
   NEW_BOT_TEMPLATE_LABELS,
 } from './new-bot-copy';
 
-import { HarnessIcon, resolveBotAvatarSrc } from '@/components/bot-avatar';
+import { HarnessIcon, sanitizeAvatarRef } from '@/components/bot-avatar';
 import {
   Popover,
   PopoverContent,
@@ -38,7 +38,7 @@ export function NewBotTemplateMenu({
   const { pick } = useI18n();
   const isCustomTemplate = template !== 'blank';
   const activeAvatarSrc = isCustomTemplate
-    ? resolveBotAvatarSrc(NEW_BOT_TEMPLATE_AVATARS[template])
+    ? sanitizeAvatarRef(NEW_BOT_TEMPLATE_AVATARS[template])
     : null;
 
   return (
@@ -93,7 +93,7 @@ export function NewBotTemplateMenu({
         >
           {BOT_TEMPLATES.map((tpl, idx) => {
             const selected = template === tpl.key;
-            const avatarSrc = resolveBotAvatarSrc(
+            const avatarSrc = sanitizeAvatarRef(
               NEW_BOT_TEMPLATE_AVATARS[tpl.key],
             );
             return (

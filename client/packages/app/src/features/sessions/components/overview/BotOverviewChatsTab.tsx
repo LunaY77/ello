@@ -57,7 +57,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
@@ -871,12 +870,6 @@ export function BotOverviewChatsTab({
   if (renameTarget !== null && effectiveRenameTarget === null) {
     setRenameTarget(null);
   }
-
-  const anyOverlayOpen =
-    effectiveFilterMenuOpen ||
-    effectiveActionMenuKey !== null ||
-    effectiveRenameTarget !== null;
-  useNativeBrowserOcclusion(anyOverlayOpen);
 
   const handleLoadEarlier = () => {
     setVisibleQuietLimit((prev) => prev + quietPageSize);

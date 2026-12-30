@@ -5,9 +5,13 @@ import { toast } from 'sonner';
 import { NEW_BOT_COPY } from './new-bot-copy';
 
 import {
+  AVATAR_ACCEPT_ATTR,
   BOT_AVATAR_PRESETS,
+  isAllowedAvatarMime,
+  MAX_AVATAR_BYTES,
   normalizeBotAvatarPresetKey,
   resolveBotAvatarWithFallback,
+  sanitizeAvatarRef,
 } from '@/components/bot-avatar';
 import {
   Popover,
@@ -16,8 +20,6 @@ import {
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
-
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 export interface NewBotIdentityStageProps {
   avatar: string | undefined;
@@ -66,15 +68,25 @@ export function NewBotIdentityStage({
 
   const handleFileChange = (file: File | undefined) => {
     if (!file) return;
+    if (!isAllowedAvatarMime(file.type)) {
+      toast.error(pick(NEW_BOT_COPY.avatarUnsupportedType));
+      return;
+    }
     if (file.size > MAX_AVATAR_BYTES) {
       toast.error(pick(NEW_BOT_COPY.avatarTooLarge));
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onAvatarChange(reader.result);
+      const safeUrl =
+        typeof reader.result === 'string'
+          ? sanitizeAvatarRef(reader.result)
+          : null;
+      if (safeUrl) {
+        onAvatarChange(safeUrl);
         onAvatarOpenChange(false);
+      } else {
+        toast.error(pick(NEW_BOT_COPY.avatarUnsupportedType));
       }
     };
     reader.readAsDataURL(file);
@@ -174,7 +186,7 @@ export function NewBotIdentityStage({
             <input
               ref={fileRef}
               type="file"
-              accept="image/*"
+              accept={AVATAR_ACCEPT_ATTR}
               className="hidden"
               onChange={(event) => {
                 handleFileChange(event.target.files?.[0]);

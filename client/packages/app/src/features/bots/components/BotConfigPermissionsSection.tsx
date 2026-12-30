@@ -11,10 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import {
-  getPrimaryPermissionSelection,
-  isImeComposingKeyEvent,
-} from './bot-config-helpers';
+import { getPrimaryPermissionSelection } from './bot-config-helpers';
 import type {
   BotConfigComputerTarget,
   BotConfigPrimaryPermissionMode,
@@ -27,6 +24,7 @@ import type {
 
 import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { cn } from '@/utils/cn';
 
 const POPOVER_SURFACE_CLASS =
@@ -79,21 +77,28 @@ export function BotConfigPermissionsSection({
         setWsPopOpen(false);
       }
     };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (isImeComposingKeyEvent(event)) return;
-      if (event.key === 'Escape' && !event.repeat) {
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [wsPopOpen]);
+
+  useGlobalKeydown(
+    (event) => {
+      if (event.key === 'Escape') {
         event.preventDefault();
         setWsPopOpen(false);
         wsTriggerRef.current?.focus();
       }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [wsPopOpen]);
+    },
+    {
+      enabled: wsPopOpen,
+      target: 'document',
+      scopeRef: wsAnchorRef,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const primaryPerm = getPrimaryPermissionSelection(
     profile.defaultPermissionMode,

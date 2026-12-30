@@ -61,7 +61,6 @@ import {
   type SideChatTurn,
 } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
   ApiError,
   createIdempotencyKey,
@@ -294,7 +293,6 @@ export function LiveSideQuestionPane({
   const [mergeBlockedReason, setMergeBlockedReason] =
     useState<SideQuestionMergeBlockReason | null>(null);
 
-  useNativeBrowserOcclusion(mergeModalOpen);
   const [lastPrompt, setLastPrompt] = useState('');
   const [effortByModel, setEffortByModel] = useState<
     Record<string, ReasoningEffort>

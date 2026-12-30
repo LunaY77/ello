@@ -23,6 +23,7 @@ import type {
   SessionThumbnailState,
 } from '../components/overview/bot-overview-types';
 
+import { sanitizeAvatarStorageRef } from '@/components/bot-avatar';
 import type { AttentionItem } from '@/features/approvals';
 import type {
   Bot,
@@ -33,74 +34,16 @@ import type {
 } from '@/lib/api';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
-const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
-const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
-const SAFE_RASTER_DATA_URL_RE =
-  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
-const SAFE_RELATIVE_RASTER_PATH_RE =
-  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
 
 /**
- * 清洗并验证 Bot `avatar_ref` 载荷，防御 SVG XSS、`javascript:` 与公网明文 HTTP 注入：
- * 仅放行受控预设键（`preset:*`）、安全位图 Base64 DataURL（png/jpeg/webp/gif）、
- * 无凭据的 `https://` 或本机回环 `http://` URL、以及安全站内位图相对路径。
+ * 清洗并验证 Bot `avatar_ref` 载荷，统一委托 `avatar-ref.ts` 白名单校验，
+ * 防御 SVG XSS、`javascript:`、`vbscript:`、三斜杠畸形 URL、含凭据 URL、
+ * 非回环明文 HTTP 与特殊字符上下文逃逸载荷。
  */
 export function sanitizeOverviewAvatarRef(
   avatarRef: string | null | undefined,
 ): string | null {
-  if (!avatarRef || hasControlChar(avatarRef)) return null;
-  const trimmed = avatarRef.trim();
-  if (!trimmed) return null;
-
-  if (PRESET_AVATAR_RE.test(trimmed)) {
-    return trimmed;
-  }
-
-  if (
-    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
-    SAFE_RASTER_DATA_URL_RE.test(trimmed)
-  ) {
-    return trimmed;
-  }
-
-  if (
-    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
-    !trimmed.includes('..') &&
-    !trimmed.includes('\\') &&
-    !trimmed.includes(':')
-  ) {
-    return trimmed;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) return null;
-    if (parsed.protocol === 'https:') {
-      return trimmed;
-    }
-    if (
-      parsed.protocol === 'http:' &&
-      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-    ) {
-      return trimmed;
-    }
-  } catch {
-    // 非法 URL 统一降级为 null，由渲染层回退至确定性内置预设头像
-  }
-
-  return null;
+  return sanitizeAvatarStorageRef(avatarRef);
 }
 
 function isPatchMap(

@@ -570,8 +570,17 @@ describe('bot-overview-mappers', () => {
       sanitizeOverviewAvatarRef('https://user:pass@cdn.example.com/a.png'),
     ).toBeNull();
     expect(sanitizeOverviewAvatarRef('//evil.example.com/a.png')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('https:///@evil.com/a.png')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('http:///localhost/a.png')).toBeNull();
+    expect(
+      sanitizeOverviewAvatarRef('https://@cdn.example.com/a.png'),
+    ).toBeNull();
+    expect(
+      sanitizeOverviewAvatarRef('https://example.com/a.png);background:red'),
+    ).toBeNull();
     expect(sanitizeOverviewAvatarRef('/avatars/../secret.png')).toBeNull();
     expect(sanitizeOverviewAvatarRef('preset:lead\n')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('PRESET:LEAD')).toBe('preset:lead');
 
     // 验证 mapBotToOverviewProfile 与 mapSessionsToThumbnails 同步清洗
     const unsafeBot = makeBot({

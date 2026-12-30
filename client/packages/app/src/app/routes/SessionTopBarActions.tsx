@@ -46,7 +46,6 @@ import {
   type SessionHandoverPayload,
 } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Session } from '@/lib/api';
 import { childStatus, harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
@@ -156,8 +155,6 @@ export function SessionTopBarActions({
       setBgProcessesOpen(false);
     }
   }, [backgroundProcesses.length, bgProcessesOpen]);
-
-  useNativeBrowserOcclusion(bgProcessesOpen);
 
   if (backgroundProcesses.length === 0) {
     return null;
@@ -548,10 +545,6 @@ export function SessionActionDialogs({
   const [handingOff, setHandingOff] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
-  useNativeBrowserOcclusion(
-    Boolean(session) && (renameOpen || handoverOpen || stopChildOpen),
-  );
-
   // 当会话被切换清空为 null 时同步复位弹窗态，避免后续切回会话误弹并确保遮罩计数严格对称
   useEffect(() => {
     if (session) return;
@@ -775,8 +768,6 @@ export function PendingCloseTerminalDialog({
   onTerminateAndClose,
 }: PendingCloseTerminalDialogProps) {
   const { pick } = useI18n();
-
-  useNativeBrowserOcclusion(pendingCloseTerminal !== null);
 
   const terminalMetaSummary = pendingCloseTerminal
     ? formatProcessMetaTail(

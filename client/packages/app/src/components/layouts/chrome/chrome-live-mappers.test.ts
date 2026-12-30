@@ -459,8 +459,17 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     expect(sanitizeChromeAvatarRef('/assets/../secret.png')).toBeNull();
     expect(sanitizeChromeAvatarRef('/assets/xss.svg')).toBeNull();
     expect(sanitizeChromeAvatarRef('//evil.example/avatar.png')).toBeNull();
-    expect(sanitizeChromeAvatarRef('preset:lead\n')).toBe('preset:lead');
+    expect(sanitizeChromeAvatarRef('https:///@evil.com/a.png')).toBeNull();
+    expect(sanitizeChromeAvatarRef('http:///localhost/a.png')).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef('https://@cdn.example.com/a.png'),
+    ).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef('https://example.com/a.png);background:red'),
+    ).toBeNull();
+    expect(sanitizeChromeAvatarRef('preset:lead\n')).toBeNull();
     expect(sanitizeChromeAvatarRef('preset:le\x00ad')).toBeNull();
+    expect(sanitizeChromeAvatarRef('PRESET:LEAD')).toBe('preset:lead');
 
     // Verify all 6 mapper sites sanitize untrusted bot.avatar_ref to null
     const maliciousBot = buildBot({

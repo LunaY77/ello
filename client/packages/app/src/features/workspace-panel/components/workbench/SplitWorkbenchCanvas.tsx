@@ -90,6 +90,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac as detectIsMac } from '@/lib/platform';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import { getOverlaysActions } from '@/store/overlays';
 import {
   DEFAULT_SPLIT_RATIO,
@@ -1210,6 +1211,9 @@ export function SplitWorkbenchCanvas({
   const occlusionHeldRef = useRef(false);
   const activeSplitResizeCleanupRef = useRef<(() => void) | null>(null);
   const activeTabDragCleanupRef = useRef<(() => void) | null>(null);
+  const activeTabDragKeyDownRef = useRef<
+    ((event: KeyboardEvent) => void) | null
+  >(null);
   const suppressClickAfterDragRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
   const pendingPostEscSuppressCleanupRef = useRef<(() => void) | null>(null);
@@ -1281,6 +1285,7 @@ export function SplitWorkbenchCanvas({
   const clearActiveDrag = useCallback(() => {
     const cleanup = activeTabDragCleanupRef.current;
     activeTabDragCleanupRef.current = null;
+    activeTabDragKeyDownRef.current = null;
     cleanup?.();
     dragActiveRef.current = false;
     syncNativeOcclusion();
@@ -1698,9 +1703,8 @@ export function SplitWorkbenchCanvas({
   }, [dragState, effectiveLayout, clearActiveDrag]);
 
   // 全局 `Esc` 还原放大单格或关闭窄屏旁栏覆盖（完整守卫浮层 / inert / 输入控件 / 终端 / IME / 修饰键）。
-  useEffect(() => {
-    if (!effectiveMaximizedGroupId && !showNarrowOverlay) return;
-    const onKeyDown = (event: KeyboardEvent) => {
+  useGlobalKeydown(
+    (event) => {
       if (!shouldHandleWorkbenchEscape(event, canvasRef.current)) return;
       if (effectiveMaximizedGroupId) {
         event.preventDefault();
@@ -1709,17 +1713,25 @@ export function SplitWorkbenchCanvas({
         event.preventDefault();
         setNarrowOverlayDismissed(true);
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [
-    effectiveMaximizedGroupId,
-    setMaximizedGroupId,
-    setNarrowOverlayDismissed,
-    showNarrowOverlay,
-  ]);
+    },
+    {
+      enabled: Boolean(effectiveMaximizedGroupId || showNarrowOverlay),
+      scopeRef: canvasRef,
+    },
+  );
+
+  // 指针拖拽分屏标签期间捕获 `Esc` 即刻中止拖拽。
+  useGlobalKeydown(
+    (event) => {
+      activeTabDragKeyDownRef.current?.(event);
+    },
+    {
+      capture: true,
+      scopeRef: canvasRef,
+      allowInEditable: true,
+      allowWhenModalOpen: true,
+    },
+  );
 
   const registerSlot = useCallback(
     (slotId: string, element: HTMLDivElement | null) => {
@@ -2340,7 +2352,9 @@ export function SplitWorkbenchCanvas({
         window.removeEventListener('pointercancel', handlePointerCancel);
         window.removeEventListener('blur', handleCancelDrag);
         window.removeEventListener('contextmenu', handleCancelDrag, true);
-        window.removeEventListener('keydown', handleDragKeyDown, true);
+        if (activeTabDragKeyDownRef.current === handleDragKeyDown) {
+          activeTabDragKeyDownRef.current = null;
+        }
         if (dragStarted) {
           // 拖拽结束时再置位 click 抑制：普通松手在下一宏任务复位，按 Esc 取消时持续守卫至按键松开后再复位，
           // 避免耗时超过 4ms 的拖拽或按 Esc 后在原标签松手误触发 handleSelectTab。
@@ -2432,12 +2446,12 @@ export function SplitWorkbenchCanvas({
       };
 
       activeTabDragCleanupRef.current = cleanupListeners;
+      activeTabDragKeyDownRef.current = handleDragKeyDown;
       window.addEventListener('pointermove', handlePointerMove);
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerCancel);
       window.addEventListener('blur', handleCancelDrag);
       window.addEventListener('contextmenu', handleCancelDrag, true);
-      window.addEventListener('keydown', handleDragKeyDown, true);
     },
     [
       armSuppressClickAfterDrag,

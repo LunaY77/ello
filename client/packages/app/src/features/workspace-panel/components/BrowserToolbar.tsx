@@ -32,7 +32,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 export interface BrowserToolbarProps {
@@ -132,9 +131,6 @@ export function BrowserToolbar({
   const inputId = useId();
   const errorId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
-
-  // 工具栏更多菜单展开期间对称避让原生浏览器 WebContentsView
-  useNativeBrowserOcclusion(menuOpen);
 
   const handleMenuOpenChange = (nextOpen: boolean) => {
     setMenuOpen(nextOpen);

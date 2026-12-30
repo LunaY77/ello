@@ -9,7 +9,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
   HOST_HEALTHZ_TIMEOUT_MS,
   probeHostHealthz,
@@ -71,8 +70,6 @@ export function HostSwitcher({
   const [probedStatusById, setProbedStatusById] = useState<
     Readonly<Record<string, HostVisualStatus>>
   >({});
-
-  useNativeBrowserOcclusion(open);
 
   const profiles = useMemo<readonly SavedHostProfile[]>(() => {
     if (profilesOverride) return profilesOverride;

@@ -96,6 +96,10 @@ export const NEW_BOT_COPY = {
     zh: '头像文件不能超过 2 MB',
     en: 'Avatar image must be 2 MB or smaller',
   },
+  avatarUnsupportedType: {
+    zh: '仅支持 PNG、JPEG、WebP 或 GIF 位图头像',
+    en: 'Only PNG, JPEG, WebP, or GIF avatar images are supported',
+  },
   nameLabel: { zh: '名称', en: 'Name' },
   namePlaceholder: {
     zh: '输入 Bot 名称，例如 代码架构师',

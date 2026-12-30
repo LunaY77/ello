@@ -40,9 +40,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { useShell, type ConnectionSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { describeError } from '@/lib/errors';
-import { isImeComposingKeyEvent } from '@/lib/keymap';
+import { useGlobalKeydown } from '@/lib/shortcuts/use-global-keydown';
 import {
   useDeckOverlay,
   useDialog,
@@ -169,8 +168,6 @@ function FolderNameDialog({
       submittingRef.current = false;
     };
   }, []);
-
-  useNativeBrowserOcclusion(open);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (submittingRef.current || submitting) return;
@@ -327,14 +324,6 @@ function FolderNameDialog({
   );
 }
 
-const OPEN_OVERLAY_DOM_SELECTOR =
-  '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [aria-modal="true"]:not([data-state="closed"])';
-
-function hasOpenDomOverlay(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(document.querySelector(OPEN_OVERLAY_DOM_SELECTOR));
-}
-
 function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
   if (!el) return false;
   if (
@@ -458,20 +447,8 @@ export function LiveAllBotsCanvas({
   } = live;
 
   // 浏览态无修饰键 ↑ / ↓（及 j / k）漫游焦点 Bot；Enter 进入当前焦点 Bot；Esc 清除焦点（⌘↑/⌘↓ 归属全局三层变焦）
-  useEffect(() => {
-    if (liveStatus !== 'ready' || liveTotalBotCount === 0) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.repeat ||
-        isImeComposingKeyEvent(event) ||
-        event.defaultPrevented ||
-        hasOpenOverlayState ||
-        hasOpenDomOverlay()
-      ) {
-        return;
-      }
-
+  useGlobalKeydown(
+    (event) => {
       const noModifier =
         !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
 
@@ -482,10 +459,7 @@ export function LiveAllBotsCanvas({
           event.key === 'j' ||
           event.key === 'k')
       ) {
-        if (
-          isEditableOrTerminalTarget(event.target) ||
-          visibleOrderedBotIds.length === 0
-        ) {
+        if (visibleOrderedBotIds.length === 0) {
           return;
         }
         event.preventDefault();
@@ -515,22 +489,12 @@ export function LiveAllBotsCanvas({
       ) {
         setFocusedBotId(null);
       }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [
-    focusedBotId,
-    hasOpenOverlayState,
-    liveStatus,
-    liveTotalBotCount,
-    openFocusedBot,
-    setFocusedBotId,
-    stepFocus,
-    visibleOrderedBotIds.length,
-  ]);
+    },
+    {
+      enabled:
+        liveStatus === 'ready' && liveTotalBotCount > 0 && !hasOpenOverlayState,
+    },
+  );
 
   if (live.status === 'loading') {
     return <LiveAllBotsLoadingSkeleton className={className} />;

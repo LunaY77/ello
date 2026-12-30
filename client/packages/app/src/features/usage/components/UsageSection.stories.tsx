@@ -67,7 +67,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { HarnessId } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
@@ -126,8 +125,6 @@ function UsageSettingsPreviewShell({
   const [uncontrolledTab, setUncontrolledTab] =
     useState<SettingsTabId>(defaultActiveTab);
   const [compactMenuOpen, setCompactMenuOpen] = useState(false);
-
-  useNativeBrowserOcclusion(compactMenuOpen);
 
   const activeTab = controlledActiveTab ?? uncontrolledTab;
 

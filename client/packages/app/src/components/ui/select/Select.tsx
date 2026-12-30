@@ -2,12 +2,50 @@ import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { Select as SelectPrimitive } from 'radix-ui';
 import * as React from 'react';
 
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
+/**
+ * 共享 Radix `Select` 根原语：
+ * 内置受控（`open`）与非受控（`defaultOpen` + `onOpenChange`）Electron 原生浏览器视口遮挡同步，
+ * 关闭或组件卸载时严格平衡归零；可通过 `occludeNativeBrowser={false}` 显式退出。
+ */
 function Select({
+  open,
+  defaultOpen,
+  onOpenChange,
+  occludeNativeBrowser = true,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  return <SelectPrimitive.Root data-slot="select" {...props} />;
+}: React.ComponentProps<typeof SelectPrimitive.Root> & {
+  occludeNativeBrowser?: boolean;
+}) {
+  const isControlled = open !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(
+    defaultOpen ?? false,
+  );
+  const isOpen = isControlled ? open : uncontrolledOpen;
+
+  useNativeBrowserOcclusion(isOpen && occludeNativeBrowser);
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!isControlled) {
+        setUncontrolledOpen(nextOpen);
+      }
+      onOpenChange?.(nextOpen);
+    },
+    [isControlled, onOpenChange],
+  );
+
+  return (
+    <SelectPrimitive.Root
+      data-slot="select"
+      open={open}
+      defaultOpen={defaultOpen}
+      onOpenChange={handleOpenChange}
+      {...props}
+    />
+  );
 }
 
 function SelectGroup({

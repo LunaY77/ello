@@ -29,7 +29,6 @@ import {
 } from '@/components/ui/tooltip';
 import { isImeComposingEvent } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 /** 全站统一的静冷蓝运行呼吸圆点（`prefers-reduced-motion: reduce` 下自动停止呼吸动画）。 */
@@ -117,9 +116,6 @@ export function MissionControlFilterBar({
   const localSearchRef = useRef<HTMLInputElement>(null);
   const resolvedSearchRef = searchInputRef ?? localSearchRef;
   const popoverSearchRef = useRef<HTMLInputElement>(null);
-
-  // Electron 原生 WebContentsView 遮挡协议：仅在下拉 Popover 真正开启时 +1，关闭或卸载对称归零
-  useNativeBrowserOcclusion(pickerOpen);
 
   const selectedSet = useMemo(() => new Set(selectedBotIds), [selectedBotIds]);
 
