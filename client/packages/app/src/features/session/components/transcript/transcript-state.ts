@@ -370,3 +370,55 @@ export function resolveAuthRequiredFailure(
     reason: latestAuthStreamError.message || null,
   };
 }
+
+const AWAITING_COMMAND_ARG_KEYS = [
+  'command',
+  'cmd',
+  'script',
+  'file_path',
+  'path',
+  'url',
+  'query',
+  'task',
+  'text',
+] as const;
+
+/**
+ * 提取挂起审批工具的单行干净摘要：
+ * - 当 `args` 为 JSON 对象字符串时先 `JSON.parse` 还原转义字符，再按优先键提取真实命令/路径；
+ * - 非 JSON 纯字符串安全压缩空白后回退原串，避免界面裸露 `{"command":...}` 与 `\"` 转义符。
+ */
+export function formatAwaitingCommandSummary(
+  tool: string,
+  args: unknown,
+): string {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof args === 'string') {
+    const trimmed = args.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          obj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // 非合法 JSON 字符串时按普通命令文本安全回退
+      }
+    }
+    if (!obj) {
+      const cleaned = trimmed.replace(/\s+/g, ' ');
+      if (cleaned) return cleaned;
+    }
+  } else if (args && typeof args === 'object' && !Array.isArray(args)) {
+    obj = args as Record<string, unknown>;
+  }
+  if (obj) {
+    for (const key of AWAITING_COMMAND_ARG_KEYS) {
+      const value = obj[key];
+      if (typeof value === 'string' && value.trim()) {
+        return value.replace(/\s+/g, ' ').trim();
+      }
+    }
+  }
+  return tool;
+}

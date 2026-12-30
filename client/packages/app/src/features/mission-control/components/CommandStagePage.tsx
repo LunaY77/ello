@@ -23,6 +23,7 @@ import {
 import { BotAvatar } from '@/components/bot-avatar';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
+import { InlineCodeText } from '@/components/ui/inline-code-text';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
@@ -371,7 +372,7 @@ export function CommandStagePage({
                       </span>
 
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                        {entry.title}
+                        <InlineCodeText text={entry.title} codeSize="xs" />
                       </span>
 
                       <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground md:inline-flex">
@@ -387,7 +388,7 @@ export function CommandStagePage({
                         </span>
                       </span>
 
-                      <span className="min-w-14 shrink-0 text-right text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                      <span className="min-w-14 shrink-0 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                         {entry.timeLabel}
                       </span>
 

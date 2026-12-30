@@ -352,8 +352,8 @@ func TestBotAndGitHubSubcommands(t *testing.T) {
 	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--engine", "native"}, nil); err != nil {
 		t.Fatalf("bot create --offer failed: %v", err)
 	}
-	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) {
-		t.Fatalf("unexpected bot create --offer request: %+v", req)
+	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) || !strings.Contains(req.Body, `"default_permission_mode":"inherit"`) {
+		t.Fatalf("unexpected bot create --offer request (want default_permission_mode=inherit): %+v", req)
 	}
 
 	// GitHub subcommands over unified /v1/github/*.

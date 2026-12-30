@@ -182,7 +182,7 @@ function TranscriptMessageRow({
             className="size-1.5 shrink-0 rounded-full bg-warning-dot"
           />
           <span className="shrink-0 font-medium whitespace-nowrap text-warning">
-            {pick({ zh: '等你处理', en: 'Needs you' })}
+            {pick({ zh: '等你拍板', en: 'Needs you' })}
           </span>
           <span className="min-w-0 flex-1 truncate">{message.content}</span>
           {message.timestampLabel && (

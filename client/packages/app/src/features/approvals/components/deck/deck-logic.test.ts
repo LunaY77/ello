@@ -291,7 +291,7 @@ describe('Approvals/Deck pure queue, draft, and anchor logic', () => {
     expect(toBotItemIconStatus('cancelled')).toBe('canceled');
     expect(toBotItemIconStatus('needs_you')).toBe('needs_you');
 
-    expect(formatDeckStatusLabel('needs_you', 'zh-CN')).toBe('等你处理');
+    expect(formatDeckStatusLabel('needs_you', 'zh-CN')).toBe('等你拍板');
     expect(formatDeckStatusLabel('needs_you', 'en')).toBe('Needs you');
     expect(formatDeckStatusLabel('in_progress', 'zh-CN')).toBe('进行中');
     expect(formatDeckStatusLabel('in_progress', 'en')).toBe('In progress');

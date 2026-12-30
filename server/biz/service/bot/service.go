@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"gorm.io/gen/field"
@@ -29,6 +30,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -59,6 +61,7 @@ type Service struct {
 	waiters            *inbox.AskWaiterRegistry
 	runCanceller       RunCanceller
 	sessionInvalidator func(botID string)
+	modelNormalizer    ModelNormalizer
 	logger             *slog.Logger
 }
 
@@ -123,6 +126,52 @@ func (s *Service) SetSessionInvalidator(fn func(botID string)) {
 	}
 }
 
+// SetModelNormalizer attaches a control-plane model normalizer & pool validator
+// invoked on write paths (Create, Update, and Offer creation) before SQLite WriteTx.
+func (s *Service) SetModelNormalizer(fn ModelNormalizer) {
+	if s != nil {
+		s.modelNormalizer = fn
+	}
+}
+
+func (s *Service) normalizeHarnessModel(
+	ctx context.Context,
+	harnessID, rawModel, effort string,
+	effortExplicit bool,
+) (NormalizedModelSelection, error) {
+	trimmedModel := strings.TrimSpace(rawModel)
+	trimmedEffort := strings.ToLower(strings.TrimSpace(effort))
+	if trimmedModel == "" {
+		return NormalizedModelSelection{Effort: trimmedEffort}, nil
+	}
+	if s != nil && s.modelNormalizer != nil {
+		return s.modelNormalizer(ctx, harnessID, trimmedModel, trimmedEffort, effortExplicit)
+	}
+	if sse.NormalizeHarnessID(harnessID) == sse.HarnessAgy {
+		return foldAGYModelSuffixFallback(trimmedModel, trimmedEffort, effortExplicit), nil
+	}
+	return NormalizedModelSelection{Model: trimmedModel, Effort: trimmedEffort}, nil
+}
+
+func foldAGYModelSuffixFallback(rawModel, effort string, effortExplicit bool) NormalizedModelSelection {
+	idx := strings.LastIndexByte(rawModel, '-')
+	if idx > 0 && idx < len(rawModel)-1 {
+		suffix := strings.ToLower(strings.TrimSpace(rawModel[idx+1:]))
+		switch suffix {
+		case "low", "medium", "high", "xhigh":
+			base := strings.TrimSpace(rawModel[:idx])
+			if base != "" {
+				eff := suffix
+				if effortExplicit && effort != "" {
+					eff = effort
+				}
+				return NormalizedModelSelection{Model: base, Effort: eff, Folded: true}
+			}
+		}
+	}
+	return NormalizedModelSelection{Model: rawModel, Effort: effort}
+}
+
 func (s *Service) invalidateBotSessions(botID string) {
 	if s != nil && s.sessionInvalidator != nil && strings.TrimSpace(botID) != "" {
 		s.sessionInvalidator(botID)
@@ -171,6 +220,28 @@ func (s *Service) PrepareBotForTx(ctx context.Context, in CreateBotInput) (*Prep
 	defaults, err := normalizeCreateDefaults(in)
 	if err != nil {
 		return nil, err
+	}
+	effortExplicit := strings.TrimSpace(in.DefaultEffort) != ""
+	if sse.NormalizeHarnessID(defaults.harnessID) == sse.HarnessAgy {
+		if in.DefaultModel != nil && strings.TrimSpace(*in.DefaultModel) != "" {
+			resolved, mErr := s.normalizeHarnessModel(ctx, defaults.harnessID, *in.DefaultModel, in.DefaultEffort, effortExplicit)
+			if mErr != nil {
+				return nil, mErr
+			}
+			mCopy := resolved.Model
+			in.DefaultModel = &mCopy
+			if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+				defaults.effort = resolved.Effort
+			}
+		}
+		if in.FallbackModel != nil && strings.TrimSpace(*in.FallbackModel) != "" {
+			resolved, mErr := s.normalizeHarnessModel(ctx, defaults.harnessID, *in.FallbackModel, "", false)
+			if mErr != nil {
+				return nil, mErr
+			}
+			fbCopy := resolved.Model
+			in.FallbackModel = &fbCopy
+		}
 	}
 	uniqueProjects := dedupeIDs(in.ProjectIDs)
 
@@ -240,6 +311,14 @@ func (s *Service) InsertPreparedBotInTx(
 	if now != "" {
 		row.CreatedAt = now
 		row.UpdatedAt = now
+	}
+	if row.FolderID != nil && strings.TrimSpace(*row.FolderID) != "" && row.FolderPosition <= 0 {
+		nextPos, posErr := nextFolderPositionInTx(ctx, tx, strings.TrimSpace(*row.FolderID))
+		if posErr != nil {
+			return nil, posErr
+		}
+		row.FolderPosition = nextPos
+		prep.Row.FolderPosition = nextPos
 	}
 	if err := tx.Bot.WithContext(ctx).Create(&row); err != nil {
 		return nil, mapBotWriteError(err, row.Name, prep.FolderID)
@@ -363,9 +442,25 @@ func (s *Service) GetDetail(ctx context.Context, botID string) (*DetailView, err
 // List returns a cursor-paginated page of Bots with batched runtime hydration.
 func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error) {
 	limit := page.ClampLimit(opts.Limit, 50, 200)
-	curCreatedAt, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
-	if err != nil {
-		return nil, err
+	var (
+		curFolderPos int64
+		curCreatedAt string
+		curID        string
+		hasCursor    bool
+	)
+	if opts.Cursor != "" {
+		parts, err := page.DecodeCursor(opts.Cursor, 3)
+		if err != nil {
+			return nil, err
+		}
+		pos, pErr := strconv.ParseInt(parts[0], 10, 64)
+		if pErr != nil || pos < 0 {
+			return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
+		}
+		curFolderPos = pos
+		curCreatedAt = parts[1]
+		curID = parts[2]
+		hasCursor = true
 	}
 	includePaused := true
 	if opts.IncludePaused != nil {
@@ -383,10 +478,13 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 		db = db.Where("folder_id = ?", strings.TrimSpace(*opts.FolderID))
 	}
 	if hasCursor {
-		db = db.Where("(created_at > ?) OR (created_at = ? AND id > ?)", curCreatedAt, curCreatedAt, curID)
+		db = db.Where(
+			"(folder_position > ?) OR (folder_position = ? AND created_at > ?) OR (folder_position = ? AND created_at = ? AND id > ?)",
+			curFolderPos, curFolderPos, curCreatedAt, curFolderPos, curCreatedAt, curID,
+		)
 	}
 	var rows []*model.Bot
-	if err := db.Order("created_at ASC, id ASC").Limit(limit + 1).Find(&rows).Error; err != nil {
+	if err := db.Order("folder_position ASC, created_at ASC, id ASC").Limit(limit + 1).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list bots: %w", err)
 	}
 
@@ -401,7 +499,7 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		encoded := page.EncodeCursor(last.CreatedAt, last.ID)
+		encoded := page.EncodeCursor(strconv.FormatInt(last.FolderPosition, 10), last.CreatedAt, last.ID)
 		nextCursor = &encoded
 	}
 	return &Page{
@@ -419,6 +517,59 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 	plan, newName, err := buildBotUpdatePlan(in)
 	if err != nil {
 		return nil, err
+	}
+	preExisting, err := s.getBotRow(ctx, botID)
+	if err != nil {
+		return nil, err
+	}
+	effectiveHarness := preExisting.DefaultHarnessID
+	if in.DefaultHarnessID != nil && strings.TrimSpace(*in.DefaultHarnessID) != "" {
+		effectiveHarness = strings.TrimSpace(*in.DefaultHarnessID)
+	}
+	if sse.NormalizeHarnessID(effectiveHarness) == sse.HarnessAgy {
+		effortExplicit := in.DefaultEffort != nil && strings.TrimSpace(*in.DefaultEffort) != ""
+		effortVal := ""
+		if effortExplicit {
+			effortVal = strings.TrimSpace(*in.DefaultEffort)
+		}
+		if plan.setDefaultModel && plan.defaultModel != nil && strings.TrimSpace(*plan.defaultModel) != "" {
+			resolved, mErr := s.normalizeHarnessModel(ctx, effectiveHarness, *plan.defaultModel, effortVal, effortExplicit)
+			if mErr != nil {
+				return nil, mErr
+			}
+			mCopy := resolved.Model
+			plan.defaultModel = &mCopy
+			if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+				effCopy := resolved.Effort
+				plan.defaultEffort = &effCopy
+			}
+		} else if !plan.setDefaultModel &&
+			in.DefaultHarnessID != nil &&
+			sse.NormalizeHarnessID(preExisting.DefaultHarnessID) != sse.HarnessAgy &&
+			preExisting.DefaultModel != nil &&
+			strings.TrimSpace(*preExisting.DefaultModel) != "" {
+			resolved, mErr := s.normalizeHarnessModel(ctx, effectiveHarness, *preExisting.DefaultModel, effortVal, effortExplicit)
+			if mErr != nil {
+				return nil, mErr
+			}
+			if resolved.Model != strings.TrimSpace(*preExisting.DefaultModel) {
+				mCopy := resolved.Model
+				plan.setDefaultModel = true
+				plan.defaultModel = &mCopy
+			}
+			if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+				effCopy := resolved.Effort
+				plan.defaultEffort = &effCopy
+			}
+		}
+		if plan.setFallbackModel && plan.fallbackModel != nil && strings.TrimSpace(*plan.fallbackModel) != "" {
+			resolved, mErr := s.normalizeHarnessModel(ctx, effectiveHarness, *plan.fallbackModel, "", false)
+			if mErr != nil {
+				return nil, mErr
+			}
+			fbCopy := resolved.Model
+			plan.fallbackModel = &fbCopy
+		}
 	}
 	if in.ProjectIDs.Set && !in.ProjectIDs.Null {
 		if err := s.ensureProjectsExist(ctx, dedupeIDs(in.ProjectIDs.Value)); err != nil {
@@ -458,16 +609,27 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 				fmt.Sprintf("Bot %q revision mismatch: expected %d, current %d.", botID, in.ExpectedRevision, existing.Revision),
 			)
 		}
+		txPlan := plan
 		if in.FolderID.Set && !in.FolderID.Null {
-			if _, fErr := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(in.FolderID.Value)).First(); fErr != nil {
+			targetFolderID := strings.TrimSpace(in.FolderID.Value)
+			if _, fErr := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(targetFolderID)).First(); fErr != nil {
 				if errors.Is(fErr, gorm.ErrRecordNotFound) {
-					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", in.FolderID.Value))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", targetFolderID))
 				}
 				return nil, fmt.Errorf("check folder: %w", fErr)
 			}
+			movingIntoNewFolder := existing.FolderID == nil || *existing.FolderID != targetFolderID
+			explicitPositivePos := in.FolderPosition != nil && *in.FolderPosition > 0
+			if movingIntoNewFolder && !explicitPositivePos {
+				nextPos, posErr := nextFolderPositionInTx(ctx, tx, targetFolderID)
+				if posErr != nil {
+					return nil, posErr
+				}
+				txPlan.folderPosition = &nextPos
+			}
 		}
 
-		assigns := buildBotUpdateAssigns(tx, plan, existing.Revision+1, now)
+		assigns := buildBotUpdateAssigns(tx, txPlan, existing.Revision+1, now)
 		res, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(botID), tx.Bot.Revision.Eq(in.ExpectedRevision)).
 			UpdateSimple(assigns...)
@@ -482,7 +644,7 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 			if err := reconcileBotProjectsInTx(ctx, tx, botID, unique, now); err != nil {
 				return nil, err
 			}
-			plan.projectIDs = &unique
+			txPlan.projectIDs = &unique
 		}
 		row, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 		if err != nil {
@@ -496,7 +658,7 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 			EntityID: botID,
 			Scope:    map[string]string{"bot_id": botID},
 			Revision: &rev,
-			Patch:    plan,
+			Patch:    txPlan,
 		}}, nil
 	})
 	if err != nil {
@@ -833,6 +995,27 @@ func defaultIfEmpty(val, fallback string) string {
 		return fallback
 	}
 	return val
+}
+
+// nextFolderPositionInTx computes COALESCE(MAX(folder_position), 0) + 1 for
+// active (unarchived) bots inside folderID within the caller's WriteTx so
+// sequential creations or moves strictly preserve insertion order (1, 2, 3...).
+func nextFolderPositionInTx(ctx context.Context, tx *query.Query, folderID string) (int64, error) {
+	row, err := tx.Bot.WithContext(ctx).
+		Select(tx.Bot.FolderPosition).
+		Where(tx.Bot.FolderID.Eq(folderID), tx.Bot.ArchivedAt.IsNull()).
+		Order(tx.Bot.FolderPosition.Desc()).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 1, nil
+		}
+		return 0, fmt.Errorf("query max folder_position for %q: %w", folderID, err)
+	}
+	if row == nil || row.FolderPosition < 0 {
+		return 1, nil
+	}
+	return row.FolderPosition + 1, nil
 }
 
 func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaults, in CreateBotInput, now string) *model.Bot {

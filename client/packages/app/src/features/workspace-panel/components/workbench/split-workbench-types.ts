@@ -36,6 +36,14 @@ export type WorkbenchTabKind =
   | 'compare_session'
   | 'context';
 
+/** 分屏 `36px` 对话格顶栏内嵌关联工作项芯片数据。 */
+export interface SplitWorkbenchWorkItem {
+  id: string;
+  title: string;
+  status: 'needs_you' | 'in_progress' | 'waiting' | 'done' | 'cancelled';
+  onSelect: () => void;
+}
+
 /** 单个分屏标签的展示元数据（实际内容通过 `tabId` 稳定映射渲染）。 */
 export interface SplitWorkbenchTab {
   /** 稳定标签唯一标识（渲染与保活的唯一键）。 */
@@ -57,6 +65,8 @@ export interface SplitWorkbenchTab {
   running?: boolean;
   /** 是否有待用户处理事项（仅渲染 6px 暖琥珀微点，严禁大面积铺底）。 */
   needsAttention?: boolean;
+  /** 关联工作项芯片（并入对话格 `36px` 单行仪器顶栏，彻底消除消息流上方遮挡胶囊）。 */
+  linkedWorkItems?: readonly SplitWorkbenchWorkItem[];
   /** 子会话委派回跳芯片（优雅并入对话格 `36px` 单行顶栏，消除叠加顶条）。 */
   delegationParent?: {
     label: string;

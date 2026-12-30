@@ -91,7 +91,7 @@ export function SessionTasksBar({
       aria-label={pick({ zh: '当前会话任务', en: 'Session tasks' })}
       data-testid="session-tasks-bar"
       className={cn(
-        'flex flex-wrap items-center justify-center gap-1.5 border-b border-border-subtle px-4 py-2',
+        'flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-b border-border-subtle bg-paper px-4 py-2',
         className,
       )}
     >

@@ -39,7 +39,10 @@ import { ProcessTimeline } from './ProcessTimeline';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { RunErrorCard } from './RunErrorCard';
 import { Transcript } from './Transcript';
-import type { ProcessNoiseLevel } from './transcript-state';
+import {
+  formatAwaitingCommandSummary,
+  type ProcessNoiseLevel,
+} from './transcript-state';
 import { TurnRail } from './TurnRail';
 
 import { HarnessIcon } from '@/components/bot-avatar';
@@ -2395,5 +2398,58 @@ describe('Transcript', () => {
     expect(stepViewRenderCounts.get(historicalTextKey)).toBe(
       initialTextRenders,
     );
+  });
+
+  it('parses JSON-string command arguments in AwaitingApprovalInlineRow without exposing raw braces or escaped quotes', () => {
+    getPrefsActions().setLocale('zh-CN');
+
+    const jsonStringArgs =
+      '{"command":"git diff --stat main...HEAD && echo \\"interactive-ok preview.html\\""}';
+    expect(formatAwaitingCommandSummary('bash', jsonStringArgs)).toBe(
+      'git diff --stat main...HEAD && echo "interactive-ok preview.html"',
+    );
+    expect(
+      formatAwaitingCommandSummary('edit', '{"file_path":"/src/App.tsx"}'),
+    ).toBe('/src/App.tsx');
+    expect(
+      formatAwaitingCommandSummary('bash', { command: 'pnpm   test\n--run' }),
+    ).toBe('pnpm test --run');
+    expect(formatAwaitingCommandSummary('bash', 'git status --short')).toBe(
+      'git status --short',
+    );
+    expect(formatAwaitingCommandSummary('custom_tool', '{"unknown":1}')).toBe(
+      'custom_tool',
+    );
+
+    const records = new RecordBuilder('s-docked-json-args')
+      .runStarted()
+      .owner('帮我检查 diff', 1)
+      .call('call_docked_json', 'bash', {
+        command:
+          'git diff --stat main...HEAD && echo "interactive-ok preview.html"',
+      })
+      .result('call_docked_json', 'waiting', {
+        approval_id: 'inb_docked_json_1',
+      })
+      .build();
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-docked-json-args"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId="00000000000000000000000000000001"
+        dockedCmdApprovalIds={new Set(['inb_docked_json_1'])}
+        awaitingApproval={{ since: '2026-12-30T10:00:01Z', count: 1 }}
+      />,
+    );
+
+    const inlineRow = screen.getByTestId('awaiting-approval-inline-row');
+    expect(inlineRow).toHaveTextContent(
+      'git diff --stat main...HEAD && echo "interactive-ok preview.html"',
+    );
+    expect(inlineRow).toHaveTextContent('等待批准');
+    expect(inlineRow.textContent).not.toContain('{"command":');
+    expect(inlineRow.textContent).not.toContain('\\"');
   });
 });

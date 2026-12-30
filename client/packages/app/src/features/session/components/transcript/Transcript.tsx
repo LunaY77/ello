@@ -56,7 +56,11 @@ import {
   type SideChatTurn,
 } from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
-import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
+import {
+  formatAwaitingCommandSummary,
+  type ProcessNoiseLevel,
+  type ReplyQuote,
+} from './transcript-state';
 import { TranscriptErrorBoundary } from './TranscriptErrorBoundary';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
@@ -216,23 +220,6 @@ interface Props {
   dockedCmdApprovalIds?: ReadonlySet<string>;
   /** 对话流底部插槽（如服务端持久化的回溯恢复条，紧贴回溯截断点）。 */
   bottomSlot?: ReactNode;
-}
-
-function formatAwaitingCommandSummary(tool: string, args: unknown): string {
-  if (typeof args === 'string') {
-    const cleaned = args.replace(/\s+/g, ' ').trim();
-    if (cleaned) return cleaned;
-  }
-  if (args && typeof args === 'object' && !Array.isArray(args)) {
-    const rec = args as Record<string, unknown>;
-    for (const key of ['command', 'cmd', 'script', 'path']) {
-      const value = rec[key];
-      if (typeof value === 'string' && value.trim()) {
-        return value.replace(/\s+/g, ' ').trim();
-      }
-    }
-  }
-  return tool;
 }
 
 /**

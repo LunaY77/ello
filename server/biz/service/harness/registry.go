@@ -12,6 +12,7 @@ package harness
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -473,6 +474,92 @@ func (r *Registry) QuotaForUsage(ctx context.Context) *session.QuotaSnapshotForU
 		return nil
 	}
 	return ag.Quota.ToUsageLimits(ctx)
+}
+
+// NormalizeAndValidateModel folds trailing AGY effort suffixes (`-low`,
+// `-medium`, `-high`, `-xhigh`) and validates the requested model against the
+// discovered or injected AGY model pool when available.
+//
+// Invariants:
+//   - For non-AGY harnesses, returns the trimmed model and effort untouched.
+//   - For AGY with a live-probed or injected healthy model pool, resolves
+//     directly or via suffix folding and fails fast with HTTP 422
+//     (`common.validation_error`) listing available models when unknown.
+//   - For offline/unseeded/live-probe-disabled environments without a known
+//     AGY model pool, applies pure suffix folding without false-positive 422s.
+func (r *Registry) NormalizeAndValidateModel(
+	ctx context.Context,
+	harnessID, requestedModel, effort string,
+	effortExplicit bool,
+) (agy.ResolvedModelSelection, error) {
+	reqModel := strings.TrimSpace(requestedModel)
+	reqEffort := strings.ToLower(strings.TrimSpace(effort))
+	if reqModel == "" {
+		return agy.ResolvedModelSelection{Effort: reqEffort}, nil
+	}
+	targetHarness := sse.NormalizeHarnessID(harnessID)
+	if targetHarness != sse.HarnessAgy {
+		return agy.ResolvedModelSelection{
+			Model:  reqModel,
+			Effort: reqEffort,
+		}, nil
+	}
+	if r == nil {
+		return agy.FoldModelEffortSuffix(reqModel, reqEffort, effortExplicit), nil
+	}
+
+	r.mu.RLock()
+	adapter := r.adapters[sse.HarnessAgy]
+	r.mu.RUnlock()
+	if adapter == nil {
+		return agy.FoldModelEffortSuffix(reqModel, reqEffort, effortExplicit), nil
+	}
+
+	if ag, ok := adapter.(*agy.Adapter); ok {
+		if models, poolOK := ag.DiscoverModelPool(ctx); poolOK && len(models) > 0 {
+			return agy.ResolveModelInSchemas(reqModel, reqEffort, effortExplicit, models)
+		}
+		return agy.FoldModelEffortSuffix(reqModel, reqEffort, effortExplicit), nil
+	}
+
+	res, ok, err := r.probeSingleHarness(ctx, sse.HarnessAgy)
+	if err != nil {
+		return agy.ResolvedModelSelection{}, err
+	}
+	if ok && res.Healthy && len(res.Models) > 0 {
+		return agy.ResolveModelInSchemas(reqModel, reqEffort, effortExplicit, res.Models)
+	}
+	return agy.FoldModelEffortSuffix(reqModel, reqEffort, effortExplicit), nil
+}
+
+func (r *Registry) probeSingleHarness(ctx context.Context, id sse.HarnessID) (core.ProbeResult, bool, error) {
+	r.mu.RLock()
+	adapter, exists := r.adapters[id]
+	cached, hasCached := r.cached[id]
+	epoch := r.epochs[id]
+	r.mu.RUnlock()
+	if !exists || adapter == nil {
+		return core.ProbeResult{}, false, nil
+	}
+	stale := false
+	if hasCached {
+		if checker, ok := adapter.(cacheFreshnessChecker); ok {
+			stale = checker.IsProbeCacheStale()
+		}
+	}
+	if hasCached && !stale {
+		return cached, true, nil
+	}
+	res, err := adapter.Probe(ctx)
+	if err != nil {
+		return core.ProbeResult{}, false, err
+	}
+	r.mu.Lock()
+	if r.epochs[id] == epoch {
+		r.cached[id] = res
+	}
+	r.mu.Unlock()
+	return res, true, nil
 }
 
 // Close shuts down all registered harness adapters cleanly.

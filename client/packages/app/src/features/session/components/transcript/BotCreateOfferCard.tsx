@@ -240,7 +240,7 @@ export function BotCreateOfferCard({
 
   const proposal = step.proposal;
   const engine: HarnessId = proposal.default_harness_id ?? 'native';
-  const perm = proposal.default_permission_mode ?? 'accept_edits';
+  const perm = proposal.default_permission_mode ?? 'inherit';
 
   const projectNames = useMemo(() => {
     const map = new Map(projects.map((p) => [p.id, p.name]));

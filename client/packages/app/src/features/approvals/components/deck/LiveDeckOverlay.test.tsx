@@ -1711,4 +1711,78 @@ describe('LiveDeckOverlay', () => {
       expect(req?.body).not.toHaveProperty('action');
     });
   });
+
+  it('unifies needs_you badge to 等你拍板, renders inline backtick code in h2, hides duplicate prompt, and preselects recommended choice for instant Enter submit', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_rec_enter',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        title: '验证 `preview.html` 发布方案？',
+        done_means: '确认发版策略',
+        status: 'needs_you',
+        session_id: 'sess-src-1',
+        pending_inbox_ids: ['inb_rec_enter'],
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_rec_enter',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: 'sess-src-1',
+        title: '验证 `preview.html` 发布方案？',
+        payload: {
+          work_item_id: 'wi_rec_enter',
+          ask_id: 'ask_rec_enter',
+          question: '验证 `preview.html` 发布方案？',
+          options: [
+            { id: 'opt_a', label: '保守方案' },
+            { id: 'opt_b', label: '直接发布', recommended: true },
+          ],
+          multi: false,
+        },
+      }),
+    ];
+
+    mountLiveDeck(backend, '/');
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_rec_enter', ['wi_rec_enter']);
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    // 1. Unified status copy: 等你拍板
+    expect(
+      await within(dialog).findByTestId('deck-item-status'),
+    ).toHaveTextContent('等你拍板');
+    // 2. Title parses inline backticks into <code> without raw backticks
+    const titleEl = within(dialog).getByTestId('deck-item-title');
+    const codeEl = titleEl.querySelector('code');
+    expect(codeEl).not.toBeNull();
+    expect(codeEl?.textContent).toBe('preview.html');
+    expect(titleEl.textContent).not.toContain('`');
+    // 3. Identical prompt === title hides duplicate deck-question-prompt
+    expect(within(dialog).queryByTestId('deck-question-prompt')).toBeNull();
+    // 4. Recommended option is preselected and primary CTA is immediately enabled
+    const recOption = await within(dialog).findByTestId(
+      'decision-option-opt_b',
+    );
+    expect(recOption).toHaveAttribute('data-selected', 'true');
+    const primaryBtn = within(dialog).getByTestId('deck-primary-cta');
+    expect(primaryBtn).toBeEnabled();
+
+    // 5. Pressing Enter directly on the dialog submits the preselected recommended choice
+    fireEvent.keyDown(dialog, { key: 'Enter' });
+
+    await waitFor(() => {
+      const req = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_rec_enter/resolve',
+      );
+      expect(req).toBeDefined();
+      expect(req?.body).toMatchObject({
+        kind: 'choice',
+        selected_option_ids: ['opt_b'],
+      });
+    });
+  });
 });

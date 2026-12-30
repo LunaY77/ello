@@ -1229,7 +1229,6 @@ export function CommandPaletteDialog({
                 <div className="space-y-px">
                   {section.items.map(({ item, flatIndex }) => {
                     const selected = flatIndex === safeIndex;
-                    const shortcutNumber = flatIndex < 9 ? flatIndex + 1 : null;
                     return (
                       <button
                         key={item.id}
@@ -1281,16 +1280,12 @@ export function CommandPaletteDialog({
                         {item.timestamp ? (
                           <RelativeTime
                             value={item.timestamp}
-                            className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
+                            className="shrink-0 text-xs text-muted-foreground tabular-nums"
                           />
                         ) : null}
                         {item.shortcutBadge ? (
                           <Kbd aria-hidden="true" className="shrink-0">
                             {item.shortcutBadge}
-                          </Kbd>
-                        ) : shortcutNumber !== null ? (
-                          <Kbd aria-hidden="true" className="shrink-0">
-                            ⌘{shortcutNumber}
                           </Kbd>
                         ) : null}
                       </button>
@@ -1311,7 +1306,12 @@ export function CommandPaletteDialog({
             </span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1">
-              <Kbd>@</Kbd>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.12] bg-paper-inset px-1 font-mono text-xs font-medium text-muted-foreground select-none"
+              >
+                @
+              </span>
               <span>{t('palette.hintFilterBot')}</span>
             </span>
           </div>

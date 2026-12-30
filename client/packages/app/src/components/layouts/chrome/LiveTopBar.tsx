@@ -35,6 +35,7 @@ import {
   type SidebarMode,
   type SidebarVisualState,
   type TopBarBot,
+  type TopBarSessionWorkItem,
   type ZoomLevel,
 } from './chrome-types';
 import { TopBar } from './TopBar';
@@ -98,6 +99,8 @@ export interface LiveTopBarProps {
   sessionMenuOpen?: boolean;
   /** 可选扩展会话菜单项（追加至内置会话「⋯」弹层顶部，支持传入关闭弹层回调的渲染函数）。 */
   sessionMenuItems?: ReactNode | ((ctx: { close: () => void }) => ReactNode);
+  /** 单屏无分屏面板头时并入顶栏面包屑的关联工作项芯片。 */
+  sessionWorkItemChip?: TopBarSessionWorkItem | null;
   /** 可选右侧按需状态区插槽（例如运行中的后台进程胶囊）。 */
   actionsSlot?: ReactNode;
   /** 可选覆写全局真实活跃运行数（未传时自动汇总所有未归档 Bot 的 `runtime_summary.active_run_count`）。 */
@@ -214,6 +217,7 @@ function LiveTopBarInner({
   onOpenSessionMenu,
   sessionMenuOpen: controlledSessionMenuOpen,
   sessionMenuItems,
+  sessionWorkItemChip,
   actionsSlot,
   activeRunCount: activeRunCountOverride,
   backgroundProcessCount = 0,
@@ -610,6 +614,7 @@ function LiveTopBarInner({
         onOpenSessionMenu={onOpenSessionMenu}
         sessionMenuOpen={sessionMenuOpen}
         sessionMenuSlot={builtInSessionMenuSlot}
+        sessionWorkItemChip={sessionWorkItemChip}
         actionsSlot={actionsSlot}
         activeRunCount={effectiveActiveRunCount}
         backgroundProcessCount={backgroundProcessCount}

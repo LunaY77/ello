@@ -342,6 +342,15 @@ export interface AppSidebarProps {
 }
 
 /** `TopBar` 组件 Props。 */
+/** 顶栏单屏会话面包屑内嵌的关联工作项芯片数据。 */
+export interface TopBarSessionWorkItem {
+  id: string;
+  title: string;
+  status: 'needs_you' | 'in_progress' | 'waiting' | 'done' | 'cancelled';
+  extraCount?: number;
+  onSelect: () => void;
+}
+
 export interface TopBarProps {
   /** 与侧栏同步的当前三态：仅在 `collapsed` 且非 `settings` 模式下于最左渲染 `Toggle Sidebar`。 */
   sidebarVisualState: SidebarVisualState;
@@ -365,6 +374,8 @@ export interface TopBarProps {
   sessionMenuOpen?: boolean;
   /** 可选自定义会话菜单触发区（用于挂载受控 Popover）。 */
   sessionMenuSlot?: ReactNode;
+  /** 单屏无分屏面板头时并入顶栏面包屑的关联工作项芯片（超长标题 truncate，零遮挡消息流）。 */
+  sessionWorkItemChip?: TopBarSessionWorkItem | null;
   /** 右侧当前页操作区插槽（如分屏打开代码/终端/浏览器与页面动作菜单）。 */
   actionsSlot?: ReactNode;
   /** 全局真实活跃运行数（严格统计各 Bot `runtime_summary.active_run_count` 之和，> 0 时展示统一运行态微丸）。 */

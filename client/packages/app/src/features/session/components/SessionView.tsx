@@ -201,17 +201,21 @@ export function SessionView({
   sessionId,
   isSplitPane = false,
   hideDelegationOriginBar = false,
+  hideTasksBar = false,
 }: {
   sessionId: string;
   isSplitPane?: boolean;
   /** 由外层多格分屏 `36px` 面板头统一承载 `↳ 来自 <parent> ↗` 芯片时隐藏内部重复顶条。 */
   hideDelegationOriginBar?: boolean;
+  /** 当关联工作项已并入顶栏 / 分屏 `36px` 面板头面包屑芯片时隐藏消息流顶部任务条，杜绝遮挡或双条。 */
+  hideTasksBar?: boolean;
 }) {
   return (
     <SessionPane
       sessionId={sessionId}
       isSplitPane={isSplitPane}
       hideDelegationOriginBar={hideDelegationOriginBar}
+      hideTasksBar={hideTasksBar}
     />
   );
 }
@@ -232,10 +236,12 @@ function SessionPane({
   sessionId,
   isSplitPane = false,
   hideDelegationOriginBar = false,
+  hideTasksBar = false,
 }: {
   sessionId: string;
   isSplitPane?: boolean;
   hideDelegationOriginBar?: boolean;
+  hideTasksBar?: boolean;
 }) {
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -1583,10 +1589,12 @@ function SessionPane({
 
   return (
     <SessionFrame header={delegationOriginBar} banner={banner}>
-      <SessionTasksBar
-        tasks={sessionTasks}
-        onSelectTask={handleSelectSessionTask}
-      />
+      {!hideTasksBar ? (
+        <SessionTasksBar
+          tasks={sessionTasks}
+          onSelectTask={handleSelectSessionTask}
+        />
+      ) : null}
 
       <Transcript
         sessionId={sessionId}

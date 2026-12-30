@@ -28,6 +28,7 @@ import {
   useSession,
   useSessions,
   useShell,
+  useWorkItems,
   useWorktreeGitStatus,
   useWorktreePorts,
 } from '@/features/connection';
@@ -61,6 +62,7 @@ import {
   type LauncherRecentSession,
   type SplitWorkbenchTab,
   type SplitWorkbenchTabRenderContext,
+  type SplitWorkbenchWorkItem,
   type WorkbenchTabKind,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
@@ -125,6 +127,8 @@ export interface SessionWorkbenchProps {
   spaceKey: SpaceKey;
   botId: string | null;
   sessionId?: string | null;
+  /** 单屏无面板头时若外层 `TopBar` 已承接关联工作项面包屑芯片，可置为 `true` 避免内部重复展示任务条。 */
+  hideInnerTasksBar?: boolean;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
 }
 
@@ -136,6 +140,8 @@ interface PaneContentProps {
   isMainSession: boolean;
   /** 外层工作台是否显示了 `36px` 分屏面板头（为 true 时内部 Session/Terminal 隐藏重复顶栏）。 */
   hasOuterPaneHeader: boolean;
+  /** 是否隐藏 `SessionView` 内部的任务条（分屏态由 `36px` 面板头承接，单屏态可由 `TopBar` 承接）。 */
+  hideSessionTasksBar: boolean;
   viewport: ViewportSize;
   botId: string | null;
   activeBot: Pick<
@@ -495,6 +501,7 @@ function SessionWorkbenchPaneContent({
   isActive,
   isMainSession,
   hasOuterPaneHeader,
+  hideSessionTasksBar,
   viewport,
   botId,
   activeBot,
@@ -578,6 +585,7 @@ function SessionWorkbenchPaneContent({
             key={homeSessionId}
             sessionId={homeSessionId}
             hideDelegationOriginBar={hasOuterPaneHeader}
+            hideTasksBar={hideSessionTasksBar}
           />
         );
       }
@@ -606,6 +614,7 @@ function SessionWorkbenchPaneContent({
           sessionId={sid}
           isSplitPane={!isMainSession}
           hideDelegationOriginBar={hasOuterPaneHeader}
+          hideTasksBar={hideSessionTasksBar}
         />
       );
     }
@@ -977,6 +986,7 @@ export function SessionWorkbench({
   spaceKey,
   botId,
   sessionId: explicitSessionId,
+  hideInnerTasksBar = false,
   onCreateTab,
 }: SessionWorkbenchProps) {
   const { pick, t } = useI18n();
@@ -999,6 +1009,7 @@ export function SessionWorkbench({
   const { bots } = useBots({ include_paused: true });
   const { data: botDetail } = useBotDetail(botId);
   const bootstrapWorktrees = useBootstrapWorktrees();
+  const workItemsQuery = useWorkItems({ limit: 100 });
   const homeSessionsQuery = useSessions(
     botId
       ? { bot_id: botId, session_kind: 'home', include_home: true, limit: 5 }
@@ -1451,6 +1462,50 @@ export function SessionWorkbench({
             }
           : undefined;
 
+        const linkedWorkItems: SplitWorkbenchWorkItem[] | undefined = (() => {
+          if (!tabSessionId) return undefined;
+          const matched = workItemsQuery.items.filter(
+            (wi) =>
+              wi.session_id === tabSessionId ||
+              wi.source?.session_id === tabSessionId,
+          );
+          if (matched.length === 0) return undefined;
+          const statusRank = (s: SplitWorkbenchWorkItem['status']) => {
+            switch (s) {
+              case 'needs_you':
+                return 0;
+              case 'in_progress':
+                return 1;
+              case 'waiting':
+                return 2;
+              case 'done':
+                return 3;
+              case 'cancelled':
+                return 4;
+            }
+          };
+          const mapped: SplitWorkbenchWorkItem[] = matched.map((wi) => {
+            const normStatus: SplitWorkbenchWorkItem['status'] =
+              wi.status === 'done' || wi.status === 'cancelled'
+                ? wi.status
+                : wi.status === 'needs_you' || wi.pending_inbox_count > 0
+                  ? 'needs_you'
+                  : wi.status === 'in_progress'
+                    ? 'in_progress'
+                    : 'waiting';
+            return {
+              id: wi.id,
+              title: wi.title,
+              status: normStatus,
+              onSelect: () => {
+                getOverlaysActions().openDeckItem(wi.id);
+              },
+            };
+          });
+          mapped.sort((a, b) => statusRank(a.status) - statusRank(b.status));
+          return mapped;
+        })();
+
         const tabWorktree =
           (spaceTab.worktreeId
             ? bootstrapWorktrees.find((wt) => wt.id === spaceTab.worktreeId)
@@ -1525,6 +1580,7 @@ export function SessionWorkbench({
             spaceTab.kind === 'fork'
               ? sideThread?.status === 'awaiting_approval'
               : false,
+          linkedWorkItems,
           delegationParent,
           previewReady:
             isMain && persistentPreviewReady
@@ -1554,6 +1610,7 @@ export function SessionWorkbench({
     sideChatThreads,
     t,
     terminalWorktreeId,
+    workItemsQuery.items,
   ]);
 
   const handleLayoutChange = useCallback(
@@ -1756,6 +1813,7 @@ export function SessionWorkbench({
 
   const isSplit = countPanes(activeSessionLayout) > 1;
   const hasOuterPaneHeader = !isSingleSessionOnly(activeSessionLayout);
+  const hideSessionTasksBar = hasOuterPaneHeader || hideInnerTasksBar;
   const initialFocusedGroupId =
     space?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
   const launcherFocusSeq = useLauncherFocusSeq();
@@ -1772,6 +1830,7 @@ export function SessionWorkbench({
           isActive={ctx.isActive}
           isMainSession={tab.id === protectedSessionTabId}
           hasOuterPaneHeader={hasOuterPaneHeader}
+          hideSessionTasksBar={hideSessionTasksBar}
           viewport={ctx.viewport}
           botId={botId}
           activeBot={activeBotEntity}
@@ -1805,6 +1864,7 @@ export function SessionWorkbench({
       contextSessionId,
       handleBindWorktree,
       hasOuterPaneHeader,
+      hideSessionTasksBar,
       homeSessionId,
       onCreateTab,
       protectedSessionTabId,
@@ -1820,40 +1880,44 @@ export function SessionWorkbench({
       data-space-key={spaceKey}
       data-session-key={activeSessionKey}
       data-split={isSplit ? 'true' : 'false'}
-      className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     >
       {!hasOuterPaneHeader && persistentPreviewReady ? (
-        <button
-          type="button"
-          data-testid="session-persistent-preview-ready"
-          onClick={persistentPreviewReady.onOpen}
-          className="ello-press absolute top-2.5 right-4 z-10 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-card/95 px-2.5 text-2xs font-medium text-success shadow-xs transition-colors hover:bg-success/10 focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <span
-            aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-success"
-          />
-          <span className="font-mono tabular-nums">
-            {persistentPreviewReady.label}
-          </span>
-          <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
-        </button>
+        <div className="flex h-9 shrink-0 items-center justify-end border-b border-border-subtle bg-paper px-4">
+          <button
+            type="button"
+            data-testid="session-persistent-preview-ready"
+            onClick={persistentPreviewReady.onOpen}
+            className="ello-press inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-sm border border-success/30 bg-success/10 px-2 text-xs font-medium text-success transition-colors hover:bg-success/15 focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-success"
+            />
+            <span className="font-mono tabular-nums">
+              {persistentPreviewReady.label}
+            </span>
+            <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
+          </button>
+        </div>
       ) : null}
-      <SplitWorkbenchCanvas
-        key={`${spaceKey}:${activeSessionKey}`}
-        layout={activeSessionLayout}
-        onLayoutChange={handleLayoutChange}
-        onReorderTab={handleReorderTab}
-        tabs={splitTabs}
-        protectedSessionTabId={protectedSessionTabId}
-        renderTabContent={renderTabContent}
-        onBeforeCloseTab={handleBeforeCloseTab}
-        onTabClosed={handleTabClosed}
-        initialFocusedGroupId={initialFocusedGroupId}
-        onFocusedGroupChange={handleFocusedGroupChange}
-        externalRevealSignal={launcherFocusSeq}
-        onOpenNewTab={botId ? handleOpenNewTabInGroup : undefined}
-      />
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <SplitWorkbenchCanvas
+          key={`${spaceKey}:${activeSessionKey}`}
+          layout={activeSessionLayout}
+          onLayoutChange={handleLayoutChange}
+          onReorderTab={handleReorderTab}
+          tabs={splitTabs}
+          protectedSessionTabId={protectedSessionTabId}
+          renderTabContent={renderTabContent}
+          onBeforeCloseTab={handleBeforeCloseTab}
+          onTabClosed={handleTabClosed}
+          initialFocusedGroupId={initialFocusedGroupId}
+          onFocusedGroupChange={handleFocusedGroupChange}
+          externalRevealSignal={launcherFocusSeq}
+          onOpenNewTab={botId ? handleOpenNewTabInGroup : undefined}
+        />
+      </div>
 
       <Dialog
         open={fallbackPendingCloseTerminal !== null}

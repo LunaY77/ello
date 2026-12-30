@@ -18,6 +18,7 @@ import {
 } from './DecisionInputBlock';
 
 import { CollapsibleRegion } from '@/components/motion';
+import { InlineCodeText } from '@/components/ui/inline-code-text';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
@@ -266,7 +267,7 @@ export function InSessionDecisionCard({
     );
   }
 
-  const statusText = pick({ zh: '等你处理', en: 'Needs you' });
+  const statusText = pick({ zh: '等你拍板', en: 'Needs you' });
 
   return (
     <section
@@ -352,7 +353,7 @@ export function InSessionDecisionCard({
           data-testid="decision-card-question"
           className="text-base leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
         >
-          {question}
+          <InlineCodeText text={question} codeSize="sm" />
         </div>
       </div>
 

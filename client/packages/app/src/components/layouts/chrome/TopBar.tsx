@@ -69,6 +69,7 @@ export function TopBar({
   onOpenSessionMenu,
   sessionMenuOpen = false,
   sessionMenuSlot,
+  sessionWorkItemChip = null,
   actionsSlot,
   activeRunCount = 0,
   backgroundProcessCount = 0,
@@ -438,6 +439,40 @@ export function TopBar({
                   </TooltipContent>
                 </Tooltip>
               )}
+
+              {sessionWorkItemChip ? (
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-session-work-item`}
+                  data-work-item-id={sessionWorkItemChip.id}
+                  title={sessionWorkItemChip.title}
+                  onClick={sessionWorkItemChip.onSelect}
+                  className="ello-press ml-[4px] inline-flex h-[24px] max-w-[184px] shrink-0 cursor-pointer items-center gap-[6px] rounded-[var(--radius-sm)] border border-border-subtle bg-secondary/70 px-[8px] text-xs font-medium text-foreground transition-[background-color] duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-[6px] shrink-0 rounded-full',
+                      sessionWorkItemChip.status === 'needs_you'
+                        ? 'bg-warning-dot'
+                        : sessionWorkItemChip.status === 'in_progress'
+                          ? 'bg-running'
+                          : sessionWorkItemChip.status === 'done'
+                            ? 'bg-success'
+                            : 'bg-muted-foreground',
+                    )}
+                  />
+                  <span className="min-w-0 truncate">
+                    {sessionWorkItemChip.title}
+                  </span>
+                  {sessionWorkItemChip.extraCount &&
+                  sessionWorkItemChip.extraCount > 0 ? (
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      +{String(sessionWorkItemChip.extraCount)}
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
             </div>
           </>
         ) : null}

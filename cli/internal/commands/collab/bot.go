@@ -334,7 +334,7 @@ func newBotDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 func newBotCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	opts := &botCreateOptions{
 		effort: "medium",
-		perm:   "accept_edits",
+		perm:   "inherit",
 	}
 	const hint = "ello bot create --name '<name>' [--role '<role>'] [--harness native|claude|codex|agy] [--model '<id>'] [--soul-file <path>] [--offer] [--dry-run]"
 	cmd := &cobra.Command{

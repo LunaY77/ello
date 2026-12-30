@@ -492,3 +492,136 @@ func TestLazyPreviewWindow32AndEmptyPreviewNegativeCache(t *testing.T) {
 		t.Fatalf("expected preview='Now visible.', got %+v err=%v", gotVisible, err)
 	}
 }
+
+func TestSessionAGYModelWriteTimeFoldingAnd422FailFast(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	allowedModels := map[string]struct{}{
+		"claude-sonnet-5-5": {},
+		"gemini-4-helium":   {},
+	}
+	normalizer := func(
+		_ context.Context,
+		harnessID, rawModel, explicitEffort string,
+		effortExplicit bool,
+	) (session.NormalizedModelSelection, error) {
+		trimmed := strings.TrimSpace(rawModel)
+		if harnessID != "agy" || trimmed == "" {
+			return session.NormalizedModelSelection{
+				Model:  trimmed,
+				Effort: strings.TrimSpace(explicitEffort),
+			}, nil
+		}
+		if _, ok := allowedModels[trimmed]; ok {
+			return session.NormalizedModelSelection{
+				Model:  trimmed,
+				Effort: strings.TrimSpace(explicitEffort),
+			}, nil
+		}
+		for _, suf := range []string{"-xhigh", "-high", "-medium", "-low"} {
+			if strings.HasSuffix(trimmed, suf) {
+				base := strings.TrimSuffix(trimmed, suf)
+				if _, ok := allowedModels[base]; ok {
+					eff := strings.TrimSpace(explicitEffort)
+					if !effortExplicit || eff == "" {
+						eff = strings.TrimPrefix(suf, "-")
+					}
+					return session.NormalizedModelSelection{
+						Model:  base,
+						Effort: eff,
+						Folded: true,
+					}, nil
+				}
+			}
+		}
+		return session.NormalizedModelSelection{}, errno.ValidationError.WithDetails(
+			map[string]string{"model": trimmed, "harness": harnessID},
+		)
+	}
+
+	svc, err := session.NewService(session.Options{
+		DB:              fx.db,
+		JournalStore:    fx.store,
+		GitCheckpoint:   fx.git,
+		ElloHome:        fx.tmpDir,
+		ModelNormalizer: normalizer,
+	})
+	if err != nil {
+		t.Fatalf("session.NewService: %v", err)
+	}
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
+
+	// Seed an AGY bot.
+	agyBotID := "bot_agy_sess"
+	now := fx.db.NowISO()
+	if err := fx.db.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: agyBotID, Name: "AGY Sess Bot", NameKey: "agy-sess-bot", Enabled: 1,
+		DefaultHarnessID: string(sse.HarnessAgy), DefaultModel: strPtr("claude-sonnet-5-5"),
+		DefaultPermissionMode: "inherit", DefaultEffort: "medium",
+		WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]",
+		MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed agy bot: %v", err)
+	}
+
+	// 1. CreateSession with suffixed AGY model_override folds model & fills effort_override.
+	created, err := svc.CreateSession(ctx, session.CreateRequest{
+		BotID:         agyBotID,
+		Title:         "AGY Folded Session",
+		ModelOverride: strPtr("claude-sonnet-5-5-high"),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession folded: %v", err)
+	}
+	if created.Overrides.Model == nil || *created.Overrides.Model != "claude-sonnet-5-5" {
+		t.Fatalf("CreateSession overrides.model = %v, want claude-sonnet-5-5", created.Overrides.Model)
+	}
+	if created.Overrides.Effort == nil || *created.Overrides.Effort != "high" {
+		t.Fatalf("CreateSession overrides.effort = %v, want high", created.Overrides.Effort)
+	}
+
+	// 2. PatchSession with explicit effort_override preserves explicit effort while folding model suffix.
+	patched, err := svc.PatchSession(ctx, created.ID, session.PatchRequest{
+		ExpectedRevision: created.Revision,
+		ModelOverride:    session.OptionalField[string]{Set: true, Value: strPtr("gemini-4-helium-high")},
+		EffortOverride:   session.OptionalField[string]{Set: true, Value: strPtr("low")},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession explicit effort: %v", err)
+	}
+	if patched.Overrides.Model == nil || *patched.Overrides.Model != "gemini-4-helium" {
+		t.Fatalf("PatchSession overrides.model = %v, want gemini-4-helium", patched.Overrides.Model)
+	}
+	if patched.Overrides.Effort == nil || *patched.Overrides.Effort != "low" {
+		t.Fatalf("PatchSession overrides.effort = %v, want low", patched.Overrides.Effort)
+	}
+
+	// 3. PatchSession with bogus AGY model returns HTTP 422 ValidationError without mutating DB.
+	if _, err := svc.PatchSession(ctx, created.ID, session.PatchRequest{
+		ExpectedRevision: patched.Revision,
+		ModelOverride:    session.OptionalField[string]{Set: true, Value: strPtr("bogus-nonexistent-agy-model-999")},
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("PatchSession bogus model err = %v, want errno.ValidationError", err)
+	}
+	after, err := svc.GetSession(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetSession after bogus patch: %v", err)
+	}
+	if after.Overrides.Model == nil || *after.Overrides.Model != "gemini-4-helium" {
+		t.Fatalf("bogus patch mutated DB overrides.model to %v", after.Overrides.Model)
+	}
+
+	// 4. CreateSession with bogus AGY model returns HTTP 422 ValidationError.
+	if _, err := svc.CreateSession(ctx, session.CreateRequest{
+		BotID:         agyBotID,
+		Title:         "AGY Bogus Session",
+		ModelOverride: strPtr("bogus-nonexistent-agy-model-999"),
+	}, ""); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("CreateSession bogus model err = %v, want errno.ValidationError", err)
+	}
+}

@@ -77,6 +77,7 @@ type Options struct {
 	BotOfferCreator                BotOfferCreatorPort
 	OnBotOfferResolved             func(ctx context.Context, ev BotOfferResolvedEvent)
 	OnSessionTerminated            func(sessionID string)
+	ModelNormalizer                ModelNormalizer
 	UtilityLLM                     utilityllm.Completer
 	Logger                         *slog.Logger
 }
@@ -107,6 +108,7 @@ type Service struct {
 	botOfferCreator     BotOfferCreatorPort
 	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
 	onSessionTerminated func(sessionID string)
+	modelNormalizer     ModelNormalizer
 	utilityLLM          utilityllm.Completer
 	autoTitleInFlight   sync.Map
 	autoTitleWG         sync.WaitGroup
@@ -185,6 +187,7 @@ func NewService(opts Options) (*Service, error) {
 		botOfferCreator:     opts.BotOfferCreator,
 		onBotOfferResolved:  opts.OnBotOfferResolved,
 		onSessionTerminated: opts.OnSessionTerminated,
+		modelNormalizer:     opts.ModelNormalizer,
 		utilityLLM:          opts.UtilityLLM,
 		autoTitleCancels:    make(map[string]context.CancelFunc),
 	}
@@ -201,6 +204,53 @@ func (s *Service) SetBotOfferCreator(creator BotOfferCreatorPort) {
 	s.promptMu.Lock()
 	s.botOfferCreator = creator
 	s.promptMu.Unlock()
+}
+
+// SetModelNormalizer attaches a control-plane model normalizer & pool validator
+// invoked on session create/patch and bot-offer proposal write paths.
+func (s *Service) SetModelNormalizer(fn ModelNormalizer) {
+	if s == nil {
+		return
+	}
+	s.promptMu.Lock()
+	s.modelNormalizer = fn
+	s.promptMu.Unlock()
+}
+
+func (s *Service) normalizeHarnessModel(
+	ctx context.Context,
+	harnessID, rawModel, effort string,
+	effortExplicit bool,
+) (NormalizedModelSelection, error) {
+	trimmedModel := strings.TrimSpace(rawModel)
+	trimmedEffort := strings.ToLower(strings.TrimSpace(effort))
+	if trimmedModel == "" {
+		return NormalizedModelSelection{Effort: trimmedEffort}, nil
+	}
+	s.promptMu.RLock()
+	fn := s.modelNormalizer
+	s.promptMu.RUnlock()
+	if fn != nil {
+		return fn(ctx, harnessID, trimmedModel, trimmedEffort, effortExplicit)
+	}
+	if sse.NormalizeHarnessID(harnessID) == sse.HarnessAgy {
+		idx := strings.LastIndexByte(trimmedModel, '-')
+		if idx > 0 && idx < len(trimmedModel)-1 {
+			suffix := strings.ToLower(strings.TrimSpace(trimmedModel[idx+1:]))
+			switch suffix {
+			case "low", "medium", "high", "xhigh":
+				base := strings.TrimSpace(trimmedModel[:idx])
+				if base != "" {
+					eff := suffix
+					if effortExplicit && trimmedEffort != "" {
+						eff = trimmedEffort
+					}
+					return NormalizedModelSelection{Model: base, Effort: eff, Folded: true}, nil
+				}
+			}
+		}
+	}
+	return NormalizedModelSelection{Model: trimmedModel, Effort: trimmedEffort}, nil
 }
 
 func (s *Service) getBotOfferCreator() BotOfferCreatorPort {
@@ -283,6 +333,23 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 	harnessID := sse.NormalizeHarnessID(bot.DefaultHarnessID)
 	if req.HarnessID != nil && sse.IsValidHarnessID(string(*req.HarnessID)) {
 		harnessID = *req.HarnessID
+	}
+	if harnessID == sse.HarnessAgy && req.ModelOverride != nil && strings.TrimSpace(*req.ModelOverride) != "" {
+		effortExplicit := req.EffortOverride != nil && strings.TrimSpace(*req.EffortOverride) != ""
+		effortVal := ""
+		if effortExplicit {
+			effortVal = strings.TrimSpace(*req.EffortOverride)
+		}
+		resolved, mErr := s.normalizeHarnessModel(ctx, string(harnessID), *req.ModelOverride, effortVal, effortExplicit)
+		if mErr != nil {
+			return nil, mErr
+		}
+		mCopy := resolved.Model
+		req.ModelOverride = &mCopy
+		if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+			effCopy := resolved.Effort
+			req.EffortOverride = &effCopy
+		}
 	}
 	ephemeral := kind == KindBtw
 	if req.Ephemeral != nil {
@@ -463,6 +530,26 @@ func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchR
 			return nil, permErr
 		}
 		req.PermissionModeOverride.Value = stringPtrOrNil(permModeStr)
+	}
+	if sse.NormalizeHarnessID(existing.HarnessID) == sse.HarnessAgy &&
+		req.ModelOverride.Set && req.ModelOverride.Value != nil &&
+		strings.TrimSpace(*req.ModelOverride.Value) != "" {
+		effortExplicit := req.EffortOverride.Set && req.EffortOverride.Value != nil &&
+			strings.TrimSpace(*req.EffortOverride.Value) != ""
+		effortVal := ""
+		if effortExplicit {
+			effortVal = strings.TrimSpace(*req.EffortOverride.Value)
+		}
+		resolved, mErr := s.normalizeHarnessModel(ctx, existing.HarnessID, *req.ModelOverride.Value, effortVal, effortExplicit)
+		if mErr != nil {
+			return nil, mErr
+		}
+		mCopy := resolved.Model
+		req.ModelOverride.Value = &mCopy
+		if !effortExplicit && resolved.Folded && resolved.Effort != "" {
+			effCopy := resolved.Effort
+			req.EffortOverride = OptionalField[string]{Set: true, Value: &effCopy}
+		}
 	}
 	projUpdate, wtUpdate, err := s.resolveWorkspacePatch(ctx, req)
 	if err != nil {

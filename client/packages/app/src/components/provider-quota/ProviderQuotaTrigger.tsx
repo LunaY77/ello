@@ -476,7 +476,7 @@ function ExpandedStatusReading({
   }
 
   return (
-    <span className="text-2xs whitespace-nowrap text-muted-foreground">
+    <span className="text-xs whitespace-nowrap text-muted-foreground">
       {pick({ zh: '暂无额度数据', en: 'Unavailable' })}
     </span>
   );

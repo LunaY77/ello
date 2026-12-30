@@ -181,6 +181,22 @@ type Overrides struct {
 	PermissionMode *string `json:"permission_mode"`
 }
 
+// NormalizedModelSelection holds the normalized model identifier and effective
+// effort level returned by a control-plane ModelNormalizer.
+type NormalizedModelSelection struct {
+	Model  string
+	Effort string
+	Folded bool
+}
+
+// ModelNormalizer normalizes and validates a model identifier for harnessID at
+// session or bot-offer write time before committing to SQLite.
+type ModelNormalizer func(
+	ctx context.Context,
+	harnessID, model, effort string,
+	effortExplicit bool,
+) (NormalizedModelSelection, error)
+
 // ContextStats holds real-time context window usage stats for a session.
 type ContextStats struct {
 	Tokens     int64                 `json:"tokens"`

@@ -822,9 +822,6 @@ func (s *Service) validateSessionOverrides(ctx context.Context, baseHarnessID st
 	if err := routing.ValidateSessionOverrides(overrides); err != nil {
 		return err
 	}
-	if s.modelValidator == nil {
-		return nil
-	}
 	modelOpt := ports.CleanOptionalText(overrides.Model)
 	if modelOpt == nil {
 		return nil
@@ -833,7 +830,56 @@ func (s *Service) validateSessionOverrides(ctx context.Context, baseHarnessID st
 	if h := ports.CleanOptionalText(overrides.HarnessID); h != nil {
 		effHarness = *h
 	}
+	effortOpt := ports.CleanOptionalText(overrides.Effort)
+	effortExplicit := effortOpt != nil
+	effortVal := ""
+	if effortOpt != nil {
+		effortVal = *effortOpt
+	}
+	if s.modelValidator == nil {
+		if strings.EqualFold(effHarness, "agy") || strings.EqualFold(effHarness, "antigravity") {
+			if base, suffix, ok := foldAGYDelegationModelSuffix(*modelOpt); ok {
+				overrides.Model = &base
+				if !effortExplicit {
+					overrides.Effort = &suffix
+				}
+			}
+		}
+		return nil
+	}
+	if normalizer, ok := s.modelValidator.(ports.ModelPoolNormalizer); ok {
+		norm, err := normalizer.NormalizeSessionModel(ctx, effHarness, *modelOpt, effortVal, effortExplicit)
+		if err != nil {
+			return err
+		}
+		if norm.Model != "" {
+			mCopy := norm.Model
+			overrides.Model = &mCopy
+		}
+		if !effortExplicit && norm.Folded && norm.Effort != "" {
+			eCopy := norm.Effort
+			overrides.Effort = &eCopy
+		}
+		return nil
+	}
 	return s.modelValidator.ValidateSessionModel(ctx, effHarness, *modelOpt)
+}
+
+func foldAGYDelegationModelSuffix(rawModel string) (base, suffix string, ok bool) {
+	trimmed := strings.TrimSpace(rawModel)
+	idx := strings.LastIndexByte(trimmed, '-')
+	if idx <= 0 || idx >= len(trimmed)-1 {
+		return "", "", false
+	}
+	cand := strings.ToLower(strings.TrimSpace(trimmed[idx+1:]))
+	switch cand {
+	case "low", "medium", "high", "xhigh":
+		b := strings.TrimSpace(trimmed[:idx])
+		if b != "" {
+			return b, cand, true
+		}
+	}
+	return "", "", false
 }
 
 func buildSessionOverrides(harnessID, modelName, thinkingEffort *string) *routing.SessionOverrides {

@@ -527,3 +527,195 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 		t.Fatalf("partial NotifyPrefs mismatch: %+v", hydrated.NotifyPrefs)
 	}
 }
+
+func TestBotFolderPositionAutoIncrementsInWriteTxAndOrdersDeterministically(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := t.TempDir()
+
+	botSvc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	folderSvc, err := NewFolderService(db)
+	if err != nil {
+		t.Fatalf("NewFolderService: %v", err)
+	}
+	folder, err := folderSvc.CreateFolder(ctx, CreateBotFolderInput{Name: "Engineering"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+
+	names := []string{"lead", "developer", "reviewer", "researcher"}
+	createdIDs := make([]string, 0, len(names))
+	for i, name := range names {
+		fid := folder.ID
+		b, cErr := botSvc.Create(ctx, CreateBotInput{
+			Name:     name,
+			FolderID: &fid,
+		})
+		if cErr != nil {
+			t.Fatalf("Create %q: %v", name, cErr)
+		}
+		wantPos := int64(i + 1)
+		if b.FolderPosition != wantPos {
+			t.Fatalf("bot %q folder_position = %d, want %d", name, b.FolderPosition, wantPos)
+		}
+		createdIDs = append(createdIDs, b.ID)
+	}
+
+	// List filtered by folder preserves deterministic 1, 2, 3, 4 insertion order.
+	page1, err := botSvc.List(ctx, ListBotsOptions{FolderID: &folder.ID, Limit: 2})
+	if err != nil || len(page1.Items) != 2 || !page1.HasMore || page1.NextCursor == nil {
+		t.Fatalf("List page1: %+v err=%v", page1, err)
+	}
+	page2, err := botSvc.List(ctx, ListBotsOptions{FolderID: &folder.ID, Limit: 10, Cursor: *page1.NextCursor})
+	if err != nil || len(page2.Items) != 2 || page2.HasMore {
+		t.Fatalf("List page2: %+v err=%v", page2, err)
+	}
+	gotNames := []string{
+		page1.Items[0].Name,
+		page1.Items[1].Name,
+		page2.Items[0].Name,
+		page2.Items[1].Name,
+	}
+	for i, want := range names {
+		if gotNames[i] != want {
+			t.Fatalf("ordered bot[%d] = %q, want %q (all=%v)", i, gotNames[i], want, gotNames)
+		}
+	}
+
+	// Moving an ungrouped bot into the folder via Update auto-assigns MAX+1 (5).
+	mover, err := botSvc.Create(ctx, CreateBotInput{Name: "qa"})
+	if err != nil {
+		t.Fatalf("Create mover: %v", err)
+	}
+	moved, err := botSvc.Update(ctx, mover.ID, UpdateBotInput{
+		ExpectedRevision: mover.Revision,
+		FolderID:         pack.Patch[string]{Set: true, Value: folder.ID},
+	})
+	if err != nil {
+		t.Fatalf("Update move into folder: %v", err)
+	}
+	if moved.FolderPosition != 5 {
+		t.Fatalf("moved bot folder_position = %d, want 5", moved.FolderPosition)
+	}
+	_ = createdIDs
+}
+
+func TestBotAGYModelWriteTimeFoldingAnd422FailFast(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := t.TempDir()
+
+	botSvc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	// Inject deterministic AGY model pool normalizer matching real AGY pool behavior.
+	allowedPool := map[string]struct{}{
+		"claude-sonnet-5-5": {},
+		"gemini-4-helium":   {},
+	}
+	botSvc.SetModelNormalizer(func(_ context.Context, harnessID, rawModel, effort string, effortExplicit bool) (NormalizedModelSelection, error) {
+		if harnessID != "agy" {
+			return NormalizedModelSelection{Model: rawModel, Effort: effort}, nil
+		}
+		if _, ok := allowedPool[rawModel]; ok {
+			return NormalizedModelSelection{Model: rawModel, Effort: effort}, nil
+		}
+		folded := foldAGYModelSuffixFallback(rawModel, effort, effortExplicit)
+		if folded.Folded {
+			if _, ok := allowedPool[folded.Model]; ok {
+				return folded, nil
+			}
+		}
+		return NormalizedModelSelection{}, errno.ValidationError.
+			WithMessage("Unknown AGY model " + rawModel).
+			WithDetails(map[string]string{
+				"field":            "model",
+				"harness_id":       "agy",
+				"model":            rawModel,
+				"available_models": "claude-sonnet-5-5, gemini-4-helium",
+			})
+	})
+
+	// 1. POST /v1/bots folds suffix into default_model + default_effort when effort omitted.
+	b1, err := botSvc.Create(ctx, CreateBotInput{
+		Name:             "agy-folded-create",
+		DefaultHarnessID: "agy",
+		DefaultModel:     strPtr("claude-sonnet-5-5-high"),
+	})
+	if err != nil {
+		t.Fatalf("Create AGY folded bot: %v", err)
+	}
+	if b1.DefaultModel == nil || *b1.DefaultModel != "claude-sonnet-5-5" || b1.DefaultEffort != "high" {
+		t.Fatalf("Create fold mismatch: model=%v effort=%q", b1.DefaultModel, b1.DefaultEffort)
+	}
+
+	// 2. Explicit default_effort takes priority over suffix while still folding model ID.
+	b2, err := botSvc.Create(ctx, CreateBotInput{
+		Name:             "agy-explicit-effort",
+		DefaultHarnessID: "agy",
+		DefaultModel:     strPtr("claude-sonnet-5-5-high"),
+		DefaultEffort:    "low",
+	})
+	if err != nil {
+		t.Fatalf("Create AGY explicit effort bot: %v", err)
+	}
+	if b2.DefaultModel == nil || *b2.DefaultModel != "claude-sonnet-5-5" || b2.DefaultEffort != "low" {
+		t.Fatalf("explicit effort mismatch: model=%v effort=%q", b2.DefaultModel, b2.DefaultEffort)
+	}
+
+	// 3. PATCH /v1/bots/:id folds default_model suffix and updates default_effort when omitted.
+	patched, err := botSvc.Update(ctx, b2.ID, UpdateBotInput{
+		ExpectedRevision: b2.Revision,
+		DefaultModel:     pack.Patch[string]{Set: true, Value: "gemini-4-helium-xhigh"},
+	})
+	if err != nil {
+		t.Fatalf("Update AGY folded model: %v", err)
+	}
+	if patched.DefaultModel == nil || *patched.DefaultModel != "gemini-4-helium" || patched.DefaultEffort != "xhigh" {
+		t.Fatalf("PATCH fold mismatch: model=%v effort=%q", patched.DefaultModel, patched.DefaultEffort)
+	}
+
+	// 4. PATCH switching another engine bot to agy folds model and updates effort.
+	claudeBot, err := botSvc.Create(ctx, CreateBotInput{
+		Name:             "switch-to-agy",
+		DefaultHarnessID: "claude",
+	})
+	if err != nil {
+		t.Fatalf("Create claudeBot: %v", err)
+	}
+	switched, err := botSvc.Update(ctx, claudeBot.ID, UpdateBotInput{
+		ExpectedRevision: claudeBot.Revision,
+		DefaultHarnessID: strPtr("agy"),
+		DefaultModel:     pack.Patch[string]{Set: true, Value: "claude-sonnet-5-5-high"},
+	})
+	if err != nil {
+		t.Fatalf("Update switch to agy: %v", err)
+	}
+	if switched.DefaultHarnessID != "agy" || switched.DefaultModel == nil || *switched.DefaultModel != "claude-sonnet-5-5" || switched.DefaultEffort != "high" {
+		t.Fatalf("switch-to-agy mismatch: harness=%q model=%v effort=%q", switched.DefaultHarnessID, switched.DefaultModel, switched.DefaultEffort)
+	}
+
+	// 5. Unknown AGY model fails fast with HTTP 422 common.validation_error and does not mutate DB.
+	_, err = botSvc.Update(ctx, patched.ID, UpdateBotInput{
+		ExpectedRevision: patched.Revision,
+		DefaultModel:     pack.Patch[string]{Set: true, Value: "bogus-nonexistent-agy-model-999"},
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("Update unknown AGY model = %v, want errno.ValidationError", err)
+	}
+	appErr := errno.FromError(err)
+	if appErr.HTTPStatus() != http.StatusUnprocessableEntity || appErr.Code() != "common.validation_error" {
+		t.Fatalf("unexpected error status=%d code=%q", appErr.HTTPStatus(), appErr.Code())
+	}
+	afterReject, err := botSvc.Get(ctx, patched.ID)
+	if err != nil {
+		t.Fatalf("Get after 422 reject: %v", err)
+	}
+	if afterReject.Revision != patched.Revision || afterReject.DefaultModel == nil || *afterReject.DefaultModel != "gemini-4-helium" {
+		t.Fatalf("DB mutated after 422 reject: got rev=%d model=%v", afterReject.Revision, afterReject.DefaultModel)
+	}
+}

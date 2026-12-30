@@ -61,6 +61,7 @@ export {
   type SplitWorkbenchDropPreview,
   type SplitWorkbenchTab,
   type SplitWorkbenchTabRenderContext,
+  type SplitWorkbenchWorkItem,
   type WorkbenchTabKind,
   type WorkbenchViewportMode,
 } from './split-workbench-types';

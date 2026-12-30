@@ -222,7 +222,7 @@ function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
     default_fast:
       typeof obj.default_fast === 'boolean' ? obj.default_fast : false,
     default_permission_mode:
-      parsePermissionMode(obj.default_permission_mode) ?? 'accept_edits',
+      parsePermissionMode(obj.default_permission_mode) ?? 'inherit',
     project_ids: parseStringList(obj.project_ids),
     connector_ids: parseStringList(obj.connector_ids),
   };
