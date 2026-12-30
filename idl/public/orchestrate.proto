@@ -59,6 +59,7 @@ message SwarmTaskView {
   optional CoordinatorWakeView coordinator_wake = 24;
   optional string work_item_id = 25;
   optional string progress_summary = 26;
+  optional int32 pending_child_asks_count = 27;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
@@ -155,6 +156,7 @@ message AutomationView {
   optional string deadline_at = 24;
   optional string work_item_id = 25;
   optional string last_run_at = 26;
+  optional bool skip_on_empty_stdout = 27;
 }
 
 // AutomationPage returns cursor-paginated automations.
@@ -244,6 +246,7 @@ message CreateAutomationRequest {
   bool once = 17 [(api.body) = "once"];
   optional string deadline_at = 18 [(api.body) = "deadline_at"];
   optional string work_item_id = 19 [(api.body) = "work_item_id"];
+  optional bool skip_on_empty_stdout = 20 [(api.body) = "skip_on_empty_stdout"];
 }
 
 // GetAutomationRequest fetches a single automation definition by ID.
@@ -269,6 +272,7 @@ message UpdateAutomationRequest {
   optional string target_connector_id = 14 [(api.body) = "target_connector_id"];
   optional string target_peer_id = 15 [(api.body) = "target_peer_id"];
   optional bool enabled = 16 [(api.body) = "enabled"];
+  optional bool skip_on_empty_stdout = 17 [(api.body) = "skip_on_empty_stdout"];
 }
 
 // ToggleAutomationRequest enables or disables an automation with optional optimistic revision.
@@ -333,6 +337,8 @@ message AutomationConstraintsResponse {
   repeated string allowed_delivery_policies = 5 [(api.go_tag) = 'json:"allowed_delivery_policies"'];
   repeated string allowed_overlap_policies = 6 [(api.go_tag) = 'json:"allowed_overlap_policies"'];
   repeated AutomationHarnessConstraintView harnesses = 7 [(api.go_tag) = 'json:"harnesses"'];
+  optional int64 min_interval_seconds = 8;
+  optional string concurrency_policy = 9;
 }
 
 // TriggerEventAutomationsRequest dispatches a named event to matching event automations.

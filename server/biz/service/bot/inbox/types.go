@@ -150,24 +150,25 @@ type ResolveInput struct {
 
 // ItemView is the read-only projection of an inbox_items record.
 type ItemView struct {
-	ID         string             `json:"id"`
-	Kind       Kind               `json:"kind"`
-	State      State              `json:"state"`
-	Outcome    *ResolutionOutcome `json:"outcome,omitempty"`
-	BotID      string             `json:"bot_id"`
-	SessionID  *string            `json:"session_id,omitempty"`
-	RunID      *string            `json:"run_id,omitempty"`
-	CallID     *string            `json:"call_id,omitempty"`
-	Title      string             `json:"title"`
-	Summary    string             `json:"summary"`
-	Payload    json.RawMessage    `json:"payload"`
-	ArgsHash   *string            `json:"args_hash,omitempty"`
-	Resolution json.RawMessage    `json:"resolution,omitempty"`
-	DecidedVia *string            `json:"decided_via,omitempty"`
-	ExpiresAt  *string            `json:"expires_at,omitempty"`
-	Revision   int64              `json:"revision"`
-	CreatedAt  string             `json:"created_at"`
-	ResolvedAt *string            `json:"resolved_at,omitempty"`
+	ID            string             `json:"id"`
+	Kind          Kind               `json:"kind"`
+	State         State              `json:"state"`
+	Outcome       *ResolutionOutcome `json:"outcome,omitempty"`
+	BotID         string             `json:"bot_id"`
+	SessionID     *string            `json:"session_id,omitempty"`
+	RunID         *string            `json:"run_id,omitempty"`
+	CallID        *string            `json:"call_id,omitempty"`
+	Title         string             `json:"title"`
+	Summary       string             `json:"summary"`
+	Payload       json.RawMessage    `json:"payload"`
+	ArgsHash      *string            `json:"args_hash,omitempty"`
+	Resolution    json.RawMessage    `json:"resolution,omitempty"`
+	DecidedVia    *string            `json:"decided_via,omitempty"`
+	ExpiresAt     *string            `json:"expires_at,omitempty"`
+	Revision      int64              `json:"revision"`
+	CreatedAt     string             `json:"created_at"`
+	ResolvedAt    *string            `json:"resolved_at,omitempty"`
+	SourceNodeSeq *int64             `json:"source_node_seq,omitempty"`
 }
 
 // Page holds a keyset-paginated slice of ItemView items.
@@ -192,20 +193,21 @@ type ResolveView struct {
 
 // AskUserResult is the response returned by POST /v1/ask.
 type AskUserResult struct {
-	OK                bool     `json:"ok"`
-	InboxItemID       string   `json:"inbox_item_id"`
-	WorkItemID        string   `json:"work_item_id,omitempty"`
-	CommentID         string   `json:"comment_id,omitempty"`
-	Status            string   `json:"status"`
-	Cancelled         bool     `json:"cancelled,omitempty"`
-	Approved          *bool    `json:"approved,omitempty"`
-	Choice            *string  `json:"choice,omitempty"`
-	Note              *string  `json:"note,omitempty"`
-	SelectedOptionID  *string  `json:"selected_option_id,omitempty"`
-	SelectedOptionIDs []string `json:"selected_option_ids,omitempty"`
-	SelectedLabel     *string  `json:"selected_label,omitempty"`
-	ReplyText         *string  `json:"reply_text,omitempty"`
-	Attachments       []string `json:"attachments,omitempty"`
+	OK                  bool     `json:"ok"`
+	InboxItemID         string   `json:"inbox_item_id"`
+	WorkItemID          string   `json:"work_item_id,omitempty"`
+	CommentID           string   `json:"comment_id,omitempty"`
+	Status              string   `json:"status"`
+	Cancelled           bool     `json:"cancelled,omitempty"`
+	Approved            *bool    `json:"approved,omitempty"`
+	Choice              *string  `json:"choice,omitempty"`
+	Note                *string  `json:"note,omitempty"`
+	SelectedOptionID    *string  `json:"selected_option_id,omitempty"`
+	SelectedOptionIDs   []string `json:"selected_option_ids,omitempty"`
+	SelectedLabel       *string  `json:"selected_label,omitempty"`
+	ReplyText           *string  `json:"reply_text,omitempty"`
+	Attachments         []string `json:"attachments,omitempty"`
+	ReplacedInboxItemID *string  `json:"replaced_inbox_item_id,omitempty"`
 }
 
 // CmdResolutionDecision is the typed decision payload for a "cmd" inbox card.

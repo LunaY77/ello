@@ -39,13 +39,14 @@ type delegationCandidate struct {
 }
 
 type delegationHydrateData struct {
-	bots              map[string]*model.Bot
-	worktrees         map[string]*model.Worktree
-	activeRuns        map[string]*model.Run
-	latestRuns        map[string]*model.Run
-	dispatches        map[string]*model.DelegationDispatch
-	pendingBySession  map[string]*model.InboxItem
-	subWorkerCountMap map[string]int32
+	bots                  map[string]*model.Bot
+	worktrees             map[string]*model.Worktree
+	activeRuns            map[string]*model.Run
+	latestRuns            map[string]*model.Run
+	dispatches            map[string]*model.DelegationDispatch
+	pendingBySession      map[string]*model.InboxItem
+	subWorkerCountMap     map[string]int32
+	pendingChildAsksCount map[string]int32
 }
 
 // IsSessionOrDescendant reports whether targetSessionID is equal to
@@ -275,13 +276,14 @@ func (s *Service) loadDelegationHydrateData(
 	}
 
 	data := &delegationHydrateData{
-		bots:              make(map[string]*model.Bot, len(botIDSet)),
-		worktrees:         make(map[string]*model.Worktree, len(wtIDSet)),
-		activeRuns:        make(map[string]*model.Run),
-		latestRuns:        make(map[string]*model.Run),
-		dispatches:        make(map[string]*model.DelegationDispatch, len(dispatchIDSet)),
-		pendingBySession:  make(map[string]*model.InboxItem),
-		subWorkerCountMap: make(map[string]int32, len(sessIDSet)),
+		bots:                  make(map[string]*model.Bot, len(botIDSet)),
+		worktrees:             make(map[string]*model.Worktree, len(wtIDSet)),
+		activeRuns:            make(map[string]*model.Run),
+		latestRuns:            make(map[string]*model.Run),
+		dispatches:            make(map[string]*model.DelegationDispatch, len(dispatchIDSet)),
+		pendingBySession:      make(map[string]*model.InboxItem),
+		subWorkerCountMap:     make(map[string]int32, len(sessIDSet)),
+		pendingChildAsksCount: make(map[string]int32, len(sessIDSet)),
 	}
 
 	if len(botIDSet) > 0 {
@@ -343,11 +345,12 @@ func (s *Service) loadDelegationHydrateData(
 		if err := s.loadDelegationPendingInbox(ctx, sessIDs, data); err != nil {
 			return nil, err
 		}
-		counts, err := s.countRecursiveActiveSubWorkers(ctx, sessIDs)
+		counts, childAskCounts, err := s.countRecursiveActiveSubWorkers(ctx, sessIDs)
 		if err != nil {
 			return nil, err
 		}
 		data.subWorkerCountMap = counts
+		data.pendingChildAsksCount = childAskCounts
 	}
 	return data, nil
 }
@@ -460,13 +463,13 @@ func (s *Service) loadDelegationPendingInbox(ctx context.Context, sessIDs []stri
 }
 
 // countRecursiveActiveSubWorkers performs a bounded, cycle-safe batched BFS
-// starting from each direct child session to count unique active descendant
-// delegations (child sessions with active runs/pending inbox or non-terminal
-// Swarm tasks).
-func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessionIDs []string) (map[string]int32, error) {
+// starting from each direct child session to count both unique active
+// descendant delegations and pending choice inbox asks owned by descendants.
+func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessionIDs []string) (map[string]int32, map[string]int32, error) {
 	counts := make(map[string]int32, len(rootSessionIDs))
+	childAsks := make(map[string]int32, len(rootSessionIDs))
 	if len(rootSessionIDs) == 0 {
-		return counts, nil
+		return counts, childAsks, nil
 	}
 
 	type childEdge struct {
@@ -547,12 +550,13 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 			}
 			return nil
 		}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		frontier = mapKeys(nextSet)
 	}
 
 	activeSessionSet := make(map[string]struct{})
+	pendingChoiceIDsBySession := make(map[string][]string)
 	if len(allDescSessions) > 0 {
 		descIDs := mapKeys(allDescSessions)
 		r := s.db.ReaderQuery.Run
@@ -577,7 +581,7 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 				activeSessionSet[ar.SessionID] = struct{}{}
 			}
 			pendingRows, err := inb.WithContext(ctx).
-				Select(inb.SessionID).
+				Select(inb.ID, inb.Kind, inb.SessionID).
 				Where(inb.SessionID.In(batch...), inb.State.Eq("pending")).
 				Find()
 			if err != nil {
@@ -586,16 +590,20 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 			for _, pr := range pendingRows {
 				if pr.SessionID != nil && *pr.SessionID != "" {
 					activeSessionSet[*pr.SessionID] = struct{}{}
+					if pr.Kind == "choice" {
+						pendingChoiceIDsBySession[*pr.SessionID] = append(pendingChoiceIDsBySession[*pr.SessionID], pr.ID)
+					}
 				}
 			}
 			return nil
 		}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	for _, rootSID := range rootSessionIDs {
 		activeKeys := make(map[string]struct{})
+		descAskIDs := make(map[string]struct{})
 		seenNodes := map[string]struct{}{rootSID: {}}
 		queue := []string{rootSID}
 		for len(queue) > 0 {
@@ -610,6 +618,9 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 					}
 				}
 				if e.childSessionID != "" {
+					for _, askID := range pendingChoiceIDsBySession[e.childSessionID] {
+						descAskIDs[askID] = struct{}{}
+					}
 					if _, visited := seenNodes[e.childSessionID]; !visited {
 						seenNodes[e.childSessionID] = struct{}{}
 						queue = append(queue, e.childSessionID)
@@ -618,8 +629,9 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 			}
 		}
 		counts[rootSID] = int32(len(activeKeys))
+		childAsks[rootSID] = int32(len(descAskIDs))
 	}
-	return counts, nil
+	return counts, childAsks, nil
 }
 
 func (s *Service) buildDelegationItem(
@@ -713,22 +725,23 @@ func (s *Service) buildDelegationItem(
 	startedAt, elapsedSec := resolveDelegationTiming(cand, activeRun, latestRun, disp, status, now)
 
 	return DelegationItem{
-		ID:              id,
-		SessionID:       sessionID,
-		TaskID:          taskID,
-		BotID:           botID,
-		BotName:         botName,
-		BotAvatarRef:    botAvatarRef,
-		OriginBotName:   originBotName,
-		Title:           title,
-		Status:          status,
-		CurrentActivity: currentActivity,
-		StartedAt:       startedAt,
-		ElapsedSeconds:  elapsedSec,
-		Branch:          branch,
-		SubWorkerCount:  data.subWorkerCountMap[sessionID],
-		Brief:           brief,
-		PendingDecision: pendingDecision,
+		ID:                    id,
+		SessionID:             sessionID,
+		TaskID:                taskID,
+		BotID:                 botID,
+		BotName:               botName,
+		BotAvatarRef:          botAvatarRef,
+		OriginBotName:         originBotName,
+		Title:                 title,
+		Status:                status,
+		CurrentActivity:       currentActivity,
+		StartedAt:             startedAt,
+		ElapsedSeconds:        elapsedSec,
+		Branch:                branch,
+		SubWorkerCount:        data.subWorkerCountMap[sessionID],
+		Brief:                 brief,
+		PendingDecision:       pendingDecision,
+		PendingChildAsksCount: data.pendingChildAsksCount[sessionID],
 	}
 }
 
@@ -737,6 +750,18 @@ func resolveDelegationStatus(
 	activeRun, latestRun *model.Run,
 	pendingDecision *DelegationPendingDecision,
 ) DelegationStatus {
+	// Hard invariant: once a delegation task reaches a terminal status
+	// (completed/failed/cancelled), child asks or linked pending cards MUST
+	// NEVER overwrite its status back to needs_you; pending_child_asks_count
+	// surfaces descendant asks separately.
+	if cand.task != nil {
+		switch strings.TrimSpace(cand.task.Status) {
+		case "completed":
+			return DelegationStatusCompleted
+		case "failed", "cancelled":
+			return DelegationStatusFailed
+		}
+	}
 	if pendingDecision != nil {
 		return DelegationStatusNeedsYou
 	}
@@ -747,14 +772,7 @@ func resolveDelegationStatus(
 		return DelegationStatusRunning
 	}
 	if cand.task != nil {
-		switch strings.TrimSpace(cand.task.Status) {
-		case "completed":
-			return DelegationStatusCompleted
-		case "failed", "cancelled":
-			return DelegationStatusFailed
-		default:
-			return DelegationStatusRunning
-		}
+		return DelegationStatusRunning
 	}
 	if latestRun != nil {
 		switch latestRun.Status {

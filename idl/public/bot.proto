@@ -850,6 +850,7 @@ message WorkItemView {
   optional WorkItemAskView active_ask = 28;
   optional WorkItemSourceView source = 29;
   optional string waiting_since = 30;
+  optional int32 pending_child_asks_count = 31;
 }
 
 // WorkItemProgressPayload carries structured milestone progress on kind="progress" comments.
@@ -935,6 +936,7 @@ message WorkItemDetailView {
   optional string swarm_id = 36;
   repeated WorkItemArtifactView artifacts = 37 [(api.go_tag) = 'json:"artifacts,omitempty"'];
   optional string artifacts_dir = 38;
+  optional int32 pending_child_asks_count = 39;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -1168,6 +1170,7 @@ message InboxItemView {
   int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
   string created_at = 17 [(api.go_tag) = 'json:"created_at"'];
   optional string resolved_at = 18;
+  optional int64 source_node_seq = 19;
 }
 
 // ListInboxItemsRequest filters and paginates unified Inbox cards.
@@ -1201,7 +1204,7 @@ message ResolveInboxItemRequest {
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
   string kind = 3 [(api.body) = "kind"];
   optional string decision = 4 [(api.body) = "decision"];
-  optional string action = 5 [(api.body) = "action"];
+  reserved 5;
   optional string remember_scope = 6 [(api.body) = "remember_scope"];
   repeated string selected_option_ids = 7 [(api.body) = "selected_option_ids"];
   optional string edited_body = 8 [(api.body) = "edited_body"];
@@ -1242,6 +1245,7 @@ message AskUserRequest {
   optional string item_id = 7 [(api.body) = "item_id"];
   bool multi_select = 8 [(api.body) = "multi_select"];
   optional bool cancel_on_timeout = 9 [(api.body) = "cancel_on_timeout"];
+  optional string replace_inbox_item_id = 10 [(api.body) = "replace_inbox_item_id"];
 }
 
 // AskUserResponse returns the created or resolved choice Inbox card and bound work item metadata.
@@ -1260,6 +1264,7 @@ message AskUserResponse {
   optional string reply_text = 12;
   repeated string attachments = 13 [(api.go_tag) = 'json:"attachments,omitempty"'];
   bool cancelled = 14 [(api.go_tag) = 'json:"cancelled,omitempty"'];
+  optional string replaced_inbox_item_id = 15;
 }
 
 // ListAsksRequest lists choice Inbox items scoped to the calling Bot and Session.

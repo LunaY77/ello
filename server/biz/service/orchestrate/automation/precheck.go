@@ -190,11 +190,13 @@ func validatePrecheckStage(argv []string) error {
 
 // PrecheckResult summarizes a single precheck command execution.
 type PrecheckResult struct {
-	ExitCode   int
-	Output     string
-	DurationMS int64
-	TimedOut   bool
-	Error      string
+	ExitCode        int
+	Output          string
+	Stdout          string
+	StdoutSeparated bool
+	DurationMS      int64
+	TimedOut        bool
+	Error           string
 }
 
 // Passed reports whether precheck exited with code 0 without timeout or error.
@@ -205,6 +207,27 @@ func (r PrecheckResult) Passed() bool {
 // Skipped reports whether precheck cleanly exited with a non-zero status code.
 func (r PrecheckResult) Skipped() bool {
 	return !r.TimedOut && r.Error == "" && r.ExitCode != 0
+}
+
+// ShouldSkip reports whether the automation run should skip at zero LLM token
+// cost based on precheck exit status and stdout emptiness. Non-zero exit codes
+// always skip; when skipOnEmptyStdout is true (default), exit code 0 with blank
+// stdout also skips in milliseconds without launching an LLM session.
+func (r PrecheckResult) ShouldSkip(skipOnEmptyStdout bool) bool {
+	if r.TimedOut || r.Error != "" {
+		return false
+	}
+	if r.ExitCode != 0 {
+		return true
+	}
+	if !skipOnEmptyStdout {
+		return false
+	}
+	stdoutText := r.Stdout
+	if !r.StdoutSeparated {
+		stdoutText = r.Output
+	}
+	return strings.TrimSpace(stdoutText) == ""
 }
 
 // PrecheckRunner executes validated precheck pipelines without a shell.
@@ -235,7 +258,7 @@ func (r *execPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout t
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	exitCode, out, execErr := runExecPipeline(runCtx, stages, cwd)
+	exitCode, stdoutRaw, out, execErr := runExecPipeline(runCtx, stages, cwd)
 	elapsed := time.Since(start).Milliseconds()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		return PrecheckResult{
@@ -254,9 +277,17 @@ func (r *execPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout t
 	}
 	if r.redactor != nil {
 		out = r.redactor.RedactText(out)
+		stdoutRaw = r.redactor.RedactText(stdoutRaw)
 	}
 	out = truncateUTF8Head(out, DefaultPrecheckMaxOutBytes)
-	return PrecheckResult{ExitCode: exitCode, Output: out, DurationMS: elapsed}
+	stdoutRaw = truncateUTF8Head(stdoutRaw, DefaultPrecheckMaxOutBytes)
+	return PrecheckResult{
+		ExitCode:        exitCode,
+		Output:          out,
+		Stdout:          stdoutRaw,
+		StdoutSeparated: true,
+		DurationMS:      elapsed,
+	}
 }
 
 type lockedLimitedBuffer struct {
@@ -320,16 +351,16 @@ type pipelineStageIO struct {
 // runExecPipeline runs all pipeline stages directly (no shell) under a
 // mandatory proc.TreeGuard. Initialization or attachment failure fails closed
 // so precheck commands can never run unconfined or leak child processes.
-func runExecPipeline(ctx context.Context, stages [][]string, cwd string) (int, string, error) {
+func runExecPipeline(ctx context.Context, stages [][]string, cwd string) (int, string, string, error) {
 	guard, guardErr := proc.NewTreeGuard()
 	if guardErr != nil {
-		return -1, "", fmt.Errorf("initialize precheck process tree guard: %w", guardErr)
+		return -1, "", "", fmt.Errorf("initialize precheck process tree guard: %w", guardErr)
 	}
 	defer func() { _ = guard.Close() }()
 
 	pio, err := buildPipelineCmds(ctx, stages, cwd, guard)
 	if err != nil {
-		return -1, "", err
+		return -1, "", "", err
 	}
 	started, startErr := startPipelineCmds(pio, guard)
 	if startErr != nil {
@@ -340,7 +371,7 @@ func runExecPipeline(ctx context.Context, stages [][]string, cwd string) (int, s
 			}
 			_ = c.Wait()
 		}
-		return -1, "", startErr
+		return -1, "", "", startErr
 	}
 
 	// Ensure a context timeout kills the full process tree promptly across all
@@ -359,9 +390,10 @@ func runExecPipeline(ctx context.Context, stages [][]string, cwd string) (int, s
 	close(doneCh)
 	<-watchDone
 	if waitErr != nil {
-		return -1, "", waitErr
+		return -1, "", "", waitErr
 	}
-	return exitCode, combinePipelineOutput(pio.lastOut.String(), joinStageStderr(pio.stderrBufs)), nil
+	stdoutStr := pio.lastOut.String()
+	return exitCode, stdoutStr, combinePipelineOutput(stdoutStr, joinStageStderr(pio.stderrBufs)), nil
 }
 
 func buildPipelineCmds(

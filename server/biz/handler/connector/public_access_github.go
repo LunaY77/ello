@@ -231,6 +231,9 @@ func (h *Handler) GetConnectorGitHubStatus(ctx context.Context, c *app.RequestCo
 		h.writeError(c, err)
 		return
 	}
+	if status.OK && status.AuthMode == conngh.GitHubAuthCLI {
+		_ = h.manager.SyncGitHubCLIConnected(ctx, &cid)
+	}
 	if status.Error != nil && *status.Error != "" {
 		safe := h.redactText(*status.Error)
 		status.Error = &safe

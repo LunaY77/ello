@@ -154,6 +154,7 @@ type View struct {
 	OverlapPolicy     OverlapPolicy  `json:"overlap_policy"`
 	PrecheckCmd       *string        `json:"precheck_cmd,omitempty"`
 	PrecheckTimeoutS  int64          `json:"precheck_timeout_s"`
+	SkipOnEmptyStdout bool           `json:"skip_on_empty_stdout"`
 	Prompt            string         `json:"prompt"`
 	DeliveryPolicy    DeliveryPolicy `json:"delivery_policy"`
 	TargetConnectorID *string        `json:"target_connector_id,omitempty"`
@@ -239,6 +240,7 @@ type CreateAutomationInput struct {
 	OverlapPolicy     OverlapPolicy
 	PrecheckCmd       *string
 	PrecheckTimeoutS  int64
+	SkipOnEmptyStdout *bool
 	Prompt            string
 	DeliveryPolicy    DeliveryPolicy
 	TargetConnectorID *string
@@ -264,6 +266,7 @@ type UpdateAutomationInput struct {
 	OverlapPolicy     *OverlapPolicy
 	PrecheckCmd       pack.Patch[string]
 	PrecheckTimeoutS  *int64
+	SkipOnEmptyStdout *bool
 	Prompt            *string
 	DeliveryPolicy    *DeliveryPolicy
 	TargetConnectorID pack.Patch[string]
@@ -374,6 +377,7 @@ func rowToAutomationView(row *model.Automation) View {
 		OverlapPolicy:     OverlapPolicy(row.OverlapPolicy),
 		PrecheckCmd:       row.PrecheckCmd,
 		PrecheckTimeoutS:  row.PrecheckTimeoutS,
+		SkipOnEmptyStdout: row.SkipOnEmptyStdout != 0,
 		Prompt:            row.Prompt,
 		DeliveryPolicy:    DeliveryPolicy(row.DeliveryPolicy),
 		TargetConnectorID: row.TargetConnectorID,

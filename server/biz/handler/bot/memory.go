@@ -22,6 +22,27 @@ const (
 	defaultBackgroundMemoryTidyTimeout = 60 * time.Second
 )
 
+func buildInternalMemoryWriteOptions(
+	fields pack.FieldSet,
+	maintenance *string,
+	memType string,
+	codeRefs []string,
+) memory.InternalWriteOptions {
+	var opts memory.InternalWriteOptions
+	if maintenance != nil && trimmed(*maintenance) != "" {
+		m := memory.Maintenance(trimmed(*maintenance))
+		opts.Maintenance = &m
+	}
+	if fields.Has("type") && trimmed(memType) != "" {
+		t := memory.Type(trimmed(memType))
+		opts.Type = &t
+	}
+	if fields.Has("code_refs") {
+		opts.CodeRefs = codeRefs
+	}
+	return opts
+}
+
 func buildMemoryTopicPutInput(
 	fields pack.FieldSet,
 	desc, memType, body string,
@@ -185,7 +206,8 @@ func (h *Handler) PutBotMemoryTopic(ctx context.Context, c *app.RequestContext) 
 		}
 		caller := toMemoryWriteCaller(scope, isAgent)
 		if fields.Has("content") && !fields.Has("description") {
-			wRes, wErr := h.memory.InternalWriteWithCaller(ctx, req.GetBotId(), nil, req.GetTopic(), req.GetContent(), req.ExpectedRevision, "bot", caller)
+			wOpts := buildInternalMemoryWriteOptions(fields, req.Maintenance, req.GetType(), req.GetCodeRefs())
+			wRes, wErr := h.memory.InternalWriteWithOptions(ctx, req.GetBotId(), nil, req.GetTopic(), req.GetContent(), req.ExpectedRevision, "bot", caller, wOpts)
 			if wErr != nil {
 				return nil, wErr
 			}
@@ -317,7 +339,8 @@ func (h *Handler) PutProjectMemoryTopic(ctx context.Context, c *app.RequestConte
 			if scope != nil {
 				botID = scope.BotID
 			}
-			wRes, wErr := h.memory.InternalWriteWithCaller(ctx, botID, &pid, req.GetTopic(), req.GetContent(), req.ExpectedRevision, "project", caller)
+			wOpts := buildInternalMemoryWriteOptions(fields, req.Maintenance, req.GetType(), req.GetCodeRefs())
+			wRes, wErr := h.memory.InternalWriteWithOptions(ctx, botID, &pid, req.GetTopic(), req.GetContent(), req.ExpectedRevision, "project", caller, wOpts)
 			if wErr != nil {
 				return nil, wErr
 			}

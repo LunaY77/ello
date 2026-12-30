@@ -1053,10 +1053,11 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 	askOpts := inboxOptionsToAskOptions(in.Options)
 	now := s.db.NowISO()
 	var (
-		updatedItem   *model.WorkItem
-		createdInb    *model.InboxItem
-		createdLink   *model.WorkItemLink
-		supersededIDs []string
+		updatedItem         *model.WorkItem
+		createdInb          *model.InboxItem
+		createdLink         *model.WorkItemLink
+		supersededIDs       []string
+		replacedInboxItemID *string
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
@@ -1074,27 +1075,29 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			authorBot = *in.AuthorBotID
 		}
 		res, events, pErr := persistAskAndChoiceCardInTx(ctx, tx, askPersistParams{
-			itemRow:     row,
-			isNewItem:   false,
-			inboxID:     inboxID,
-			commentID:   commentID,
-			linkID:      linkID,
-			question:    question,
-			commentBody: strings.TrimSpace(in.CommentBody),
-			options:     askOpts,
-			multiSelect: in.MultiSelect,
-			allowNote:   in.AllowNote,
-			authorBotID: authorBot,
-			inboxBotID:  row.OwnerBotID,
-			inboxSessID: row.SessionID,
-			inboxTitle:  question,
-			inboxSumm:   row.Title,
+			itemRow:            row,
+			isNewItem:          false,
+			inboxID:            inboxID,
+			commentID:          commentID,
+			linkID:             linkID,
+			question:           question,
+			commentBody:        strings.TrimSpace(in.CommentBody),
+			options:            askOpts,
+			multiSelect:        in.MultiSelect,
+			allowNote:          in.AllowNote,
+			authorBotID:        authorBot,
+			inboxBotID:         row.OwnerBotID,
+			inboxSessID:        row.SessionID,
+			inboxTitle:         inbox.FormatChoiceTitle(question),
+			inboxSumm:          row.Title,
+			replaceInboxItemID: in.ReplaceInboxItemID,
 		}, now)
 		if pErr != nil {
 			return nil, pErr
 		}
 		updatedItem, createdInb, createdLink = row, res.inboxItem, res.link
 		supersededIDs = res.supersededIDs
+		replacedInboxItemID = res.replacedInboxItemID
 		return events, nil
 	})
 	if err != nil {
@@ -1130,6 +1133,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			Label:       createdLink.Label,
 			CreatedAt:   createdLink.CreatedAt,
 		},
+		ReplacedInboxItemID: replacedInboxItemID,
 	}, nil
 }
 
@@ -1863,7 +1867,7 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		}
 	}
 
-	pendingByItem, earliestPendingAt, activeAskByItem, err := s.loadItemProjections(ctx, itemIDs)
+	pendingByItem, earliestPendingAt, activeAskByItem, pendingChildAsksByItem, err := s.loadItemProjections(ctx, rows, itemIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1900,32 +1904,33 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		activeAsk := activeAskByItem[r.ID]
 		waitingSince := resolveWaitingSince(activeAsk, earliestPendingAt[r.ID])
 		out[i] = View{
-			ID:                r.ID,
-			OwnerBotID:        r.OwnerBotID,
-			OwnerBotName:      ownerName,
-			OriginBotID:       r.OriginBotID,
-			OriginBotName:     lookupOptionalMapStr(r.OriginBotID, botNames),
-			ProjectID:         r.ProjectID,
-			WorktreeID:        r.WorktreeID,
-			WorktreeBranch:    lookupOptionalMapStr(r.WorktreeID, wtBranches),
-			SessionID:         r.SessionID,
-			SwarmTaskID:       r.SwarmTaskID,
-			Title:             r.Title,
-			Description:       r.Description,
-			DoneMeans:         r.DoneMeans,
-			Status:            Status(r.Status),
-			WaitingNote:       r.WaitingNote,
-			Priority:          Priority(r.Priority),
-			PendingInboxCount: len(pendIDs),
-			PendingInboxIDs:   pendIDs,
-			Progress:          ProgressSummary{},
-			Revision:          r.Revision,
-			CreatedAt:         r.CreatedAt,
-			UpdatedAt:         r.UpdatedAt,
-			ClosedAt:          r.ClosedAt,
-			ActiveAsk:         activeAsk,
-			Source:            srcView,
-			WaitingSince:      waitingSince,
+			ID:                    r.ID,
+			OwnerBotID:            r.OwnerBotID,
+			OwnerBotName:          ownerName,
+			OriginBotID:           r.OriginBotID,
+			OriginBotName:         lookupOptionalMapStr(r.OriginBotID, botNames),
+			ProjectID:             r.ProjectID,
+			WorktreeID:            r.WorktreeID,
+			WorktreeBranch:        lookupOptionalMapStr(r.WorktreeID, wtBranches),
+			SessionID:             r.SessionID,
+			SwarmTaskID:           r.SwarmTaskID,
+			Title:                 r.Title,
+			Description:           r.Description,
+			DoneMeans:             r.DoneMeans,
+			Status:                Status(r.Status),
+			WaitingNote:           r.WaitingNote,
+			Priority:              Priority(r.Priority),
+			PendingInboxCount:     len(pendIDs),
+			PendingInboxIDs:       pendIDs,
+			Progress:              ProgressSummary{},
+			Revision:              r.Revision,
+			CreatedAt:             r.CreatedAt,
+			UpdatedAt:             r.UpdatedAt,
+			ClosedAt:              r.ClosedAt,
+			ActiveAsk:             activeAsk,
+			Source:                srcView,
+			WaitingSince:          waitingSince,
+			PendingChildAsksCount: pendingChildAsksByItem[r.ID],
 		}
 	}
 	return out, nil
@@ -1947,24 +1952,33 @@ func resolveWaitingSince(activeAsk *AskPayload, earliestPendingInboxAt string) *
 
 func (s *Service) loadItemProjections(
 	ctx context.Context,
+	rows []*model.WorkItem,
 	itemIDs []string,
-) (map[string][]string, map[string]string, map[string]*AskPayload, error) {
+) (map[string][]string, map[string]string, map[string]*AskPayload, map[string]int, error) {
+	itemByID := make(map[string]*model.WorkItem, len(rows))
+	for _, r := range rows {
+		itemByID[r.ID] = r
+	}
 	pendingByItem := make(map[string][]string, len(itemIDs))
 	earliestPendingAt := make(map[string]string, len(itemIDs))
+	pendingChildAsksByItem := make(map[string]int, len(itemIDs))
 	var pendPairs []struct {
 		ItemID      string
 		InboxItemID string
+		Kind        string
+		SessionID   *string
 		CreatedAt   string
 	}
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Table("work_item_links AS l").
-		Select("l.item_id, l.inbox_item_id, i.created_at").
+		Select("l.item_id, l.inbox_item_id, i.kind, i.session_id, i.created_at").
 		Joins("JOIN inbox_items AS i ON i.id = l.inbox_item_id").
 		Where("l.item_id IN ? AND i.state = ?", itemIDs, "pending").
 		Order("i.created_at ASC, i.id ASC").
 		Scan(&pendPairs).Error; err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
+	choiceSessSet := make(map[string]struct{})
 	for _, p := range pendPairs {
 		pendingByItem[p.ItemID] = append(pendingByItem[p.ItemID], p.InboxItemID)
 		if p.CreatedAt != "" {
@@ -1972,6 +1986,72 @@ func (s *Service) loadItemProjections(
 				earliestPendingAt[p.ItemID] = p.CreatedAt
 			}
 		}
+		if p.Kind == string(inbox.KindChoice) && p.SessionID != nil && strings.TrimSpace(*p.SessionID) != "" {
+			choiceSessSet[strings.TrimSpace(*p.SessionID)] = struct{}{}
+		}
+	}
+
+	// Identify which pending choice inbox items belong to child/sub-delegation
+	// sessions (depth >= 2, or child session distinct from the work item's own
+	// bound session, or any ask attached after the parent entered a terminal state).
+	deepChildSessions := make(map[string]bool)
+	hasParentSession := make(map[string]bool)
+	if len(choiceSessSet) > 0 {
+		sessList := mapKeys(choiceSessSet)
+		var deepTasks []struct {
+			AssignedSessionID *string `gorm:"column:assigned_session_id"`
+			Depth             int64   `gorm:"column:depth"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Table("delegation_tasks").
+			Select("assigned_session_id, depth").
+			Where("assigned_session_id IN ? AND depth >= 2", sessList).
+			Find(&deepTasks).Error; err == nil {
+			for _, dt := range deepTasks {
+				if dt.AssignedSessionID != nil && strings.TrimSpace(*dt.AssignedSessionID) != "" {
+					deepChildSessions[strings.TrimSpace(*dt.AssignedSessionID)] = true
+				}
+			}
+		}
+		var sessParents []struct {
+			ID              string  `gorm:"column:id"`
+			ParentSessionID *string `gorm:"column:parent_session_id"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Table("sessions").
+			Select("id, parent_session_id").
+			Where("id IN ? AND parent_session_id IS NOT NULL AND parent_session_id != ''", sessList).
+			Find(&sessParents).Error; err == nil {
+			for _, sp := range sessParents {
+				hasParentSession[sp.ID] = true
+			}
+		}
+	}
+	countedChildAsksByItem := make(map[string]map[string]struct{}, len(itemIDs))
+	for _, p := range pendPairs {
+		if p.Kind != string(inbox.KindChoice) || p.SessionID == nil || strings.TrimSpace(*p.SessionID) == "" {
+			continue
+		}
+		askSID := strings.TrimSpace(*p.SessionID)
+		wi := itemByID[p.ItemID]
+		isChild := deepChildSessions[askSID]
+		if !isChild && wi != nil {
+			if isTerminalStatus(Status(wi.Status)) {
+				isChild = true
+			} else if wi.SessionID != nil && strings.TrimSpace(*wi.SessionID) != "" &&
+				askSID != strings.TrimSpace(*wi.SessionID) && hasParentSession[askSID] {
+				isChild = true
+			}
+		}
+		if isChild {
+			if countedChildAsksByItem[p.ItemID] == nil {
+				countedChildAsksByItem[p.ItemID] = make(map[string]struct{})
+			}
+			countedChildAsksByItem[p.ItemID][p.InboxItemID] = struct{}{}
+		}
+	}
+	for id, set := range countedChildAsksByItem {
+		pendingChildAsksByItem[id] = len(set)
 	}
 
 	activeAskByItem := make(map[string]*AskPayload, len(itemIDs))
@@ -1983,7 +2063,7 @@ func (s *Service) loadItemProjections(
 		Order(s.db.ReaderQuery.WorkItemComment.CreatedAt.Desc(), s.db.ReaderQuery.WorkItemComment.ID.Desc()).
 		Find()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	for _, cmt := range askRows {
 		if _, alreadyFound := activeAskByItem[cmt.ItemID]; alreadyFound {
@@ -1993,7 +2073,7 @@ func (s *Service) loadItemProjections(
 			activeAskByItem[cmt.ItemID] = ask
 		}
 	}
-	return pendingByItem, earliestPendingAt, activeAskByItem, nil
+	return pendingByItem, earliestPendingAt, activeAskByItem, pendingChildAsksByItem, nil
 }
 
 func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -291,7 +290,7 @@ func (e *Engine) fireScheduledAutomation(ctx context.Context, auto *model.Automa
 			if rErr := e.inboxRecorder.RecordFailure(ctx, ports.InboxFailureInput{
 				BotID:        auto.BotID,
 				RefID:        auto.ID,
-				Title:        fmt.Sprintf("Automation %q blocked at schedule trigger", auto.Name),
+				Title:        formatAutomationFailTitle(auto.Name),
 				ErrorCode:    appErr.Code(),
 				ErrorMessage: appErr.Detail(),
 				HarnessID:    &botRow.DefaultHarnessID,

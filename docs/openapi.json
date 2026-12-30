@@ -13,6 +13,27 @@
       }
     },
     "schemas": {
+      "ActiveRewindView": {
+        "description": "ActiveRewindView describes the latest un-restored rewind checkpoint on a session.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "discarded_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rewind_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "discarded_count",
+          "rewind_id"
+        ],
+        "type": "object"
+      },
       "ActiveRunSummaryView": {
         "description": "ActiveRunSummaryView summarizes a session's currently active run.",
         "properties": {
@@ -789,6 +810,10 @@
             "nullable": true,
             "type": "string"
           },
+          "replace_inbox_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
           "timeout_seconds": {
             "format": "double",
             "nullable": true,
@@ -832,6 +857,10 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "replaced_inbox_item_id": {
+            "nullable": true,
+            "type": "string"
           },
           "reply_text": {
             "nullable": true,
@@ -905,11 +934,20 @@
             "format": "int64",
             "type": "integer"
           },
+          "concurrency_policy": {
+            "nullable": true,
+            "type": "string"
+          },
           "harnesses": {
             "items": {
               "$ref": "#/components/schemas/AutomationHarnessConstraintView"
             },
             "type": "array"
+          },
+          "min_interval_seconds": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "resolved_harness_id": {
             "nullable": true,
@@ -1245,6 +1283,10 @@
           "schedule_expr": {
             "nullable": true,
             "type": "string"
+          },
+          "skip_on_empty_stdout": {
+            "nullable": true,
+            "type": "boolean"
           },
           "target_connector_id": {
             "nullable": true,
@@ -3944,6 +3986,10 @@
           "schedule_expr": {
             "nullable": true,
             "type": "string"
+          },
+          "skip_on_empty_stdout": {
+            "nullable": true,
+            "type": "boolean"
           },
           "target_connector_id": {
             "nullable": true,
@@ -7209,6 +7255,11 @@
             "nullable": true,
             "type": "string"
           },
+          "source_node_seq": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "state": {
             "$ref": "#/components/schemas/InboxState"
           },
@@ -8185,6 +8236,33 @@
         ],
         "type": "object"
       },
+      "NextAction": {
+        "properties": {
+          "command": {
+            "description": "Suggested CLI command for self-healing discovery or recovery.",
+            "nullable": true,
+            "type": "string"
+          },
+          "label": {
+            "description": "Short human-readable description of the suggested follow-up action.",
+            "type": "string"
+          },
+          "method": {
+            "description": "Suggested HTTP method for control-plane recovery.",
+            "nullable": true,
+            "type": "string"
+          },
+          "path": {
+            "description": "Suggested HTTP route path for control-plane recovery.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
       "NoiseReductionMode": {
         "enum": [
           "off",
@@ -8727,6 +8805,13 @@
             "nullable": true,
             "type": "string"
           },
+          "next_actions": {
+            "items": {
+              "$ref": "#/components/schemas/NextAction"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "origin": {
             "$ref": "#/components/schemas/ErrorOrigin"
           },
@@ -8752,7 +8837,7 @@
             "type": "string"
           },
           "trace_id": {
-            "description": "32-character OpenTelemetry trace ID when tracing is active.",
+            "description": "32-character trace correlation ID attached to every response.",
             "nullable": true,
             "type": "string"
           },
@@ -9139,11 +9224,37 @@
           "channel_label": {
             "type": "string"
           },
+          "delta_memory_entries": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "delta_memory_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
           "engine_channel": {
             "type": "string"
           },
+          "frozen_prompt_meta": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          },
+          "frozen_prompt_text": {
+            "nullable": true,
+            "type": "string"
+          },
+          "frozen_prompt_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
           "harness_id": {
             "type": "string"
+          },
+          "last_synced_context_meta": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
           },
           "layers": {
             "items": {
@@ -9151,8 +9262,22 @@
             },
             "type": "array"
           },
+          "pending_context_delta_preview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "prompt_frozen": {
+            "type": "boolean"
+          },
+          "reserved_output_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
           "session_id": {
             "type": "string"
+          },
+          "tools_included_in_harness_base": {
+            "type": "boolean"
           },
           "total_prompt_tokens": {
             "format": "int64",
@@ -9162,10 +9287,16 @@
         "required": [
           "bot_id",
           "channel_label",
+          "delta_memory_entries",
+          "delta_memory_tokens",
           "engine_channel",
+          "frozen_prompt_tokens",
           "harness_id",
           "layers",
+          "prompt_frozen",
+          "reserved_output_tokens",
           "session_id",
+          "tools_included_in_harness_base",
           "total_prompt_tokens"
         ],
         "type": "object"
@@ -10328,10 +10459,6 @@
       "ResolveInboxItemRequest": {
         "description": "ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card.",
         "properties": {
-          "action": {
-            "nullable": true,
-            "type": "string"
-          },
           "attachments": {
             "items": {
               "type": "string"
@@ -11079,6 +11206,11 @@
             "nullable": true,
             "type": "string"
           },
+          "pending_child_asks_count": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "pending_decision": {
             "allOf": [
               {
@@ -11263,6 +11395,14 @@
       "SessionView": {
         "description": "SessionView is the hydrated control-plane view of a session.",
         "properties": {
+          "active_rewind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ActiveRewindView"
+              }
+            ],
+            "nullable": true
+          },
           "active_run": {
             "allOf": [
               {
@@ -12153,6 +12293,11 @@
             },
             "type": "array"
           },
+          "pending_child_asks_count": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "progress_summary": {
             "nullable": true,
             "type": "string"
@@ -12767,6 +12912,10 @@
           "schedule_expr": {
             "nullable": true,
             "type": "string"
+          },
+          "skip_on_empty_stdout": {
+            "nullable": true,
+            "type": "boolean"
           },
           "target_connector_id": {
             "nullable": true,
@@ -14224,6 +14373,11 @@
           "owner_bot_name": {
             "type": "string"
           },
+          "pending_child_asks_count": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "pending_inbox_count": {
             "format": "int32",
             "type": "integer"
@@ -14583,6 +14737,11 @@
           "owner_bot_name": {
             "type": "string"
           },
+          "pending_child_asks_count": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "pending_inbox_count": {
             "format": "int32",
             "type": "integer"
@@ -14937,6 +15096,10 @@
         "description": "WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status.",
         "properties": {
           "ack_status": {
+            "type": "string"
+          },
+          "allowed_local_root": {
+            "nullable": true,
             "type": "string"
           },
           "delivered_to_gui": {

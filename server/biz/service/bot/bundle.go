@@ -169,7 +169,7 @@ func (p *inboxCandidatePublisher) PublishMemoryCandidate(
 		Kind:      inbox.KindMemoryCandidate,
 		BotID:     botID,
 		SessionID: sessID,
-		Title:     fmt.Sprintf("Review memory candidate: %s", c.TopicName),
+		Title:     inbox.FormatMemoryCandidateTitle(c.TopicName),
 		Summary:   c.Description,
 		Payload:   json.RawMessage(payloadBytes),
 	})

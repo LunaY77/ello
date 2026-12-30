@@ -4725,7 +4725,9 @@ export class FakeBackend {
         item.state = body.decision === 'selected' ? 'resolved' : 'ignored';
         item.outcome = body.decision === 'selected' ? 'selected' : 'dismissed';
       } else if (body.kind === 'memory_candidate') {
-        const rejected = body.action === 'reject';
+        const memDecision =
+          body.decision ?? (body as { action?: string }).action;
+        const rejected = memDecision === 'reject';
         item.state = rejected ? 'rejected' : 'resolved';
         item.outcome = rejected ? 'denied' : 'approved';
         if (!rejected && typeof item.payload === 'object') {
@@ -4735,7 +4737,7 @@ export class FakeBackend {
               ? payload.topic_name.trim()
               : 'candidate';
           const promotedBody =
-            body.action === 'edit_accept' &&
+            memDecision === 'edit_accept' &&
             typeof body.edited_body === 'string' &&
             body.edited_body.trim()
               ? body.edited_body.trim()
@@ -4792,8 +4794,10 @@ export class FakeBackend {
           }
         }
       } else {
-        item.state = body.action === 'ignore' ? 'ignored' : 'resolved';
-        item.outcome = body.action === 'ignore' ? 'dismissed' : 'approved';
+        const failDecision =
+          body.decision ?? (body as { action?: string }).action;
+        item.state = failDecision === 'ignore' ? 'ignored' : 'resolved';
+        item.outcome = failDecision === 'ignore' ? 'dismissed' : 'approved';
       }
       item.resolution = body;
       item.resolved_at = now;

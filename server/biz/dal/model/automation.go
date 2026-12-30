@@ -13,6 +13,7 @@ type Automation struct {
 	OverlapPolicy     string  `gorm:"column:overlap_policy;not null;default:'skip'"`
 	PrecheckCmd       *string `gorm:"column:precheck_cmd"`
 	PrecheckTimeoutS  int64   `gorm:"column:precheck_timeout_s;not null;default:15"`
+	SkipOnEmptyStdout int64   `gorm:"column:skip_on_empty_stdout;not null"`
 	Prompt            string  `gorm:"column:prompt;not null"`
 	DeliveryPolicy    string  `gorm:"column:delivery_policy;not null;default:'on_non_empty'"`
 	TargetConnectorID *string `gorm:"column:target_connector_id"`

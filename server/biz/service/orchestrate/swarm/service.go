@@ -608,7 +608,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		}
 	}
 
-	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
+	target, prepSession, err := s.router.PrepareDedicatedSession(ctx, routing.ResolvePeerOptions{
 		SwarmID:               resolvedSwarm,
 		Target:                in.Spec.To,
 		CallerSessionID:       in.CoordinatorSessionID,
@@ -630,6 +630,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		specJSON:         string(specJSON),
 		assignedBotID:    target.BotID,
 		assignedSID:      target.SessionID,
+		preparedSession:  prepSession,
 		worktreeID:       effWorktree,
 		worktreeMode:     worktreeMode,
 		workItemID:       workItemID,

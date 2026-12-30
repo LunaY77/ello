@@ -148,6 +148,15 @@ func (s *Service) RecordAuditLog(ctx context.Context, redactor core.SecretRedact
 	return core.RecordAuditLog(ctx, s.db, redactor, in)
 }
 
+// SyncCLIConnected synchronizes a persisted GitHub gh_cli connector row to
+// connection_state="connected" and refreshes last_connected_at if not yet connected.
+func (s *Service) SyncCLIConnected(ctx context.Context, connectorID *string) error {
+	if s == nil {
+		return nil
+	}
+	return core.SyncGitHubCLIConnected(ctx, s.db, connectorID)
+}
+
 // ListAuditLogs queries paginated connector audit logs using this service's DB.
 func (s *Service) ListAuditLogs(ctx context.Context, filter core.AuditLogFilter) (*core.AuditLogPage, error) {
 	if s == nil || s.db == nil {

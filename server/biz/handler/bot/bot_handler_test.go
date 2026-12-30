@@ -1179,11 +1179,20 @@ func TestResolveInboxBotOfferFailsClosedWithoutResolver(t *testing.T) {
 		t.Fatalf("CreateItem bot_offer: %v", err)
 	}
 
+	// Deprecated "action" field must be strictly rejected with 422 validation_error.
+	rLegacy, bodyLegacy := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+item.ID+"/resolve", env.token, nil, map[string]any{
+		"kind":   "bot_offer",
+		"action": "accept",
+	})
+	if rLegacy.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 when passing removed action field, got %d (%s)", rLegacy.StatusCode, string(bodyLegacy))
+	}
+
 	// Handler without OfferResolver attached MUST fail closed with 503 ServiceUnavailable
 	// rather than falling through to generic h.inbox.Resolve.
 	r, body := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+item.ID+"/resolve", env.token, nil, map[string]any{
-		"kind":   "bot_offer",
-		"action": "accept",
+		"kind":     "bot_offer",
+		"decision": "accept",
 	})
 	if r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 ServiceUnavailable when botOffers resolver is nil, got %d (%s)", r.StatusCode, string(body))

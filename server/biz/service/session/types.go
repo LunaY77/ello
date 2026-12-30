@@ -104,6 +104,13 @@ type ActiveRunSummary struct {
 	CurrentActivity *string             `json:"current_activity,omitempty"`
 }
 
+// ActiveRewindSummary describes the latest un-restored rewind checkpoint on a session.
+type ActiveRewindSummary struct {
+	RewindID       string `json:"rewind_id"`
+	DiscardedCount int64  `json:"discarded_count"`
+	CreatedAt      string `json:"created_at"`
+}
+
 // DelegationStatus classifies a delegated child session or Swarm task into the
 // canonical 4-state LiveDelegation summary lifecycle.
 type DelegationStatus string
@@ -130,22 +137,23 @@ type DelegationPendingDecision struct {
 // DelegationItem is one deduplicated child delegation session or Swarm task
 // entry returned by GET /v1/sessions/:sid/delegations.
 type DelegationItem struct {
-	ID              string                     `json:"id"`
-	SessionID       string                     `json:"session_id"`
-	TaskID          *string                    `json:"task_id,omitempty"`
-	BotID           string                     `json:"bot_id"`
-	BotName         string                     `json:"bot_name"`
-	BotAvatarRef    *string                    `json:"bot_avatar_ref,omitempty"`
-	OriginBotName   *string                    `json:"origin_bot_name,omitempty"`
-	Title           string                     `json:"title"`
-	Status          DelegationStatus           `json:"status"`
-	CurrentActivity *string                    `json:"current_activity,omitempty"`
-	StartedAt       string                     `json:"started_at"`
-	ElapsedSeconds  int64                      `json:"elapsed_seconds"`
-	Branch          *string                    `json:"branch,omitempty"`
-	SubWorkerCount  int32                      `json:"sub_worker_count"`
-	Brief           *string                    `json:"brief,omitempty"`
-	PendingDecision *DelegationPendingDecision `json:"pending_decision,omitempty"`
+	ID                    string                     `json:"id"`
+	SessionID             string                     `json:"session_id"`
+	TaskID                *string                    `json:"task_id,omitempty"`
+	BotID                 string                     `json:"bot_id"`
+	BotName               string                     `json:"bot_name"`
+	BotAvatarRef          *string                    `json:"bot_avatar_ref,omitempty"`
+	OriginBotName         *string                    `json:"origin_bot_name,omitempty"`
+	Title                 string                     `json:"title"`
+	Status                DelegationStatus           `json:"status"`
+	CurrentActivity       *string                    `json:"current_activity,omitempty"`
+	StartedAt             string                     `json:"started_at"`
+	ElapsedSeconds        int64                      `json:"elapsed_seconds"`
+	Branch                *string                    `json:"branch,omitempty"`
+	SubWorkerCount        int32                      `json:"sub_worker_count"`
+	Brief                 *string                    `json:"brief,omitempty"`
+	PendingDecision       *DelegationPendingDecision `json:"pending_decision,omitempty"`
+	PendingChildAsksCount int32                      `json:"pending_child_asks_count"`
 }
 
 // DelegationsResponse is returned by GET /v1/sessions/:sid/delegations.
@@ -225,6 +233,7 @@ type Response struct {
 	PendingInboxCount    int32                     `json:"pending_inbox_count"`
 	PendingAskCount      int32                     `json:"pending_ask_count"`
 	WorkItemCount        int32                     `json:"work_item_count"`
+	ActiveRewind         *ActiveRewindSummary      `json:"active_rewind,omitempty"`
 }
 
 // ListRequest defines filter and pagination parameters for GET /v1/sessions.

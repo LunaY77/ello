@@ -207,7 +207,7 @@ func (h *Handler) CreateAutomation(ctx context.Context, c *app.RequestContext) {
 	}
 	if err := rejectNullFields(fields, errno.ValidationError,
 		"name", "bot_id", "trigger_kind", "timezone", "overlap_policy",
-		"precheck_timeout_s", "prompt", "delivery_policy", "enabled", "once",
+		"precheck_timeout_s", "skip_on_empty_stdout", "prompt", "delivery_policy", "enabled", "once",
 	); err != nil {
 		pack.Error(c, err)
 		return
@@ -237,6 +237,7 @@ func (h *Handler) CreateAutomation(ctx context.Context, c *app.RequestContext) {
 		OverlapPolicy:     automation.OverlapPolicy(strings.TrimSpace(req.GetOverlapPolicy())),
 		PrecheckCmd:       req.PrecheckCmd,
 		PrecheckTimeoutS:  req.GetPrecheckTimeoutS(),
+		SkipOnEmptyStdout: req.SkipOnEmptyStdout,
 		Prompt:            req.GetPrompt(),
 		DeliveryPolicy:    automation.DeliveryPolicy(strings.TrimSpace(req.GetDeliveryPolicy())),
 		TargetConnectorID: req.TargetConnectorId,
@@ -307,7 +308,7 @@ func (h *Handler) UpdateAutomation(ctx context.Context, c *app.RequestContext) {
 		}
 		if err := rejectNullFields(fields, errno.ValidationError,
 			"name", "trigger_kind", "timezone", "overlap_policy",
-			"precheck_timeout_s", "prompt", "delivery_policy", "enabled",
+			"precheck_timeout_s", "skip_on_empty_stdout", "prompt", "delivery_policy", "enabled",
 		); err != nil {
 			return nil, err
 		}
@@ -376,6 +377,7 @@ func buildUpdateAutomationInput(req *orchmodel.UpdateAutomationRequest, fields p
 		Timezone:          req.Timezone,
 		PrecheckCmd:       pack.PatchPtr(fields, "precheck_cmd", req.PrecheckCmd),
 		PrecheckTimeoutS:  req.PrecheckTimeoutS,
+		SkipOnEmptyStdout: req.SkipOnEmptyStdout,
 		Prompt:            req.Prompt,
 		TargetConnectorID: pack.PatchPtr(fields, "target_connector_id", req.TargetConnectorId),
 		TargetPeerID:      pack.PatchPtr(fields, "target_peer_id", req.TargetPeerId),

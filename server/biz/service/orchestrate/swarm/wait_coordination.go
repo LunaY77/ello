@@ -296,6 +296,7 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.DelegationTask
 		queuedSessionIDs:      make(map[string]bool),
 		pendingApprovalCounts: make(map[string]int),
 		pendingApprovals:      make(map[string][]PendingApprovalSummary),
+		pendingChildAsksCount: make(map[string]int),
 		sessionLastActivity:   make(map[string]string),
 		coordinatorWakes:      make(map[string]*CoordinatorWakeView),
 	}
@@ -476,6 +477,9 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 				recordActivity(r.SessionID, r.MaxTS)
 			}
 		}
+		if childCounts, cErr := s.countPendingChildAsksByRootSession(ctx, sessionIDs); cErr == nil {
+			maps.pendingChildAsksCount = childCounts
+		}
 	}
 	if len(activeDispatchIDs) > 0 {
 		var dispRuns []*model.Run
@@ -549,4 +553,113 @@ func (s *Service) hydrateCoordinatorWakes(ctx context.Context, rows []*model.Del
 		}
 	}
 	return nil
+}
+
+// countPendingChildAsksByRootSession performs a bounded batched BFS over
+// descendant sessions (sessions.parent_session_id and delegation_tasks child
+// edges) and counts pending choice inbox items owned by descendant sessions
+// for each root task session without mutating terminal parent task status.
+func (s *Service) countPendingChildAsksByRootSession(ctx context.Context, rootSessionIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(rootSessionIDs))
+	if len(rootSessionIDs) == 0 {
+		return out, nil
+	}
+	childrenByParent := make(map[string][]string)
+	allDescendants := make(map[string]struct{})
+	visited := make(map[string]struct{}, len(rootSessionIDs))
+	frontier := make([]string, 0, len(rootSessionIDs))
+	for _, sid := range rootSessionIDs {
+		if sid == "" {
+			continue
+		}
+		visited[sid] = struct{}{}
+		frontier = append(frontier, sid)
+	}
+	for depth := 0; depth < NestedWorkerMaxDepth && len(frontier) > 0; depth++ {
+		nextSet := make(map[string]struct{})
+		var childSessions []struct {
+			ID              string  `gorm:"column:id"`
+			ParentSessionID *string `gorm:"column:parent_session_id"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).Table("sessions").
+			Select("id, parent_session_id").
+			Where("parent_session_id IN ? AND archived_at IS NULL", frontier).
+			Find(&childSessions).Error; err != nil {
+			return nil, err
+		}
+		for _, cs := range childSessions {
+			if cs.ParentSessionID == nil || *cs.ParentSessionID == "" {
+				continue
+			}
+			childrenByParent[*cs.ParentSessionID] = append(childrenByParent[*cs.ParentSessionID], cs.ID)
+			allDescendants[cs.ID] = struct{}{}
+			if _, seen := visited[cs.ID]; !seen {
+				visited[cs.ID] = struct{}{}
+				nextSet[cs.ID] = struct{}{}
+			}
+		}
+		var childTasks []struct {
+			CoordinatorSessionID string  `gorm:"column:coordinator_session_id"`
+			AssignedSessionID    *string `gorm:"column:assigned_session_id"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).Table("delegation_tasks").
+			Select("coordinator_session_id, assigned_session_id").
+			Where("coordinator_session_id IN ? AND assigned_session_id IS NOT NULL", frontier).
+			Find(&childTasks).Error; err != nil {
+			return nil, err
+		}
+		for _, ct := range childTasks {
+			if ct.AssignedSessionID == nil || strings.TrimSpace(*ct.AssignedSessionID) == "" {
+				continue
+			}
+			csid := strings.TrimSpace(*ct.AssignedSessionID)
+			childrenByParent[ct.CoordinatorSessionID] = append(childrenByParent[ct.CoordinatorSessionID], csid)
+			allDescendants[csid] = struct{}{}
+			if _, seen := visited[csid]; !seen {
+				visited[csid] = struct{}{}
+				nextSet[csid] = struct{}{}
+			}
+		}
+		frontier = mapKeys(nextSet)
+	}
+	if len(allDescendants) == 0 {
+		return out, nil
+	}
+	var askRows []struct {
+		ID        string  `gorm:"column:id"`
+		SessionID *string `gorm:"column:session_id"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).Table("inbox_items").
+		Select("id, session_id").
+		Where("session_id IN ? AND kind = ? AND state = ?", mapKeys(allDescendants), "choice", "pending").
+		Find(&askRows).Error; err != nil {
+		return nil, err
+	}
+	asksBySession := make(map[string][]string)
+	for _, ar := range askRows {
+		if ar.SessionID == nil || *ar.SessionID == "" {
+			continue
+		}
+		asksBySession[*ar.SessionID] = append(asksBySession[*ar.SessionID], ar.ID)
+	}
+	for _, root := range rootSessionIDs {
+		seenSess := map[string]struct{}{root: {}}
+		seenAsks := make(map[string]struct{})
+		q := []string{root}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			for _, child := range childrenByParent[cur] {
+				for _, askID := range asksBySession[child] {
+					seenAsks[askID] = struct{}{}
+				}
+				if _, ok := seenSess[child]; !ok {
+					seenSess[child] = struct{}{}
+					q = append(q, child)
+				}
+			}
+		}
+		out[root] = len(seenAsks)
+	}
+	return out, nil
 }

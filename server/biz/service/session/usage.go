@@ -8,7 +8,10 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -18,9 +21,12 @@ import (
 )
 
 const (
-	usageHeatmapDays = 44 * 7
-	usdRoundFactor   = 1_000_000.0
-	pctRoundFactor   = 100.0
+	usageHeatmapDays      = 44 * 7
+	usdRoundFactor        = 1_000_000.0
+	pctRoundFactor        = 100.0
+	defaultUsageQuotaTTL  = 60 * time.Second
+	defaultUsageQuotaWait = 150 * time.Millisecond
+	usageLookupBatchSize  = 500
 )
 
 // UsageOptions configures a UsageService instance.
@@ -29,6 +35,8 @@ type UsageOptions struct {
 	Gate             *scheduler.ConcurrencyGate
 	AgyQuotaProvider func() *QuotaSnapshotForUsage
 	Clock            func() time.Time
+	QuotaWaitBudget  time.Duration
+	QuotaCacheTTL    time.Duration
 }
 
 // UsageService aggregates FinOps token, cost, cache-savings, daily series,
@@ -38,6 +46,15 @@ type UsageService struct {
 	gate             *scheduler.ConcurrencyGate
 	agyQuotaProvider func() *QuotaSnapshotForUsage
 	clock            func() time.Time
+
+	quotaWaitBudget time.Duration
+	quotaCacheTTL   time.Duration
+	quotaMu         sync.Mutex
+	quotaCached     *QuotaSnapshotForUsage
+	quotaHasCache   bool
+	quotaCachedAt   time.Time
+	quotaRefreshing bool
+	quotaDoneCh     chan struct{}
 }
 
 // NewUsageService constructs a UsageService backed by db's lock-free ReaderDB.
@@ -50,11 +67,21 @@ func NewUsageService(opts UsageOptions) *UsageService {
 			clk = func() time.Time { return time.Now().UTC() }
 		}
 	}
+	waitBudget := opts.QuotaWaitBudget
+	if waitBudget <= 0 {
+		waitBudget = defaultUsageQuotaWait
+	}
+	cacheTTL := opts.QuotaCacheTTL
+	if cacheTTL <= 0 {
+		cacheTTL = defaultUsageQuotaTTL
+	}
 	return &UsageService{
 		db:               opts.DB,
 		gate:             opts.Gate,
 		agyQuotaProvider: opts.AgyQuotaProvider,
 		clock:            clk,
+		quotaWaitBudget:  waitBudget,
+		quotaCacheTTL:    cacheTTL,
 	}
 }
 
@@ -81,12 +108,37 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 	heatmapStartISO := dal.FormatISO(heatmapStart)
 	querySince := min(windowStartISO, heatmapStartISO)
 
-	runs, botsByID, sessionsByID, err := u.loadRunsBotsAndSessions(ctx, querySince, windowEndISO, q.BotID, q.Harness)
+	runs, err := u.loadUsageRunRows(ctx, querySince, windowEndISO, q.BotID, q.Harness)
 	if err != nil {
 		return nil, err
 	}
 
-	acc := accumulateUsageRuns(runs, botsByID, sessionsByID, todayUTC, windowStartISO, heatmapStartISO)
+	parsedTokens := make([]parsedUsageTokens, len(runs))
+	windowBotSet := make(map[string]struct{})
+	missingModelSessSet := make(map[string]struct{})
+	for i := range runs {
+		tok := parseRunUsageTokens(runs[i].UsageJSON)
+		parsedTokens[i] = tok
+		if runs[i].CreatedAt >= windowStartISO {
+			if runs[i].BotID != "" {
+				windowBotSet[runs[i].BotID] = struct{}{}
+			}
+			if tok.model == "" && runs[i].SessionID != "" {
+				missingModelSessSet[runs[i].SessionID] = struct{}{}
+			}
+		}
+	}
+
+	botsByID, err := u.loadUsageBots(ctx, windowBotSet)
+	if err != nil {
+		return nil, err
+	}
+	sessionsByID, err := u.loadUsageSessionOverrides(ctx, missingModelSessSet)
+	if err != nil {
+		return nil, err
+	}
+
+	acc := accumulateUsageRuns(runs, parsedTokens, botsByID, sessionsByID, todayUTC, windowStartISO, heatmapStartISO)
 	heatmapDays, activeDays, streak := buildUsageHeatmap(heatmapStart, todayUTC, acc.heatmap)
 	var botFilter *string
 	if q.BotID != "" {
@@ -121,63 +173,98 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 		HeatmapDays:        heatmapDays,
 		ActiveDays:         activeDays,
 		CurrentStreak:      streak,
-		Limits:             u.buildUsageLimits(),
+		Limits:             u.buildUsageLimits(ctx),
 	}, nil
 }
 
-func (u *UsageService) loadRunsBotsAndSessions(
+// usageRunRow is the minimal column projection read from runs for FinOps
+// aggregation so SQLite skips unused text/metadata columns and avoids temp
+// B-tree sorting on the 308-day scan.
+type usageRunRow struct {
+	SessionID          string  `gorm:"column:session_id"`
+	BotID              string  `gorm:"column:bot_id"`
+	HarnessID          string  `gorm:"column:harness_id"`
+	UsageJSON          *string `gorm:"column:usage_json"`
+	CostUSDEst         float64 `gorm:"column:cost_usd_est"`
+	CacheSavingsUSDEst float64 `gorm:"column:cache_savings_usd_est"`
+	CreatedAt          string  `gorm:"column:created_at"`
+}
+
+func (u *UsageService) loadUsageRunRows(
 	ctx context.Context,
 	sinceISO, untilISO, botID string,
 	harness sse.HarnessID,
-) ([]*model.Run, map[string]*model.Bot, map[string]*model.Session, error) {
-	r := u.db.ReaderQuery.Run
-	rq := r.WithContext(ctx).Where(r.CreatedAt.Gte(sinceISO), r.CreatedAt.Lte(untilISO))
+) ([]usageRunRow, error) {
+	q := u.db.ReaderDB.WithContext(ctx).
+		Table("runs").
+		Select("session_id, bot_id, harness_id, usage_json, cost_usd_est, cache_savings_usd_est, created_at").
+		Where("created_at >= ? AND created_at <= ?", sinceISO, untilISO)
 	if botID != "" {
-		rq = rq.Where(r.BotID.Eq(botID))
+		q = q.Where("bot_id = ?", botID)
 	}
 	if harness != "" {
-		rq = rq.Where(r.HarnessID.Eq(string(harness)))
+		q = q.Where("harness_id = ?", string(harness))
 	}
-	runs, err := rq.Order(r.CreatedAt.Asc(), r.ID.Asc()).Find()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("query runs for usage: %w", err)
+	var rows []usageRunRow
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query runs for usage: %w", err)
 	}
-	bots, err := u.db.ReaderQuery.Bot.WithContext(ctx).Find()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("query bots for usage: %w", err)
+	return rows, nil
+}
+
+func (u *UsageService) loadUsageBots(ctx context.Context, botIDSet map[string]struct{}) (map[string]*model.Bot, error) {
+	byID := make(map[string]*model.Bot, len(botIDSet))
+	if len(botIDSet) == 0 {
+		return byID, nil
 	}
-	byID := make(map[string]*model.Bot, len(bots))
-	for _, b := range bots {
-		byID[b.ID] = b
+	botIDs := make([]string, 0, len(botIDSet))
+	for id := range botIDSet {
+		botIDs = append(botIDs, id)
 	}
-	sessIDs := make([]string, 0, len(runs))
-	seenSess := make(map[string]struct{}, len(runs))
-	for _, run := range runs {
-		if _, ok := seenSess[run.SessionID]; !ok {
-			seenSess[run.SessionID] = struct{}{}
-			sessIDs = append(sessIDs, run.SessionID)
+	bq := u.db.ReaderQuery.Bot
+	for start := 0; start < len(botIDs); start += usageLookupBatchSize {
+		end := min(start+usageLookupBatchSize, len(botIDs))
+		bots, err := bq.WithContext(ctx).
+			Select(bq.ID, bq.Name, bq.DefaultModel).
+			Where(bq.ID.In(botIDs[start:end]...)).
+			Find()
+		if err != nil {
+			return nil, fmt.Errorf("query bots for usage: %w", err)
+		}
+		for _, b := range bots {
+			byID[b.ID] = b
 		}
 	}
-	sessionsByID := make(map[string]*model.Session, len(sessIDs))
-	const sessionLookupBatchSize = 500
+	return byID, nil
+}
+
+func (u *UsageService) loadUsageSessionOverrides(ctx context.Context, sessIDSet map[string]struct{}) (map[string]*model.Session, error) {
+	sessionsByID := make(map[string]*model.Session, len(sessIDSet))
+	if len(sessIDSet) == 0 {
+		return sessionsByID, nil
+	}
+	sessIDs := make([]string, 0, len(sessIDSet))
+	for id := range sessIDSet {
+		sessIDs = append(sessIDs, id)
+	}
 	sq := u.db.ReaderQuery.Session
-	for start := 0; start < len(sessIDs); start += sessionLookupBatchSize {
-		end := min(start+sessionLookupBatchSize, len(sessIDs))
+	for start := 0; start < len(sessIDs); start += usageLookupBatchSize {
+		end := min(start+usageLookupBatchSize, len(sessIDs))
 		sessRows, sErr := sq.WithContext(ctx).
 			Select(sq.ID, sq.ModelOverride).
 			Where(sq.ID.In(sessIDs[start:end]...)).
 			Find()
 		if sErr != nil {
-			return nil, nil, nil, fmt.Errorf("query sessions for usage: %w", sErr)
+			return nil, fmt.Errorf("query sessions for usage: %w", sErr)
 		}
 		for _, s := range sessRows {
 			sessionsByID[s.ID] = s
 		}
 	}
-	return runs, byID, sessionsByID, nil
+	return sessionsByID, nil
 }
 
-func (u *UsageService) buildUsageLimits() []UsageLimitItem {
+func (u *UsageService) buildUsageLimits(ctx context.Context) []UsageLimitItem {
 	policy := scheduler.DefaultConcurrencyPolicy()
 	var snap *scheduler.ConcurrencySnapshot
 	if u.gate != nil {
@@ -214,24 +301,85 @@ func (u *UsageService) buildUsageLimits() []UsageLimitItem {
 			Unit:        "concurrent_runs",
 		})
 	}
-	if u.agyQuotaProvider != nil {
-		if qSnap := u.agyQuotaProvider(); qSnap != nil {
-			for _, b := range qSnap.Buckets {
-				agy := sse.HarnessAgy
-				items = append(items, UsageLimitItem{
-					ID:          "agy:" + b.ID,
-					Harness:     &agy,
-					Label:       b.Group + " · " + b.Label,
-					Used:        b.UsedPercent,
-					Limit:       100,
-					UsedPercent: float64(b.UsedPercent),
-					Unit:        "quota_percent",
-					ResetsAt:    sse.CloneStringPtr(b.ResetsAt),
-				})
-			}
+	if qSnap := u.resolveAgyQuotaSnapshot(ctx); qSnap != nil {
+		for _, b := range qSnap.Buckets {
+			agy := sse.HarnessAgy
+			items = append(items, UsageLimitItem{
+				ID:          "agy:" + b.ID,
+				Harness:     &agy,
+				Label:       b.Group + " · " + b.Label,
+				Used:        b.UsedPercent,
+				Limit:       100,
+				UsedPercent: float64(b.UsedPercent),
+				Unit:        "quota_percent",
+				ResetsAt:    sse.CloneStringPtr(b.ResetsAt),
+			})
 		}
 	}
 	return items
+}
+
+// resolveAgyQuotaSnapshot returns a cached AGY quota snapshot without allowing
+// a cold external CLI probe to stall GET /v1/usage beyond quotaWaitBudget.
+// Stale snapshots return immediately while a single-flight gopool.CtxGo worker
+// refreshes the cache in the background.
+func (u *UsageService) resolveAgyQuotaSnapshot(ctx context.Context) *QuotaSnapshotForUsage {
+	if u.agyQuotaProvider == nil {
+		return nil
+	}
+	now := u.clock()
+	u.quotaMu.Lock()
+	if u.quotaHasCache && now.Sub(u.quotaCachedAt) < u.quotaCacheTTL {
+		cached := u.quotaCached
+		u.quotaMu.Unlock()
+		return cached
+	}
+	hadStale := u.quotaHasCache
+	stale := u.quotaCached
+	var doneCh chan struct{}
+	if u.quotaRefreshing {
+		doneCh = u.quotaDoneCh
+	} else {
+		u.quotaRefreshing = true
+		doneCh = make(chan struct{})
+		u.quotaDoneCh = doneCh
+		provider := u.agyQuotaProvider
+		gopool.CtxGo(context.WithoutCancel(ctx), func() {
+			fresh := provider()
+			refreshedAt := u.clock()
+			u.quotaMu.Lock()
+			if fresh != nil || !u.quotaHasCache {
+				u.quotaCached = fresh
+			}
+			u.quotaHasCache = true
+			u.quotaCachedAt = refreshedAt
+			u.quotaRefreshing = false
+			ch := u.quotaDoneCh
+			u.quotaDoneCh = nil
+			u.quotaMu.Unlock()
+			if ch != nil {
+				close(ch)
+			}
+		})
+	}
+	u.quotaMu.Unlock()
+
+	if hadStale {
+		return stale
+	}
+	timer := time.NewTimer(u.quotaWaitBudget)
+	defer timer.Stop()
+	select {
+	case <-doneCh:
+		u.quotaMu.Lock()
+		fresh := u.quotaCached
+		u.quotaMu.Unlock()
+		return fresh
+	case <-ctx.Done():
+		return nil
+	case <-timer.C:
+		return nil
+	}
 }
 
 func resolveUsageWindow(w UsageWindow) (time.Duration, int, error) {
@@ -359,7 +507,7 @@ func newBucketAcc() *bucketAcc {
 	return &bucketAcc{sessions: make(map[string]struct{})}
 }
 
-func (a *bucketAcc) add(run *model.Run, tok parsedUsageTokens) {
+func (a *bucketAcc) add(run usageRunRow, tok parsedUsageTokens) {
 	a.runCount++
 	a.sessions[run.SessionID] = struct{}{}
 	if run.CostUSDEst > 0 {
@@ -407,7 +555,8 @@ type usageAccumulators struct {
 }
 
 func accumulateUsageRuns(
-	runs []*model.Run,
+	runs []usageRunRow,
+	parsedTokens []parsedUsageTokens,
 	botsByID map[string]*model.Bot,
 	sessionsByID map[string]*model.Session,
 	todayUTC time.Time,
@@ -421,14 +570,14 @@ func accumulateUsageRuns(
 		daily:     make(map[string]*dayAcc),
 		heatmap:   make(map[string]*bucketAcc),
 	}
-	for _, run := range runs {
-		tok := parseRunUsageTokens(run.UsageJSON)
+	for i, run := range runs {
+		tok := parsedTokens[i]
 		dayKey := extractUTCDay(run.CreatedAt, todayUTC)
-		hid := sse.NormalizeHarnessID(run.HarnessID)
 		if run.CreatedAt >= heatmapStartISO {
 			getOrCreateBucket(acc.heatmap, dayKey).add(run, tok)
 		}
 		if run.CreatedAt >= windowStartISO {
+			hid := sse.NormalizeHarnessID(run.HarnessID)
 			acc.total.add(run, tok)
 			getOrCreateBucket(acc.byBot, run.BotID).add(run, tok)
 			getOrCreateBucket(acc.byHarness, hid).add(run, tok)
@@ -454,7 +603,7 @@ func accumulateUsageRuns(
 // the session's model_override, the Bot's default_model, or "default".
 func resolveRunModelName(
 	tok parsedUsageTokens,
-	run *model.Run,
+	run usageRunRow,
 	sessionsByID map[string]*model.Session,
 	botsByID map[string]*model.Bot,
 ) string {

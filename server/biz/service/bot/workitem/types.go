@@ -275,32 +275,33 @@ type ProgressSummary struct {
 
 // View is the canonical read-only projection of a work_items record.
 type View struct {
-	ID                string          `json:"id"`
-	OwnerBotID        string          `json:"owner_bot_id"`
-	OwnerBotName      string          `json:"owner_bot_name"`
-	OriginBotID       *string         `json:"origin_bot_id,omitempty"`
-	OriginBotName     *string         `json:"origin_bot_name,omitempty"`
-	ProjectID         *string         `json:"project_id,omitempty"`
-	WorktreeID        *string         `json:"worktree_id,omitempty"`
-	WorktreeBranch    *string         `json:"worktree_branch,omitempty"`
-	SessionID         *string         `json:"session_id,omitempty"`
-	SwarmTaskID       *string         `json:"swarm_task_id,omitempty"`
-	Title             string          `json:"title"`
-	Description       string          `json:"description"`
-	DoneMeans         string          `json:"done_means"`
-	Status            Status          `json:"status"`
-	WaitingNote       *string         `json:"waiting_note,omitempty"`
-	Priority          Priority        `json:"priority"`
-	PendingInboxCount int             `json:"pending_inbox_count"`
-	PendingInboxIDs   []string        `json:"pending_inbox_ids"`
-	Progress          ProgressSummary `json:"progress"`
-	Revision          int64           `json:"revision"`
-	CreatedAt         string          `json:"created_at"`
-	UpdatedAt         string          `json:"updated_at"`
-	ClosedAt          *string         `json:"closed_at,omitempty"`
-	ActiveAsk         *AskPayload     `json:"active_ask,omitempty"`
-	Source            *SourceView     `json:"source,omitempty"`
-	WaitingSince      *string         `json:"waiting_since,omitempty"`
+	ID                    string          `json:"id"`
+	OwnerBotID            string          `json:"owner_bot_id"`
+	OwnerBotName          string          `json:"owner_bot_name"`
+	OriginBotID           *string         `json:"origin_bot_id,omitempty"`
+	OriginBotName         *string         `json:"origin_bot_name,omitempty"`
+	ProjectID             *string         `json:"project_id,omitempty"`
+	WorktreeID            *string         `json:"worktree_id,omitempty"`
+	WorktreeBranch        *string         `json:"worktree_branch,omitempty"`
+	SessionID             *string         `json:"session_id,omitempty"`
+	SwarmTaskID           *string         `json:"swarm_task_id,omitempty"`
+	Title                 string          `json:"title"`
+	Description           string          `json:"description"`
+	DoneMeans             string          `json:"done_means"`
+	Status                Status          `json:"status"`
+	WaitingNote           *string         `json:"waiting_note,omitempty"`
+	Priority              Priority        `json:"priority"`
+	PendingInboxCount     int             `json:"pending_inbox_count"`
+	PendingInboxIDs       []string        `json:"pending_inbox_ids"`
+	Progress              ProgressSummary `json:"progress"`
+	Revision              int64           `json:"revision"`
+	CreatedAt             string          `json:"created_at"`
+	UpdatedAt             string          `json:"updated_at"`
+	ClosedAt              *string         `json:"closed_at,omitempty"`
+	ActiveAsk             *AskPayload     `json:"active_ask,omitempty"`
+	Source                *SourceView     `json:"source,omitempty"`
+	WaitingSince          *string         `json:"waiting_since,omitempty"`
+	PendingChildAsksCount int             `json:"pending_child_asks_count"`
 }
 
 // CommentView represents a single work_item_comments entry.
@@ -428,21 +429,23 @@ type CreateCommentInput struct {
 // AskOnWorkItemInput configures a unified internal Needs you ask operation
 // (either attaching to an existing scoped work item or auto-creating one).
 type AskOnWorkItemInput struct {
-	PreInboxItemID string
-	ItemID         *string
-	Question       string
-	Note           *string
-	Options        []AskOption
-	Recommended    *string
-	MultiSelect    bool
+	PreInboxItemID     string
+	ItemID             *string
+	Question           string
+	Note               *string
+	Options            []AskOption
+	Recommended        *string
+	MultiSelect        bool
+	ReplaceInboxItemID *string
 }
 
 // AskOnWorkItemResult summarizes the persisted work item, ask comment, and choice inbox card.
 type AskOnWorkItemResult struct {
-	Item      View           `json:"item"`
-	Comment   CommentView    `json:"comment"`
-	InboxItem inbox.ItemView `json:"inbox_item"`
-	Link      LinkView       `json:"link"`
+	Item                View           `json:"item"`
+	Comment             CommentView    `json:"comment"`
+	InboxItem           inbox.ItemView `json:"inbox_item"`
+	Link                LinkView       `json:"link"`
+	ReplacedInboxItemID *string        `json:"replaced_inbox_item_id,omitempty"`
 }
 
 // CancelAskResult confirms cancellation of a pending choice Inbox ask card.
@@ -466,21 +469,23 @@ type CreateLinkInput struct {
 // a linked "choice" approval card with selectable options, and optionally
 // appends a context comment.
 type AskNeedsYouInput struct {
-	ExpectedRevision int64
-	Question         string
-	Options          []inbox.ChoiceOption
-	MultiSelect      bool
-	AllowNote        *bool
-	CommentBody      string
-	AuthorBotID      *string
+	ExpectedRevision   int64
+	Question           string
+	Options            []inbox.ChoiceOption
+	MultiSelect        bool
+	AllowNote          *bool
+	CommentBody        string
+	AuthorBotID        *string
+	ReplaceInboxItemID *string
 }
 
 // AskNeedsYouResult returns the updated work item, created choice inbox card,
 // and bound work_item_link.
 type AskNeedsYouResult struct {
-	Item      View           `json:"item"`
-	InboxItem inbox.ItemView `json:"inbox_item"`
-	Link      LinkView       `json:"link"`
+	Item                View           `json:"item"`
+	InboxItem           inbox.ItemView `json:"inbox_item"`
+	Link                LinkView       `json:"link"`
+	ReplacedInboxItemID *string        `json:"replaced_inbox_item_id,omitempty"`
 }
 
 type workItemPatch struct {

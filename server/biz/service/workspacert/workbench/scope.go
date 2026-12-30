@@ -253,7 +253,7 @@ func (s *Service) validateBrowserURL(
 //     2. <ELLO_HOME>/bots/<bot_id>/workspace/ (managed Bot workspace)
 //     3. <ELLO_HOME>/items/<item_id>/artifacts/ (managed WorkItem artifacts)
 //   - Symlink/junction escapes out of the matched root are rejected.
-const localFileHTTPAlternativeHint = "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or place the preview inside a bound worktree, bot workspace, or item artifacts directory."
+const localFileHTTPAlternativeHint = "Run 'ello terminal stage --ready-port <port>' to serve a local HTTP preview, or place the file inside a bound worktree, bots/<id>/workspace, or items/<id>/artifacts directory."
 
 func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot string) error {
 	return s.assertBrowserLocalHTMLAllowedCore(resolved, scratchDir, wtID, wtRoot, nil)
@@ -275,7 +275,7 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 	if wsfiles.IsSensitivePath(resolved, elloHomes) {
 		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target refers to a sensitive file or control-plane path. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
@@ -283,21 +283,21 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 	if err != nil {
 		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target path could not be canonicalized. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
 	if wsfiles.IsSensitivePath(realResolved, elloHomes) {
 		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target resolves to a sensitive file or control-plane path. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
 	if s.isWithinScratchBoundary(realResolved, scratchDir) {
 		return errno.ValidationError.WithMessage(
 			"Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
@@ -322,7 +322,7 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 		}
 		return errno.ValidationError.WithMessage(
 			"Local file:// browser open under ELLO_HOME requires an .html file inside a managed worktree, bot workspace, or item artifacts directory. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
@@ -334,14 +334,14 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 	if strings.TrimSpace(wtID) == "" || realWorktreeRoot == "" {
 		return errno.ValidationError.WithMessage(
 			"Local file:// browser open requires a bound project worktree, managed bot workspace, or item artifacts directory. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
 	if !isStrictDescendant(realWorktreeRoot, realResolved) {
 		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target escapes the bound project worktree. " + localFileHTTPAlternativeHint,
-		).WithDetails(map[string]string{
+		).WithHint(localFileHTTPAlternativeHint).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}

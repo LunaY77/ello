@@ -15,7 +15,7 @@
 
 针对上述问题，自动化与连接器子系统确定以下架构边界：
 
-- **带纯参数预检门与订阅护栏的调度引擎**：支持 `cron / interval / event / manual` 4 类触发、`skip / queue / parallel` 3 类重叠策略、`precheck_cmd` 零 Shell 注入轻量前置门禁（默认 `15s` 超时，非零退出直接跳过模型唤醒）、4 类投递策略与 7 种确定性跳过/失败原因（`delivery_reason`），以及 `once = 1` 一次性条件等待自动化。
+- **带纯参数预检门与订阅护栏的调度引擎**：支持 `cron / interval / event / manual` 4 类触发、`skip / queue / parallel` 3 类重叠策略、`precheck_cmd` 零 Shell 注入轻量前置门禁（默认 `15s` 超时，退出码非零或在默认开启 `skip_on_empty_stdout = true` 时标准输出去空白为空即毫秒级跳过模型唤醒）、4 类投递策略与 7 种确定性跳过/失败原因（`delivery_reason`），以及 `once = 1` 一次性条件等待自动化。
 - **Webhook + ETag 304 协同的 `watch-pr`**：通过 `event_waits(wait_kind='external_event')` 注册默认 `2h` 的非阻塞 PR 守望，融合 `POST /v1/connectors/{cid}/webhooks/github`（HMAC-SHA256 验签）与 `github_object_snapshots` 条件 `If-None-Match` 轮询（HTTP `304` 零额度消耗），并在提示词层强制施加服务端信任头与随机 Nonce 隔离栅栏。
 - **加密凭据、白名单/ACL 与 6 态 CAS 出站队列**：`connector/core` 统一提供 HKDF + `AES-256-GCM` 密钥库、全局单例 GitHub 约束、外部发送者白名单与 Bot ACL 双向鉴权、全量调用审计（`connector_audit_logs`）以及 `outbox_items` 分片可靠投递；飞书适配器基于官方 WebSocket 长连接实现免公网 IP 的双向会话路由。
 - **明确不做的事**：不在 `bots` 表上绑定硬编码的后台巡检字段，所有周期与事件任务统一建模为显式可审计、可随时启停的 `automations` 或 `event_waits` 记录。
@@ -56,7 +56,7 @@ sequenceDiagram
 ### 2.2 `precheck_cmd` 安全门禁与飞书 WebSocket 双向对话链路
 
 1. **零 Shell 注入的 `precheck_cmd` 前置过滤**：
-   周期性自动化在真正拉起大模型前可配置 `precheck_cmd`。服务端通过 `mvdan.cc/sh/v3` 解析命令语法树并执行纯 `argv` 管道：硬性拦截 `sh`/`bash`/`zsh`/`cmd`/`powershell`/`eval`/`sudo`/`xargs` 等一切 Shell 解释器及 `python -c`、`node -e` 等内联代码执行标志，在 `envguard` 清洗后的最小安全环境变量白名单与 `pkg/proc` 进程树管控下限时运行（默认 `15s`，输出上限 `8192` 字节）。若进程返回非零退出码，本次运行直接记为 `skipped_precheck`（`delivery_reason = "precheck_skipped"`），零 Token 消耗。针对 `claude`、`codex`、`agy` 三类订阅制 CLI 引擎，`GET /v1/automations/constraints` 还会强制激活最小触发周期护栏（`CLIMinCadenceSeconds = 900`，即 15 分钟）并禁用 `parallel` 重叠策略。
+   周期性自动化在真正拉起大模型前可配置 `precheck_cmd`。服务端通过 `mvdan.cc/sh/v3` 解析命令语法树并执行纯 `argv` 管道：硬性拦截 `sh`/`bash`/`zsh`/`cmd`/`powershell`/`eval`/`sudo`/`xargs` 等一切 Shell 解释器及 `python -c`、`node -e` 等内联代码执行标志，在 `envguard` 清洗后的最小安全环境变量白名单与 `pkg/proc` 进程树管控下限时运行（默认 `15s`，输出上限 `8192` 字节）。当进程返回非零退出码，或在默认开启 `skip_on_empty_stdout = true` 且标准输出去空白后为空（如 `git status --porcelain`、`gh pr list` 无变化）时，本次运行直接记为 `skipped_precheck`（`delivery_reason = "precheck_skipped"`），零 Token 消耗；需要仅按退出码判定时可显式设置 `skip_on_empty_stdout = false`。执行摘要（`output_summary`）落盘与投递前统一剥离不可见零宽格式符（如 `\u200b`）。针对 `claude`、`codex`、`agy` 三类订阅制 CLI 引擎，`GET /v1/automations/constraints` 会按所选 Bot 或引擎投影顶层护栏（如最小间隔与允许的重叠策略），校验失败返回 `422` 时同步将用法建议提升至顶层 RFC 9457 `hint`。
 2. **飞书 WebSocket 长连接入站路由与分片出站回帖**：
    - **入站**：`connector/feishu` 基于 `larksuite/oapi-sdk-go/v3` 建立主动外连 WebSocket（宿主机无需暴露公网端口）。收到消息帧后先经容量 `4096` 的内存 LRU 按 `MessageID` 去重，随后依次校验 `connector_whitelist`（发送者或群组是否在白名单）与 `connector_bot_acl`（目标 Bot 是否授权使用该连接器）；**若查询期间遭遇瞬时数据库错误，适配器主动回滚 LRU 去重键并向上报错**，让飞书服务端重推而不丢消息。鉴权通过后查询 `connector_routes (connector_id, peer_id, bot_id)` 定位或新建 `active_session_id` 入队执行。
    - **出站**：会话回复或自动化摘要经 `SecretRedactor` 脱敏后按飞书字符上限（默认 `4000` 字符）按段落切分写入 `outbox_items`；每成功发出一片即回调 `SetOnExternalMessageSent` 建立外部消息 ID 与内部会话的引用映射，确保用户在飞书中直接「引用回复」某条消息时能精准路由回原会话。
@@ -73,8 +73,8 @@ stateDiagram-v2
         [*] --> queued : 定时到期 / 事件匹配 / 手动触发 (overlap 检查通过)
         queued --> prechecking : 配置了 precheck_cmd
         queued --> running : 未配置 precheck_cmd
-        prechecking --> skipped_precheck : precheck 退出码 != 0 (零 LLM 消耗结束)
-        prechecking --> running : precheck 退出码 == 0 (注入 precheck_output)
+        prechecking --> skipped_precheck : precheck 退出码 != 0 或空 stdout 跳过 (零 LLM 消耗结束)
+        prechecking --> running : precheck 通过 (注入 precheck_output)
         running --> completed : 会话 Run 正常完成 -> 按 delivery_policy 结算投递
         running --> failed : 会话 Run 失败或预检超时报错
     }
@@ -131,6 +131,7 @@ erDiagram
         TEXT overlap_policy "skip|queue|parallel"
         TEXT precheck_cmd
         INTEGER precheck_timeout_s "默认 15"
+        INTEGER skip_on_empty_stdout "默认 1"
         TEXT delivery_policy "always|on_non_empty|on_alert|never"
         TEXT target_connector_id FK
         TEXT target_peer_id
@@ -235,7 +236,7 @@ erDiagram
 2. **HKDF-SHA256 + `AES-256-GCM` 密钥信封与零明文落库**：
    - `connectors.config_json` 在写入前强制扫描键名黑名单（严禁包含 `app_secret`、`encrypt_key`、`webhook_secret`、`bot_token`、`private_key` 等 11 类敏感键）；所有密钥统一转为 `secret_ref` 引用（`keyring:<key>` 或 `env:<ENV_VAR>`）。
    - `AESGCMVault` 从主密钥（`ELLO_CONNECTOR_KEY` / 本地受保护密钥文件；持久化模式下主密钥为空直接 Fail-Closed 拒绝启动）经标准库 `crypto/hkdf`（绑定域 `"ello.connector.secret.aes256gcm.v1"`）派生 256 位密钥，每次加密生成 96 位随机 Nonce，并将逻辑键名作为 AAD（附加认证数据）防密文跨键移植；密文信封存入 `app_settings (key = 'connector_secret:<key>')` 时**刻意返回零 Outbox 事件**，确保密文句柄永远不会出现在任何 SSE 实时流上。
-3. **7 种可观测投递原因（`automation_runs.delivery_reason`）**：当自动化未向外部连接器投递摘要时，必精确记录以下 7 种原因之一：`no_target`（未绑定出站连接器）、`policy_never`（策略设为 `never`）、`empty_output`（`on_non_empty` 下输出为空）、`not_alert`（`on_alert` 下未命中告警标记）、`precheck_skipped`（前置命令非零退出跳过）、`run_failed`（底层会话执行失败）、`delivery_error`（出站入队或发送报错）；投递成功时该列保持 `NULL`。
+3. **7 种可观测投递原因（`automation_runs.delivery_reason`）**：当自动化未向外部连接器投递摘要时，必精确记录以下 7 种原因之一：`no_target`（未绑定出站连接器）、`policy_never`（策略设为 `never`）、`empty_output`（`on_non_empty` 下输出为空）、`not_alert`（`on_alert` 下未命中告警标记）、`precheck_skipped`（前置命令非零退出或空输出跳过）、`run_failed`（底层会话执行失败）、`delivery_error`（出站入队或发送报错）；投递成功时该列保持 `NULL`。
 
 ---
 

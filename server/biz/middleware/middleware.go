@@ -22,6 +22,8 @@ package middleware
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -68,21 +70,68 @@ func RegisterGoPoolPanicHandler(onPanic func(ctx context.Context, r any, stack [
 	})
 }
 
-// TraceID attaches the active 32-character OTel trace ID to the X-Trace-ID
-// response header for every HTTP response (2xx, 3xx, 4xx, and 5xx) and caches
-// the active span on RequestContext for downstream error writers. It never
+// TraceID attaches a 32-character hex trace ID to the X-Trace-ID response
+// header for every HTTP response (2xx, 3xx, 4xx, and 5xx) and caches the
+// active span on RequestContext for downstream error writers. When an active
+// OpenTelemetry SDK span is present, its trace ID is used; otherwise an inbound
+// W3C traceparent or freshly minted 32-hex correlation ID is bound so error
+// payloads (including common.not_found) always carry a valid trace_id. It never
 // modifies 2xx response bodies.
 func TraceID() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		if traceID := tracer.ActiveTraceID(ctx); traceID != "" {
-			c.Set(traceIDCtxKey, traceID)
-			c.Response.Header.Set("X-Trace-ID", traceID)
-		}
+		traceID := resolveOrMintTraceID(ctx, c)
+		c.Set(traceIDCtxKey, traceID)
+		c.Response.Header.Set("X-Trace-ID", traceID)
 		if span := trace.SpanFromContext(ctx); span != nil && span.SpanContext().IsValid() {
 			c.Set(traceSpanCtxKey, span)
 		}
 		c.Next(ctx)
 	}
+}
+
+func resolveOrMintTraceID(ctx context.Context, c *app.RequestContext) string {
+	if traceID := tracer.ActiveTraceID(ctx); traceID != "" {
+		return traceID
+	}
+	return resolveOrMintTraceIDFromRequest(c)
+}
+
+func resolveOrMintTraceIDFromRequest(c *app.RequestContext) string {
+	if traceID := TraceIDFromRequest(c); tracer.IsValidTraceID(traceID) {
+		return traceID
+	}
+	if c != nil {
+		if tp := strings.TrimSpace(string(c.Request.Header.Peek("traceparent"))); tp != "" {
+			if traceID := parseTraceParentTraceID(tp); traceID != "" {
+				return traceID
+			}
+		}
+	}
+	return mintRandomTraceID()
+}
+
+func parseTraceParentTraceID(traceparent string) string {
+	parts := strings.Split(strings.TrimSpace(traceparent), "-")
+	if len(parts) < 4 {
+		return ""
+	}
+	candidate := strings.ToLower(strings.TrimSpace(parts[1]))
+	if tracer.IsValidTraceID(candidate) {
+		return candidate
+	}
+	return ""
+}
+
+func mintRandomTraceID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		id := hex.EncodeToString(buf[:])
+		if tracer.IsValidTraceID(id) {
+			return id
+		}
+	}
+	seq := reqSeq.Add(1)
+	return fmt.Sprintf("%032x", seq)
 }
 
 // TraceIDFromRequest returns the 32-hex trace ID recorded on c by TraceID.
@@ -166,9 +215,13 @@ func renderAndWriteError(
 			traceID = candidate
 		}
 	}
-	if traceID != "" {
-		c.Response.Header.Set("X-Trace-ID", traceID)
+	if !tracer.IsValidTraceID(traceID) {
+		traceID = resolveOrMintTraceIDFromRequest(c)
+		if c != nil {
+			c.Set(traceIDCtxKey, traceID)
+		}
 	}
+	c.Response.Header.Set("X-Trace-ID", traceID)
 
 	requestID := RequestIDFromRequest(c)
 	instance := sanitizeInstancePath(c, string(c.Request.URI().Path()))
@@ -177,6 +230,9 @@ func renderAndWriteError(
 	appErr, known := errno.AsError(err)
 	if !known {
 		appErr = errno.FromError(err)
+	}
+	if appErr.Code() == errno.NotFound.Code {
+		appErr = enrichNotFoundSelfHealing(appErr, instance)
 	}
 	diag := appErr.Diagnosis()
 	status := appErr.HTTPStatus()
@@ -242,6 +298,101 @@ func renderAndWriteError(
 	}
 	c.Data(status, errno.ProblemJSONContentType, raw)
 	c.Abort()
+}
+
+func enrichNotFoundSelfHealing(appErr *errno.Error, instance string) *errno.Error {
+	if appErr == nil {
+		return nil
+	}
+	if len(appErr.NextActions()) > 0 {
+		return appErr
+	}
+	entity := ""
+	if details := appErr.Details(); details != nil {
+		entity = strings.ToLower(strings.TrimSpace(details["entity"]))
+	}
+	if entity == "" {
+		entity = inferNotFoundEntityFromPath(instance)
+	}
+	actions, hint := defaultNotFoundRecovery(entity)
+	out := appErr.WithNextActions(actions...)
+	if (strings.TrimSpace(out.Hint()) == "" || out.Hint() == errno.NotFound.DefaultHint) && hint != "" {
+		out = out.WithHint(hint)
+	}
+	return out
+}
+
+func inferNotFoundEntityFromPath(path string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(path), "/v1/")
+	seg, _, _ := strings.Cut(trimmed, "/")
+	switch strings.ToLower(seg) {
+	case "bots":
+		return "bot"
+	case "sessions":
+		return "session"
+	case "items":
+		return "work_item"
+	case "inbox":
+		return "inbox_item"
+	case "projects":
+		return "project"
+	case "worktrees":
+		return "worktree"
+	case "automations":
+		return "automation"
+	case "connectors":
+		return "connector"
+	case "swarms":
+		return "swarm"
+	default:
+		return "route"
+	}
+}
+
+func defaultNotFoundRecovery(entity string) ([]errno.NextAction, string) {
+	switch entity {
+	case "bot":
+		return []errno.NextAction{
+			{Label: "List available bots", Command: "ello bot list --json", Method: http.MethodGet, Path: "/v1/bots"},
+		}, "Run 'ello bot list --json' or GET /v1/bots to inspect valid bot IDs before retrying."
+	case "session":
+		return []errno.NextAction{
+			{Label: "List available sessions", Command: "ello session list --json", Method: http.MethodGet, Path: "/v1/sessions"},
+		}, "Run 'ello session list --json' or GET /v1/sessions to confirm the session ID."
+	case "work_item", "item":
+		return []errno.NextAction{
+			{Label: "List work items", Command: "ello item list --json", Method: http.MethodGet, Path: "/v1/items"},
+		}, "Run 'ello item list --json' or GET /v1/items to inspect active work item IDs."
+	case "inbox_item", "inbox":
+		return []errno.NextAction{
+			{Label: "List pending inbox cards", Command: "ello inbox list --json", Method: http.MethodGet, Path: "/v1/inbox"},
+		}, "Run 'ello inbox list --json' or GET /v1/inbox to inspect valid inbox item IDs."
+	case "project":
+		return []errno.NextAction{
+			{Label: "List registered projects", Command: "ello project list --json", Method: http.MethodGet, Path: "/v1/projects"},
+		}, "Run 'ello project list --json' or GET /v1/projects to inspect valid project IDs."
+	case "worktree":
+		return []errno.NextAction{
+			{Label: "List worktrees", Command: "ello worktree list --json", Method: http.MethodGet, Path: "/v1/worktrees"},
+		}, "Run 'ello worktree list --json' or GET /v1/worktrees to inspect valid worktree IDs."
+	case "automation":
+		return []errno.NextAction{
+			{Label: "List automations", Command: "ello automation list --json", Method: http.MethodGet, Path: "/v1/automations"},
+		}, "Run 'ello automation list --json' or GET /v1/automations to inspect valid automation IDs."
+	case "connector":
+		return []errno.NextAction{
+			{Label: "List connectors", Command: "ello connector list --json", Method: http.MethodGet, Path: "/v1/connectors"},
+		}, "Run 'ello connector list --json' or GET /v1/connectors to inspect valid connector IDs."
+	case "swarm", "delegation", "task":
+		return []errno.NextAction{
+			{Label: "Check delegation status", Command: "ello delegate status --json", Method: http.MethodPost, Path: "/v1/delegate/status"},
+		}, "Run 'ello delegate status --json' or POST /v1/delegate/status to inspect active delegation task IDs."
+	default:
+		return []errno.NextAction{
+			{Label: "Inspect control-plane OpenAPI schema", Command: "ello schema --json"},
+			{Label: "Verify server health", Method: http.MethodGet, Path: "/v1/health"},
+		}, "Run 'ello schema --json' to list valid /v1/ endpoints and parameters."
+	}
 }
 
 func sanitizeInstancePath(c *app.RequestContext, raw string) string {

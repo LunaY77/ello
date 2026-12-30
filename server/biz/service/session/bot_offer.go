@@ -207,7 +207,7 @@ func (s *Service) CreateBotOffer(
 		return nil, fmt.Errorf("compute bot_offer args_hash: %w", err)
 	}
 
-	title := fmt.Sprintf("Create Bot %s", proposal.Name)
+	title := inbox.FormatBotOfferTitle(proposal.Name)
 	summary := strings.TrimSpace(proposal.Role)
 	if summary == "" {
 		summary = title

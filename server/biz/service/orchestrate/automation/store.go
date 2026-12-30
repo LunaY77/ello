@@ -42,6 +42,7 @@ type automationMergedUpdate struct {
 	setPrecheckCmd       bool
 	precheckCmd          *string
 	precheckTimeoutS     *int64
+	skipOnEmptyStdout    *bool
 	prompt               *string
 	deliveryPolicy       *DeliveryPolicy
 	setTargetConnectorID bool
@@ -114,6 +115,7 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 		return nil, false, err
 	}
 	enabled := in.Enabled == nil || *in.Enabled
+	skipOnEmptyStdout := in.SkipOnEmptyStdout == nil || *in.SkipOnEmptyStdout
 	nextFire, hasNext, err := ComputeNextFireAt(in.TriggerKind, schedExpr, normTZ, e.db.Now(), enabled)
 	if err != nil {
 		return nil, false, err
@@ -158,6 +160,7 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 		OverlapPolicy:     string(overlap),
 		PrecheckCmd:       precheckCmd,
 		PrecheckTimeoutS:  precheckTimeout,
+		SkipOnEmptyStdout: dalfield.BoolToInt64(skipOnEmptyStdout),
 		Prompt:            in.Prompt,
 		DeliveryPolicy:    string(deliv),
 		TargetConnectorID: connID,
@@ -223,6 +226,9 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 			return out, errno.ValidationError.WithMessage("precheck_timeout_s must be between 1 and 300.")
 		}
 		out.precheckTimeoutS = in.PrecheckTimeoutS
+	}
+	if in.SkipOnEmptyStdout != nil {
+		out.skipOnEmptyStdout = in.SkipOnEmptyStdout
 	}
 	if in.DeliveryPolicy != nil {
 		if !isValidDeliveryPolicy(*in.DeliveryPolicy) {
@@ -349,6 +355,9 @@ func buildAutomationUpdateAssigns(tx *query.Query, m automationMergedUpdate, nex
 	}
 	if m.precheckTimeoutS != nil {
 		assigns = append(assigns, tx.Automation.PrecheckTimeoutS.Value(*m.precheckTimeoutS))
+	}
+	if m.skipOnEmptyStdout != nil {
+		assigns = append(assigns, tx.Automation.SkipOnEmptyStdout.Value(dalfield.BoolToInt64(*m.skipOnEmptyStdout)))
 	}
 	if m.prompt != nil {
 		assigns = append(assigns, tx.Automation.Prompt.Value(*m.prompt))

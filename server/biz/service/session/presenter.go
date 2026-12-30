@@ -182,6 +182,7 @@ type hydrateContext struct {
 	pendingInboxCounts map[string]int32
 	pendingAskCounts   map[string]int32
 	workItemCounts     map[string]int32
+	activeRewinds      map[string]*model.SessionRewind
 	sideChats          map[string][]SideChatSummary
 	globalPermMode     string
 	activityForRun     func(runID string) *string
@@ -365,6 +366,7 @@ func loadHydrateContext(
 		pendingInboxCounts: make(map[string]int32),
 		pendingAskCounts:   make(map[string]int32),
 		workItemCounts:     make(map[string]int32),
+		activeRewinds:      make(map[string]*model.SessionRewind),
 		sideChats:          make(map[string][]SideChatSummary),
 		globalPermMode:     scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
 	}
@@ -535,6 +537,25 @@ func loadRunsQueuesAndSideChats(
 		hctx.workItemCounts[wr.SID] = wr.Cnt
 	}
 
+	var activeRewindRows []*model.SessionRewind
+	if err := db.ReaderDB.WithContext(ctx).Raw(
+		`WITH ranked AS (
+			SELECT rewind_id, session_id, prev_head_node_id, new_head_node_id, discarded_count, created_at, restored_at,
+				ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at DESC, rowid DESC) AS rn
+			FROM session_rewinds
+			WHERE session_id IN ?
+		)
+		SELECT rewind_id, session_id, prev_head_node_id, new_head_node_id, discarded_count, created_at, restored_at
+		FROM ranked
+		WHERE rn = 1 AND restored_at IS NULL`,
+		sessionIDs,
+	).Scan(&activeRewindRows).Error; err != nil {
+		return fmt.Errorf("batch load active session rewinds: %w", err)
+	}
+	for _, rw := range activeRewindRows {
+		hctx.activeRewinds[rw.SessionID] = rw
+	}
+
 	var anchorMetaBySide map[string]sessionjournal.ForkAnchorMeta
 	if len(sideRows) > 0 {
 		if jCoord != nil {
@@ -639,6 +660,15 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 		}
 	}
 
+	var activeRewind *ActiveRewindSummary
+	if rw := hctx.activeRewinds[row.ID]; rw != nil && equalOptionalString(row.ActiveHeadNodeID, rw.NewHeadNodeID) {
+		activeRewind = &ActiveRewindSummary{
+			RewindID:       rw.RewindID,
+			DiscardedCount: rw.DiscardedCount,
+			CreatedAt:      rw.CreatedAt,
+		}
+	}
+
 	unread := max(int64(0), row.LatestSeq-row.LastReadSeq)
 	return Response{
 		ID:                  row.ID,
@@ -688,7 +718,20 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 		PendingInboxCount:    hctx.pendingInboxCounts[row.ID],
 		PendingAskCount:      hctx.pendingAskCounts[row.ID],
 		WorkItemCount:        hctx.workItemCounts[row.ID],
+		ActiveRewind:         activeRewind,
 	}
+}
+
+func equalOptionalString(a, b *string) bool {
+	sa := ""
+	if a != nil {
+		sa = strings.TrimSpace(*a)
+	}
+	sb := ""
+	if b != nil {
+		sb = strings.TrimSpace(*b)
+	}
+	return sa == sb
 }
 
 func buildOverrides(row *model.Session) Overrides {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -60,41 +59,46 @@ type FocusRequest struct {
 
 // FocusResponse reports the outcome of POST /v1/workbench/focus.
 type FocusResponse struct {
-	OK             bool    `json:"ok"`
-	RequestID      string  `json:"request_id"`
-	TargetType     string  `json:"target_type"`
-	TargetID       *string `json:"target_id,omitempty"`
-	Focus          bool    `json:"focus"`
-	DeliveredToGUI bool    `json:"delivered_to_gui"`
-	AckStatus      string  `json:"ack_status"`
+	OK               bool    `json:"ok"`
+	RequestID        string  `json:"request_id"`
+	TargetType       string  `json:"target_type"`
+	TargetID         *string `json:"target_id,omitempty"`
+	Focus            bool    `json:"focus"`
+	DeliveredToGUI   bool    `json:"delivered_to_gui"`
+	AckStatus        string  `json:"ack_status"`
+	AllowedLocalRoot *string `json:"allowed_local_root,omitempty"`
 }
 
 // UINavigatePayload is the transient in-memory Global SSE payload emitted on
 // event="ui.navigate" without persisting to SQLite change_events.
 type UINavigatePayload struct {
-	RequestID  string `json:"request_id"`
-	TargetType string `json:"target_type"`
-	TargetID   string `json:"target_id,omitempty"`
-	BotID      string `json:"bot_id,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	WorktreeID string `json:"worktree_id,omitempty"`
-	FilePath   string `json:"file_path,omitempty"`
-	Line       *int   `json:"line,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Tab        string `json:"tab,omitempty"`
-	Focus      bool   `json:"focus"`
-	At         string `json:"at"`
+	RequestID        string `json:"request_id"`
+	TargetType       string `json:"target_type"`
+	TargetID         string `json:"target_id,omitempty"`
+	BotID            string `json:"bot_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	WorktreeID       string `json:"worktree_id,omitempty"`
+	FilePath         string `json:"file_path,omitempty"`
+	Line             *int   `json:"line,omitempty"`
+	URL              string `json:"url,omitempty"`
+	Tab              string `json:"tab,omitempty"`
+	AllowedLocalRoot string `json:"allowed_local_root,omitempty"`
+	Focus            bool   `json:"focus"`
+	At               string `json:"at"`
 }
 
 type resolvedFocusTarget struct {
-	targetID   string
-	botID      string
-	sessionID  string
-	worktreeID string
-	filePath   string
-	line       *int
-	url        string
-	tab        string
+	targetID         string
+	botID            string
+	sessionID        string
+	worktreeID       string
+	filePath         string
+	absPath          string
+	allowedLocalRoot string
+	matchedRoot      *workbenchFileRoot
+	line             *int
+	url              string
+	tab              string
 }
 
 // Focus validates entity existence and caller isolation rules, enforces
@@ -133,32 +137,39 @@ func (s *Service) Focus(ctx context.Context, caller FocusCaller, req FocusReques
 		tid := resolved.targetID
 		targetIDPtr = &tid
 	}
+	var allowedLocalRootPtr *string
+	if strings.TrimSpace(resolved.allowedLocalRoot) != "" {
+		r := strings.TrimSpace(resolved.allowedLocalRoot)
+		allowedLocalRootPtr = &r
+	}
 
 	if s.globalPub == nil || s.activeGUISubscriberCount() == 0 {
 		return &FocusResponse{
-			OK:             true,
-			RequestID:      requestID,
-			TargetType:     targetType,
-			TargetID:       targetIDPtr,
-			Focus:          effectiveFocus,
-			DeliveredToGUI: false,
-			AckStatus:      "no_gui_connected",
+			OK:               true,
+			RequestID:        requestID,
+			TargetType:       targetType,
+			TargetID:         targetIDPtr,
+			Focus:            effectiveFocus,
+			DeliveredToGUI:   false,
+			AckStatus:        "no_gui_connected",
+			AllowedLocalRoot: allowedLocalRootPtr,
 		}, nil
 	}
 
 	payload := UINavigatePayload{
-		RequestID:  requestID,
-		TargetType: targetType,
-		TargetID:   resolved.targetID,
-		BotID:      resolved.botID,
-		SessionID:  resolved.sessionID,
-		WorktreeID: resolved.worktreeID,
-		FilePath:   resolved.filePath,
-		Line:       resolved.line,
-		URL:        resolved.url,
-		Tab:        resolved.tab,
-		Focus:      effectiveFocus,
-		At:         dal.FormatISO(time.Now()),
+		RequestID:        requestID,
+		TargetType:       targetType,
+		TargetID:         resolved.targetID,
+		BotID:            resolved.botID,
+		SessionID:        resolved.sessionID,
+		WorktreeID:       resolved.worktreeID,
+		FilePath:         resolved.filePath,
+		Line:             resolved.line,
+		URL:              resolved.url,
+		Tab:              resolved.tab,
+		AllowedLocalRoot: resolved.allowedLocalRoot,
+		Focus:            effectiveFocus,
+		At:               dal.FormatISO(time.Now()),
 	}
 	scope := make(map[string]string, 3)
 	if resolved.botID != "" {
@@ -176,13 +187,14 @@ func (s *Service) Focus(ctx context.Context, caller FocusCaller, req FocusReques
 		return nil, err
 	}
 	return &FocusResponse{
-		OK:             true,
-		RequestID:      requestID,
-		TargetType:     targetType,
-		TargetID:       targetIDPtr,
-		Focus:          effectiveFocus,
-		DeliveredToGUI: true,
-		AckStatus:      ackStatus,
+		OK:               true,
+		RequestID:        requestID,
+		TargetType:       targetType,
+		TargetID:         targetIDPtr,
+		Focus:            effectiveFocus,
+		DeliveredToGUI:   true,
+		AckStatus:        ackStatus,
+		AllowedLocalRoot: allowedLocalRootPtr,
 	}, nil
 }
 
@@ -721,7 +733,7 @@ func (s *Service) resolveFocusFile(
 	if caller.IsAgentRun {
 		return s.resolveAgentFocusFile(ctx, caller, req, rawPath)
 	}
-	return s.resolveHostFocusFile(ctx, req, rawPath)
+	return s.resolveHostFocusFile(ctx, req, rawPath, false)
 }
 
 func (s *Service) resolveAgentFocusFile(
@@ -747,7 +759,7 @@ func (s *Service) resolveAgentFocusFile(
 	bounds := s.makeFileScopeBounds(scope, wtID, wtPath, scratchDir)
 	target, err := s.resolveWorkbenchFileTarget(ctx, scope, bounds, rawPath, false)
 	if err != nil {
-		return resolvedFocusTarget{}, err
+		return resolvedFocusTarget{}, attachLocalPreviewStageHint(err)
 	}
 	displayPath := target.RelPosix
 	resolvedWTID := wtID
@@ -756,24 +768,93 @@ func (s *Service) resolveAgentFocusFile(
 	} else {
 		displayPath = target.Root.scopeRoot().FormatScopedPath(target.RelPosix)
 	}
+	allowedRoot := ""
+	if target.Root.AllowLocalHTML && strings.TrimSpace(target.Root.Dir) != "" {
+		allowedRoot = target.Root.Dir
+	}
+	rootCopy := target.Root
 	return resolvedFocusTarget{
-		targetID:   displayPath,
-		botID:      caller.BotID,
-		sessionID:  caller.SessionID,
-		worktreeID: resolvedWTID,
-		filePath:   displayPath,
-		line:       req.Line,
+		targetID:         displayPath,
+		botID:            caller.BotID,
+		sessionID:        caller.SessionID,
+		worktreeID:       resolvedWTID,
+		filePath:         displayPath,
+		absPath:          target.AbsPath,
+		allowedLocalRoot: allowedRoot,
+		matchedRoot:      &rootCopy,
+		line:             req.Line,
 	}, nil
 }
 
-func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, rawPath string) (resolvedFocusTarget, error) {
+func (s *Service) resolveHostFocusFile(
+	ctx context.Context,
+	req FocusRequest,
+	rawPath string,
+	requireHTML bool,
+) (resolvedFocusTarget, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	elloHomes := s.collectForbiddenElloHomes()
+
+	// Support explicit scoped file paths (<kind>:<id>/<rel>) for host callers
+	// using the same confined root validator as AgentRun callers.
+	if _, _, hasExplicit, _ := wsfiles.ParseExplicitScopedFilePath(trimmed); hasExplicit {
+		wtID, wtPath, wtErr := s.resolveRequestedWorktree(ctx, FocusCaller{IsAgentRun: false}, req.WorktreeID, req.SessionID)
+		if wtErr != nil {
+			return resolvedFocusTarget{}, wtErr
+		}
+		hostScope := CallerScope{
+			BotID:      strings.TrimSpace(req.BotID),
+			SessionID:  strings.TrimSpace(req.SessionID),
+			WorktreeID: wtID,
+			IsAgentRun: false,
+		}
+		scratchDir := ""
+		if hostScope.SessionID != "" {
+			scratchDir = s.ScratchDirFor(hostScope.SessionID)
+		}
+		bounds := s.makeFileScopeBounds(hostScope, wtID, wtPath, scratchDir)
+		target, tErr := s.resolveWorkbenchFileTarget(ctx, hostScope, bounds, trimmed, requireHTML)
+		if tErr != nil {
+			return resolvedFocusTarget{}, attachLocalPreviewStageHint(tErr)
+		}
+		if requireHTML {
+			if err := s.assertBrowserLocalHTMLAllowedForTarget(target, scratchDir, bounds.worktreeID, bounds.worktreeRoot); err != nil {
+				return resolvedFocusTarget{}, err
+			}
+		}
+		displayPath := target.RelPosix
+		resolvedWTID := wtID
+		if target.Root.Kind == wsfiles.FileScopeRootWorktree {
+			resolvedWTID = target.Root.ID
+		} else {
+			displayPath = target.Root.scopeRoot().FormatScopedPath(target.RelPosix)
+		}
+		allowedRoot := ""
+		if target.Root.AllowLocalHTML {
+			allowedRoot = target.Root.Dir
+		}
+		rootCopy := target.Root
+		return resolvedFocusTarget{
+			targetID:         displayPath,
+			botID:            strings.TrimSpace(req.BotID),
+			sessionID:        strings.TrimSpace(req.SessionID),
+			worktreeID:       resolvedWTID,
+			filePath:         displayPath,
+			absPath:          target.AbsPath,
+			allowedLocalRoot: allowedRoot,
+			matchedRoot:      &rootCopy,
+			line:             req.Line,
+		}, nil
+	}
+
 	cleaned, err := decodeAndValidateWorkbenchRawPath(rawPath)
 	if err != nil {
-		return resolvedFocusTarget{}, err
+		return resolvedFocusTarget{}, attachLocalPreviewStageHint(err)
 	}
-	elloHomes := s.collectForbiddenElloHomes()
 	if wsfiles.IsSensitivePath(cleaned, elloHomes) {
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.
+			WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithHint(localFileHTTPAlternativeHint)
 	}
 
 	reqWT := strings.TrimSpace(req.WorktreeID)
@@ -794,27 +875,39 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 		}
 		relPosix, relErr := relativePathUnderRoot(cleaned, realRoot)
 		if relErr != nil {
-			return resolvedFocusTarget{}, relErr
+			return resolvedFocusTarget{}, attachLocalPreviewStageHint(relErr)
 		}
-		target, fErr := finalizeConfinedWorkbenchFile(root, relPosix, rawPath, elloHomes, false)
+		target, fErr := finalizeConfinedWorkbenchFile(root, relPosix, rawPath, elloHomes, requireHTML)
 		if fErr != nil {
-			return resolvedFocusTarget{}, fErr
+			return resolvedFocusTarget{}, attachLocalPreviewStageHint(fErr)
 		}
+		if requireHTML {
+			if err := s.assertBrowserLocalHTMLAllowedForTarget(target, "", wtRow.ID, realRoot); err != nil {
+				return resolvedFocusTarget{}, err
+			}
+		}
+		rootCopy := target.Root
 		return resolvedFocusTarget{
-			targetID:   target.RelPosix,
-			botID:      strings.TrimSpace(req.BotID),
-			sessionID:  strings.TrimSpace(req.SessionID),
-			worktreeID: wtRow.ID,
-			filePath:   target.RelPosix,
-			line:       req.Line,
+			targetID:         target.RelPosix,
+			botID:            strings.TrimSpace(req.BotID),
+			sessionID:        strings.TrimSpace(req.SessionID),
+			worktreeID:       wtRow.ID,
+			filePath:         target.RelPosix,
+			absPath:          target.AbsPath,
+			allowedLocalRoot: target.Root.Dir,
+			matchedRoot:      &rootCopy,
+			line:             req.Line,
 		}, nil
 	}
 
 	// Host path without explicit worktree_id: reject traversal segments and match
-	// against known worktree roots first, otherwise validate an existing non-sensitive regular file.
+	// strictly against authorized roots (registered worktrees, bots/<id>/workspace,
+	// or items/<id>/artifacts); fast-fail unauthorized host paths.
 	for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
 		if seg == ".." {
-			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.
+				WithMessage("Parent traversal ('..') is forbidden.").
+				WithHint(localFileHTTPAlternativeHint)
 		}
 	}
 	if !filepath.IsAbs(cleaned) {
@@ -822,54 +915,75 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 			if sessRow, sErr := s.loadSessionRow(ctx, sid); sErr == nil && sessRow.WorktreeID != nil && strings.TrimSpace(*sessRow.WorktreeID) != "" {
 				reqCopy := req
 				reqCopy.WorktreeID = strings.TrimSpace(*sessRow.WorktreeID)
-				return s.resolveHostFocusFile(ctx, reqCopy, rawPath)
+				return s.resolveHostFocusFile(ctx, reqCopy, rawPath, requireHTML)
 			}
 		}
-		return resolvedFocusTarget{}, errno.ValidationError.WithMessage("Relative file_path requires worktree_id (or pass an absolute file path).")
+		return resolvedFocusTarget{}, errno.ValidationError.
+			WithMessage("Relative file_path requires worktree_id (or pass an absolute path inside an authorized workspace root).").
+			WithHint(localFileHTTPAlternativeHint)
 	}
 
-	if wtID, relPosix, matched, mErr := s.matchRegisteredWorktreeForHostFile(ctx, cleaned, rawPath, elloHomes, false); mErr != nil {
-		return resolvedFocusTarget{}, mErr
+	if target, matched, mErr := s.matchRegisteredWorktreeForHostFile(ctx, cleaned, rawPath, elloHomes, requireHTML); mErr != nil {
+		return resolvedFocusTarget{}, attachLocalPreviewStageHint(mErr)
 	} else if matched {
+		if requireHTML {
+			if err := s.assertBrowserLocalHTMLAllowedForTarget(target, "", target.Root.ID, target.Root.Dir); err != nil {
+				return resolvedFocusTarget{}, err
+			}
+		}
+		rootCopy := target.Root
 		return resolvedFocusTarget{
-			targetID:   relPosix,
-			botID:      strings.TrimSpace(req.BotID),
-			sessionID:  strings.TrimSpace(req.SessionID),
-			worktreeID: wtID,
-			filePath:   relPosix,
-			line:       req.Line,
+			targetID:         target.RelPosix,
+			botID:            strings.TrimSpace(req.BotID),
+			sessionID:        strings.TrimSpace(req.SessionID),
+			worktreeID:       target.Root.ID,
+			filePath:         target.RelPosix,
+			absPath:          target.AbsPath,
+			allowedLocalRoot: target.Root.Dir,
+			matchedRoot:      &rootCopy,
+			line:             req.Line,
 		}, nil
 	}
 
-	realAbs, cErr := wsgit.CanonicalizePath(cleaned)
-	if cErr != nil {
-		if errors.Is(cErr, os.ErrNotExist) {
-			return resolvedFocusTarget{}, errno.NotFound.WithMessage("File not found.").
-				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawPath})
+	if target, matched, mErr := s.matchManagedElloRootForHostFile(ctx, cleaned, rawPath, elloHomes, requireHTML); mErr != nil {
+		return resolvedFocusTarget{}, attachLocalPreviewStageHint(mErr)
+	} else if matched {
+		if requireHTML {
+			if err := s.assertBrowserLocalHTMLAllowedForTarget(target, "", "", ""); err != nil {
+				return resolvedFocusTarget{}, err
+			}
 		}
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(cErr.Error())
+		displayPath := target.Root.scopeRoot().FormatScopedPath(target.RelPosix)
+		rootCopy := target.Root
+		return resolvedFocusTarget{
+			targetID:         displayPath,
+			botID:            strings.TrimSpace(req.BotID),
+			sessionID:        strings.TrimSpace(req.SessionID),
+			filePath:         displayPath,
+			absPath:          target.AbsPath,
+			allowedLocalRoot: target.Root.Dir,
+			matchedRoot:      &rootCopy,
+			line:             req.Line,
+		}, nil
 	}
-	if wsfiles.IsSensitivePath(realAbs, elloHomes) {
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
-	}
-	fi, statErr := os.Stat(realAbs)
-	if statErr != nil {
-		if errors.Is(statErr, os.ErrNotExist) {
-			return resolvedFocusTarget{}, errno.NotFound.WithMessage("File not found.").
-				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawPath})
+
+	// Fast-fail out-of-bounds, scratch, or arbitrary host paths outside authorized
+	// workspace roots (registered worktrees, bots/<id>/workspace, items/<id>/artifacts).
+	if realAbs, cErr := wsgit.CanonicalizePath(cleaned); cErr == nil {
+		if wsfiles.IsSensitivePath(realAbs, elloHomes) {
+			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.
+				WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+				WithHint(localFileHTTPAlternativeHint)
 		}
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(statErr.Error())
+		if s.isWithinScratchBoundary(realAbs, "") {
+			return resolvedFocusTarget{}, errno.ValidationError.
+				WithMessage("Local file focus/preview is not allowed inside ELLO_CHAT_SCRATCH_DIR.").
+				WithHint(localFileHTTPAlternativeHint)
+		}
 	}
-	if !fi.Mode().IsRegular() {
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Target path must be a regular file.")
-	}
-	return resolvedFocusTarget{
-		targetID:  realAbs,
-		botID:     strings.TrimSpace(req.BotID),
-		sessionID: strings.TrimSpace(req.SessionID),
-		filePath:  realAbs,
-		line:      req.Line,
-	}, nil
+	return resolvedFocusTarget{}, errno.WorkspacePathForbidden.
+		WithMessage("Target path is outside authorized workspace roots (bound worktree, bots/<id>/workspace, or items/<id>/artifacts).").
+		WithHint(localFileHTTPAlternativeHint)
 }
 
 func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req FocusRequest) (resolvedFocusTarget, error) {
@@ -935,52 +1049,48 @@ func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req F
 		scratchDir := s.ScratchDirFor(caller.SessionID)
 		validated, vErr := s.validateBrowserURL(ctx, scope, rawURL, wtID, wtPath, scratchDir)
 		if vErr != nil {
-			return resolvedFocusTarget{}, vErr
+			return resolvedFocusTarget{}, attachLocalPreviewStageHint(vErr)
 		}
 		return resolvedFocusTarget{
-			targetID:   validated.URL,
-			botID:      caller.BotID,
-			sessionID:  caller.SessionID,
-			worktreeID: wtID,
-			url:        validated.URL,
+			targetID:         validated.URL,
+			botID:            caller.BotID,
+			sessionID:        caller.SessionID,
+			worktreeID:       wtID,
+			url:              validated.URL,
+			allowedLocalRoot: validated.AllowedLocalRoot,
 		}, nil
 	}
 
 	// Host local .html preview path or file:// URI.
-	isWinDrive := len(rawURL) >= 2 && safefs.IsASCIIAlpha(rawURL[0]) && rawURL[1] == ':'
-	if idx := strings.Index(rawURL, "://"); idx > 0 && !strings.EqualFold(rawURL[:idx], "file") && !isWinDrive {
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(
-			fmt.Sprintf("Unsupported URL scheme %q.", rawURL[:idx]),
-		)
+	if _, _, hasExplicit, _ := wsfiles.ParseExplicitScopedFilePath(strings.TrimSpace(rawURL)); !hasExplicit {
+		isWinDrive := len(rawURL) >= 2 && safefs.IsASCIIAlpha(rawURL[0]) && rawURL[1] == ':'
+		if idx := strings.Index(rawURL, "://"); idx > 0 && !strings.EqualFold(rawURL[:idx], "file") && !isWinDrive {
+			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.
+				WithMessage(fmt.Sprintf("Unsupported URL scheme %q.", rawURL[:idx])).
+				WithHint(localFileHTTPAlternativeHint)
+		}
 	}
 	resFile, err := s.resolveHostFocusFile(ctx, FocusRequest{
 		FilePath:   rawURL,
 		BotID:      req.BotID,
 		SessionID:  req.SessionID,
 		WorktreeID: req.WorktreeID,
-	}, rawURL)
+	}, rawURL, true)
 	if err != nil {
-		return resolvedFocusTarget{}, err
+		return resolvedFocusTarget{}, attachLocalPreviewStageHint(err)
 	}
-	ext := strings.ToLower(filepath.Ext(resFile.filePath))
-	if ext != ".html" && ext != ".htm" {
-		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Local URL preview only permits .html/.htm files.")
-	}
-	absForURI := resFile.filePath
-	if resFile.worktreeID != "" && !filepath.IsAbs(absForURI) {
-		if wtRow, wErr := s.loadWorktreeRow(ctx, resFile.worktreeID); wErr == nil {
-			if realRoot, rErr := wsfiles.ResolveRootReal(wtRow.Path); rErr == nil {
-				absForURI = filepath.Join(realRoot, filepath.FromSlash(resFile.filePath))
-			}
-		}
+	absForURI := resFile.absPath
+	if absForURI == "" {
+		absForURI = resFile.filePath
 	}
 	fileURI := localPathToFileURI(absForURI)
 	return resolvedFocusTarget{
-		targetID:   fileURI,
-		botID:      resFile.botID,
-		sessionID:  resFile.sessionID,
-		worktreeID: resFile.worktreeID,
-		url:        fileURI,
+		targetID:         fileURI,
+		botID:            resFile.botID,
+		sessionID:        resFile.sessionID,
+		worktreeID:       resFile.worktreeID,
+		url:              fileURI,
+		allowedLocalRoot: resFile.allowedLocalRoot,
 	}, nil
 }
 
@@ -1085,13 +1195,13 @@ func (s *Service) matchRegisteredWorktreeForHostFile(
 	cleanedAbs, rawPath string,
 	elloHomes []string,
 	requireHTML bool,
-) (wtID, relPosix string, matched bool, err error) {
+) (resolvedWorkbenchFile, bool, error) {
 	if s.db == nil {
-		return "", "", false, nil
+		return resolvedWorkbenchFile{}, false, nil
 	}
 	rows, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Find()
 	if err != nil {
-		return "", "", false, fmt.Errorf("list worktrees for focus file match: %w", err)
+		return resolvedWorkbenchFile{}, false, fmt.Errorf("list worktrees for focus file match: %w", err)
 	}
 	roots := make([]workbenchFileRoot, 0, len(rows))
 	for _, row := range rows {
@@ -1119,13 +1229,116 @@ func (s *Service) matchRegisteredWorktreeForHostFile(
 		}
 	}
 	if !ok {
-		return "", "", false, nil
+		return resolvedWorkbenchFile{}, false, nil
 	}
 	target, fErr := finalizeConfinedWorkbenchFile(root, rel, rawPath, elloHomes, requireHTML)
 	if fErr != nil {
-		return "", "", true, fErr
+		return resolvedWorkbenchFile{}, true, fErr
 	}
-	return target.Root.ID, target.RelPosix, true, nil
+	return target, true, nil
+}
+
+func (s *Service) matchManagedElloRootForHostFile(
+	ctx context.Context,
+	cleanedAbs, rawPath string,
+	elloHomes []string,
+	requireHTML bool,
+) (resolvedWorkbenchFile, bool, error) {
+	if strings.TrimSpace(s.elloHome) == "" {
+		return resolvedWorkbenchFile{}, false, nil
+	}
+	realHome, err := wsfiles.ResolveRootReal(s.elloHome)
+	if err != nil {
+		return resolvedWorkbenchFile{}, false, nil
+	}
+	cleanAbs := filepath.Clean(cleanedAbs)
+	if !wsgit.IsWithinRoot(realHome, cleanAbs) {
+		parentDir := filepath.Dir(cleanAbs)
+		leaf := filepath.Base(cleanAbs)
+		if parentDir == cleanAbs || leaf == "" || leaf == "." || leaf == ".." {
+			return resolvedWorkbenchFile{}, false, nil
+		}
+		pr, pErr := wsgit.CanonicalizePath(parentDir)
+		if pErr != nil || !wsgit.IsWithinRoot(realHome, pr) {
+			return resolvedWorkbenchFile{}, false, nil
+		}
+		cleanAbs = filepath.Join(pr, leaf)
+	}
+	relHome, err := filepath.Rel(realHome, cleanAbs)
+	if err != nil || relHome == "" || relHome == "." || strings.HasPrefix(relHome, "..") {
+		return resolvedWorkbenchFile{}, false, nil
+	}
+	segs := strings.Split(filepath.ToSlash(relHome), "/")
+	if len(segs) < 4 {
+		return resolvedWorkbenchFile{}, false, nil
+	}
+	var root workbenchFileRoot
+	var relPosix string
+	switch {
+	case segs[0] == "bots" && segs[2] == "workspace":
+		botID, idErr := wsfiles.ValidateSafeScopeID(segs[1], "bot_id")
+		if idErr != nil {
+			return resolvedWorkbenchFile{}, false, nil
+		}
+		if vErr := s.verifyManagedBotExists(ctx, botID); vErr != nil {
+			return resolvedWorkbenchFile{}, true, vErr
+		}
+		dir, dErr := wsfiles.ResolveRootReal(filepath.Join(realHome, "bots", botID, "workspace"))
+		if dErr != nil {
+			return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Bot workspace directory not found.")
+		}
+		root = workbenchFileRoot{
+			Kind:           wsfiles.FileScopeRootBotWorkspace,
+			ID:             botID,
+			Dir:            dir,
+			AllowLocalHTML: true,
+		}
+		relPosix = strings.Join(segs[3:], "/")
+	case segs[0] == "items" && segs[2] == "artifacts":
+		itemID, idErr := wsfiles.ValidateSafeScopeID(segs[1], "item_id")
+		if idErr != nil {
+			return resolvedWorkbenchFile{}, false, nil
+		}
+		if vErr := s.verifyManagedWorkItemExists(ctx, itemID); vErr != nil {
+			return resolvedWorkbenchFile{}, true, vErr
+		}
+		dir, dErr := wsfiles.ResolveRootReal(filepath.Join(realHome, "items", itemID, "artifacts"))
+		if dErr != nil {
+			return resolvedWorkbenchFile{}, true, errno.NotFound.WithMessage("Work item artifacts directory not found.")
+		}
+		root = workbenchFileRoot{
+			Kind:           wsfiles.FileScopeRootItemArtifacts,
+			ID:             itemID,
+			Dir:            dir,
+			ReadOnly:       true,
+			AllowLocalHTML: true,
+		}
+		relPosix = strings.Join(segs[3:], "/")
+	default:
+		return resolvedWorkbenchFile{}, false, nil
+	}
+	target, fErr := finalizeConfinedWorkbenchFile(root, relPosix, rawPath, elloHomes, requireHTML)
+	if fErr != nil {
+		return resolvedWorkbenchFile{}, true, fErr
+	}
+	return target, true, nil
+}
+
+func attachLocalPreviewStageHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	appErr, ok := errno.AsError(err)
+	if !ok {
+		return err
+	}
+	if appErr.Code() != errno.WorkspacePathForbidden.Code && appErr.Code() != errno.ValidationError.Code {
+		return err
+	}
+	if strings.Contains(appErr.Hint(), "ello terminal stage") {
+		return appErr
+	}
+	return appErr.WithHint(localFileHTTPAlternativeHint)
 }
 
 func relativePathUnderRoot(cleaned, realRoot string) (string, error) {
