@@ -299,13 +299,18 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	var preFolded bool
 	if rawRequestedModel != "" && a.probeCache != nil {
 		if snap, ok := a.probeCache.get(a.currentTime()); ok && len(snap.models) > 0 {
-			resolved, resErr := ResolveModelInSchemas(rawRequestedModel, req.Effort, snap.models)
+			resolved, resErr := ResolveModelInSchemas(rawRequestedModel, req.Effort, req.EffortExplicit, snap.models)
 			if resErr != nil {
 				return nil, resErr
 			}
 			req.Model = resolved.Model
-			req.Effort = resolved.Effort
-			preFolded = resolved.Folded
+			if resolved.Effort != "" {
+				req.Effort = resolved.Effort
+			}
+			if resolved.Folded {
+				preFolded = true
+				req.EffortExplicit = true
+			}
 		}
 	}
 	redactor := core.DefaultRedactor(req.Redactor)
@@ -1129,7 +1134,8 @@ type ResolvedModelSelection struct {
 // suffixes when the base family exists and failing fast with HTTP 422
 // (`common.validation_error`) listing available models when unknown.
 func ResolveModelInSchemas(
-	requestedModel, explicitEffort string,
+	requestedModel, effort string,
+	effortExplicit bool,
 	models []core.ModelCapabilitySchema,
 ) (ResolvedModelSelection, error) {
 	available := make([]string, 0, len(models))
@@ -1138,27 +1144,31 @@ func ResolveModelInSchemas(
 			available = append(available, id)
 		}
 	}
-	return ResolveModelChoice(requestedModel, explicitEffort, available)
+	return ResolveModelChoice(requestedModel, effort, effortExplicit, available)
 }
 
 // ResolveModelChoice resolves requestedModel against a closed list of allowed
 // AGY model IDs.
 //
 // Resolution & fail-fast invariants:
-//   - Direct exact or case-insensitive match succeeds without folding.
+//   - Direct exact or case-insensitive match succeeds without folding and
+//     preserves the caller's effort (inherited default or explicit override).
 //   - When no direct match exists, stripping a trailing `-low`, `-medium`,
 //     `-high`, or `-xhigh` suffix (case-insensitive) and matching the base
 //     family folds the request into `(baseModel, effort)`. An explicit
-//     caller-provided effort takes precedence over the suffix effort.
+//     caller-provided effort (`effortExplicit == true` and non-empty) takes
+//     precedence over the suffix effort; inherited defaults (`effortExplicit == false`,
+//     such as Bot `default_effort: "medium"`) yield to the suffix effort.
 //   - When neither direct match nor suffix folding hits availableModels (and
 //     availableModels is non-empty), returns HTTP 422 (`common.validation_error`,
 //     `retryable: false`) with the allowed model IDs in detail, hint, and details.
 func ResolveModelChoice(
-	requestedModel, explicitEffort string,
+	requestedModel, effort string,
+	effortExplicit bool,
 	availableModels []string,
 ) (ResolvedModelSelection, error) {
 	reqModel := strings.TrimSpace(requestedModel)
-	reqEffort := strings.ToLower(strings.TrimSpace(explicitEffort))
+	reqEffort := strings.ToLower(strings.TrimSpace(effort))
 	if reqModel == "" {
 		return ResolvedModelSelection{Effort: reqEffort}, nil
 	}
@@ -1181,9 +1191,9 @@ func ResolveModelChoice(
 
 	if baseCandidate, suffix, ok := splitTrailingModelEffortSuffix(reqModel); ok {
 		if matchedBase, found := matchStringExactOrFold(available, baseCandidate); found {
-			eff := reqEffort
-			if eff == "" {
-				eff = suffix
+			eff := suffix
+			if effortExplicit && reqEffort != "" {
+				eff = reqEffort
 			}
 			return ResolvedModelSelection{
 				Model:        matchedBase,
@@ -1277,7 +1287,7 @@ func (h *agyHandle) applySessionConfig(
 	folded := false
 
 	if requestedModel != "" {
-		updated, resolved, err := h.applyModelConfig(ctx, sessionID, requestedModel, effectiveEffort, configOpts, availableModels)
+		updated, resolved, err := h.applyModelConfig(ctx, sessionID, requestedModel, effectiveEffort, h.req.EffortExplicit, configOpts, availableModels)
 		if err != nil {
 			return err
 		}
@@ -1361,7 +1371,8 @@ func (h *agyHandle) applyModelConfig(
 	ctx context.Context,
 	sessionID string,
 	requestedModel string,
-	explicitEffort string,
+	effort string,
+	effortExplicit bool,
 	configOpts []ACPConfigOption,
 	availableModels []ACPAvailableModel,
 ) ([]ACPConfigOption, ResolvedModelSelection, error) {
@@ -1373,7 +1384,7 @@ func (h *agyHandle) applyModelConfig(
 				allowedValues = append(allowedValues, v)
 			}
 		}
-		resolved, err := ResolveModelChoice(requestedModel, explicitEffort, allowedValues)
+		resolved, err := ResolveModelChoice(requestedModel, effort, effortExplicit, allowedValues)
 		if err != nil {
 			return nil, ResolvedModelSelection{}, err
 		}
@@ -1397,7 +1408,7 @@ func (h *agyHandle) applyModelConfig(
 		if matchedRaw, ok := matchStringExactOrFold(rawIDs, requestedModel); ok {
 			resolved := ResolvedModelSelection{
 				Model:  matchedRaw,
-				Effort: strings.ToLower(strings.TrimSpace(explicitEffort)),
+				Effort: strings.ToLower(strings.TrimSpace(effort)),
 			}
 			if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached == "" || !strings.EqualFold(cached, matchedRaw) {
 				if err := h.client.SetModel(ctx, sessionID, matchedRaw); err != nil && !isRPCMethodNotFound(err) {
@@ -1407,7 +1418,7 @@ func (h *agyHandle) applyModelConfig(
 			return nil, resolved, nil
 		}
 		foldedSchemas := FoldACPDiscovery(availableModels, nil)
-		resolved, err := ResolveModelInSchemas(requestedModel, explicitEffort, foldedSchemas)
+		resolved, err := ResolveModelInSchemas(requestedModel, effort, effortExplicit, foldedSchemas)
 		if err != nil {
 			return nil, ResolvedModelSelection{}, err
 		}
@@ -1421,7 +1432,7 @@ func (h *agyHandle) applyModelConfig(
 
 	resolved := ResolvedModelSelection{
 		Model:  requestedModel,
-		Effort: strings.ToLower(strings.TrimSpace(explicitEffort)),
+		Effort: strings.ToLower(strings.TrimSpace(effort)),
 	}
 	if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached != "" && strings.EqualFold(cached, requestedModel) {
 		return nil, resolved, nil

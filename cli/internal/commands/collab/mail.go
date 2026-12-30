@@ -64,6 +64,8 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				clictx.Reject(strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "", "--to or --session is required."),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.OptionalResourceID("--item", itemID),
 				clictx.OptionalResourceID("--session", sessionID),
 				clictx.OptionalResourceID("--worktree-id", worktreeID),
@@ -100,6 +102,11 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 						"--from-bot <name> --from-session <session_id>",
 						"ello mail send --from-bot <name> --from-session <session_id> --to '<bot_name>' --body '<msg>'",
 					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
 				}
 				return client.SendBotMail(cmd.Context(), req)
 			})
@@ -152,6 +159,8 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				clictx.Reject((strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "") || strings.TrimSpace(question) == "", "--to (or --session) and --question are required."),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.TextInput("--question", question),
 				clictx.OptionalResourceID("--item", itemID),
 				clictx.OptionalResourceID("--session", sessionID),
@@ -198,6 +207,11 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 						"ello mail ask --from-bot <name> --from-session <session_id> --to '<bot_name>' --question '<question>'",
 					)
 				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, clictx.ResultOptions{}, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
+				}
 				resp, callErr := client.AskBotMail(cmd.Context(), req)
 				if callErr != nil {
 					return nil, clictx.ResultOptions{}, callErr
@@ -243,6 +257,7 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
 			if err := clictx.Check(
 				clictx.IntRange("--limit", int(limit), 1, 200),
+				clictx.NoControl("--bot", botID),
 				clictx.OptionalResourceID("--session", sessionID),
 			); err != nil {
 				return err
@@ -257,8 +272,12 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 					"ello mail inbox --bot <name> --session <session_id>",
 				)
 			}
+			resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, botID)
+			if rErr != nil {
+				return rErr
+			}
 			resp, err := client.ListBotMailInbox(cmd.Context(), &api.ListBotMailInboxRequest{
-				BotId:         api.NonEmptyPtr(botID),
+				BotId:         api.NonEmptyPtr(resolvedBotID),
 				SessionId:     api.NonEmptyPtr(sessionID),
 				MarkConsumed:  consume || markConsumed,
 				IncludeQueued: api.Ptr(includeQueued),
@@ -313,6 +332,8 @@ func newMailReplyCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			if err := clictx.Check(
 				clictx.ResourceID("msg_id", resolvedMsgID),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.Required("--body", resolvedBody),
 				clictx.TextInput("--body", resolvedBody),
 				clictx.IdempotencyKey(idempotencyKey),
@@ -338,6 +359,11 @@ func newMailReplyCmd(rt *clictx.Runtime) *cobra.Command {
 						"--from-bot <name> --from-session <session_id>",
 						fmt.Sprintf("ello mail reply %s --from-bot <name> --from-session <session_id> --body '<answer>'", resolvedMsgID),
 					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
 				}
 				return client.ReplyBotMail(cmd.Context(), req)
 			})

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -889,16 +890,19 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 	cases := []struct {
 		name           string
 		reqModel       string
-		explicitEffort string
+		effort         string
+		effortExplicit bool
 		wantModel      string
 		wantEffort     string
 		wantFolded     bool
 		wantErr        bool
 	}{
 		{
-			name:      "direct exact match",
-			reqModel:  "claude-sonnet-5-5",
-			wantModel: "claude-sonnet-5-5",
+			name:       "direct exact match preserves inherited default effort",
+			reqModel:   "claude-sonnet-5-5",
+			effort:     "medium",
+			wantModel:  "claude-sonnet-5-5",
+			wantEffort: "medium",
 		},
 		{
 			name:      "direct case insensitive match",
@@ -906,8 +910,9 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 			wantModel: "gemini-4-helium",
 		},
 		{
-			name:       "fold -low suffix",
+			name:       "fold -low suffix overrides inherited default medium",
 			reqModel:   "gemini-4-helium-low",
+			effort:     "medium",
 			wantModel:  "gemini-4-helium",
 			wantEffort: "low",
 			wantFolded: true,
@@ -915,20 +920,23 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 		{
 			name:       "fold -medium suffix",
 			reqModel:   "claude-sonnet-5-5-medium",
+			effort:     "low",
 			wantModel:  "claude-sonnet-5-5",
 			wantEffort: "medium",
 			wantFolded: true,
 		},
 		{
-			name:       "fold -high suffix case insensitive",
+			name:       "fold -high suffix overrides inherited default medium",
 			reqModel:   "claude-sonnet-5-5-HIGH",
+			effort:     "medium",
 			wantModel:  "claude-sonnet-5-5",
 			wantEffort: "high",
 			wantFolded: true,
 		},
 		{
-			name:       "fold -xhigh suffix",
+			name:       "fold -xhigh suffix overrides inherited default medium",
 			reqModel:   "claude-sonnet-5-5-xhigh",
+			effort:     "medium",
 			wantModel:  "claude-sonnet-5-5",
 			wantEffort: "xhigh",
 			wantFolded: true,
@@ -936,9 +944,19 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 		{
 			name:           "explicit effort overrides suffix effort",
 			reqModel:       "claude-sonnet-5-5-low",
-			explicitEffort: "high",
+			effort:         "high",
+			effortExplicit: true,
 			wantModel:      "claude-sonnet-5-5",
 			wantEffort:     "high",
+			wantFolded:     true,
+		},
+		{
+			name:           "explicit medium override wins over -high suffix",
+			reqModel:       "claude-sonnet-5-5-high",
+			effort:         "medium",
+			effortExplicit: true,
+			wantModel:      "claude-sonnet-5-5",
+			wantEffort:     "medium",
 			wantFolded:     true,
 		},
 		{
@@ -956,7 +974,7 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ResolveModelInSchemas(tc.reqModel, tc.explicitEffort, schemas)
+			got, err := ResolveModelInSchemas(tc.reqModel, tc.effort, tc.effortExplicit, schemas)
 			if tc.wantErr {
 				if !errors.Is(err, errno.ValidationError) {
 					t.Fatalf("ResolveModelInSchemas(%q) err=%v, want errno.ValidationError", tc.reqModel, err)
@@ -974,11 +992,11 @@ func TestResolveModelChoiceAndSchemas(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("ResolveModelInSchemas(%q, %q): unexpected err=%v", tc.reqModel, tc.explicitEffort, err)
+				t.Fatalf("ResolveModelInSchemas(%q, %q, %v): unexpected err=%v", tc.reqModel, tc.effort, tc.effortExplicit, err)
 			}
 			if got.Model != tc.wantModel || got.Effort != tc.wantEffort || got.Folded != tc.wantFolded {
-				t.Fatalf("ResolveModelInSchemas(%q, %q) = %+v, want model=%q effort=%q folded=%v",
-					tc.reqModel, tc.explicitEffort, got, tc.wantModel, tc.wantEffort, tc.wantFolded)
+				t.Fatalf("ResolveModelInSchemas(%q, %q, %v) = %+v, want model=%q effort=%q folded=%v",
+					tc.reqModel, tc.effort, tc.effortExplicit, got, tc.wantModel, tc.wantEffort, tc.wantFolded)
 			}
 		})
 	}
@@ -990,16 +1008,17 @@ func TestAGYModelSuffixFoldingAndUnknownModelFailFast(t *testing.T) {
 
 	t.Run("fold_all_four_suffixes_and_echo_normalized_metadata", func(t *testing.T) {
 		cases := []struct {
-			reqModel   string
-			reqEffort  string
-			wantModel  string
-			wantEffort string
+			reqModel       string
+			reqEffort      string
+			effortExplicit bool
+			wantModel      string
+			wantEffort     string
 		}{
-			{reqModel: "claude-sonnet-5-5-low", wantModel: "claude-sonnet-5-5", wantEffort: "low"},
-			{reqModel: "claude-sonnet-5-5-medium", wantModel: "claude-sonnet-5-5", wantEffort: "medium"},
-			{reqModel: "claude-sonnet-5-5-high", wantModel: "claude-sonnet-5-5", wantEffort: "high"},
-			{reqModel: "gemini-4-helium-xhigh", wantModel: "gemini-4-helium", wantEffort: "xhigh"},
-			{reqModel: "claude-sonnet-5-5-low", reqEffort: "high", wantModel: "claude-sonnet-5-5", wantEffort: "high"},
+			{reqModel: "claude-sonnet-5-5-low", reqEffort: "medium", effortExplicit: false, wantModel: "claude-sonnet-5-5", wantEffort: "low"},
+			{reqModel: "claude-sonnet-5-5-medium", reqEffort: "high", effortExplicit: false, wantModel: "claude-sonnet-5-5", wantEffort: "medium"},
+			{reqModel: "claude-sonnet-5-5-high", reqEffort: "medium", effortExplicit: false, wantModel: "claude-sonnet-5-5", wantEffort: "high"},
+			{reqModel: "gemini-4-helium-xhigh", reqEffort: "medium", effortExplicit: false, wantModel: "gemini-4-helium", wantEffort: "xhigh"},
+			{reqModel: "claude-sonnet-5-5-low", reqEffort: "high", effortExplicit: true, wantModel: "claude-sonnet-5-5", wantEffort: "high"},
 		}
 
 		for _, tc := range cases {
@@ -1009,13 +1028,14 @@ func TestAGYModelSuffixFoldingAndUnknownModelFailFast(t *testing.T) {
 			sink := &testAGYEventSink{}
 
 			h, err := adapter.Start(ctx, core.RunRequest{
-				RunID:     "run_fold_" + tc.reqModel,
-				SessionID: "sess_fold_" + tc.reqModel,
-				Model:     tc.reqModel,
-				Effort:    tc.reqEffort,
-				Inputs:    []scheduler.RunInputItem{{Text: "ping"}},
-				Boundary:  core.ExecutionBoundary{CWD: tmp},
-				EventSink: sink,
+				RunID:          "run_fold_" + tc.reqModel,
+				SessionID:      "sess_fold_" + tc.reqModel,
+				Model:          tc.reqModel,
+				Effort:         tc.reqEffort,
+				EffortExplicit: tc.effortExplicit,
+				Inputs:         []scheduler.RunInputItem{{Text: "ping"}},
+				Boundary:       core.ExecutionBoundary{CWD: tmp},
+				EventSink:      sink,
 			})
 			if err != nil {
 				_ = adapter.Close()
@@ -1173,6 +1193,152 @@ func TestAGYModelSuffixFoldingAndUnknownModelFailFast(t *testing.T) {
 		}
 		if _, statErr := os.Stat(logFile); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("sync pre-validation must fail before spawning ACP subprocess")
+		}
+	})
+
+	t.Run("scheduler_resolve_effective_config_end_to_end_preserves_suffix_over_bot_default_medium", func(t *testing.T) {
+		strPtr := func(s string) *string { return &s }
+		cases := []struct {
+			name               string
+			botDefaultEffort   string
+			modelOverride      string
+			effortOverride     *string
+			warmCache          bool
+			wantConfigEffort   string
+			wantEffortExplicit bool
+			wantACPModel       string
+			wantACPEffort      string
+			wantFoldedNotice   bool
+		}{
+			{
+				name:               "cold_cache_bot_default_medium_yields_to_high_suffix",
+				botDefaultEffort:   "medium",
+				modelOverride:      "claude-sonnet-5-5-high",
+				effortOverride:     nil,
+				warmCache:          false,
+				wantConfigEffort:   "medium",
+				wantEffortExplicit: false,
+				wantACPModel:       "claude-sonnet-5-5",
+				wantACPEffort:      "high",
+				wantFoldedNotice:   true,
+			},
+			{
+				name:               "warm_cache_bot_default_medium_yields_to_low_suffix",
+				botDefaultEffort:   "medium",
+				modelOverride:      "gemini-4-helium-low",
+				effortOverride:     nil,
+				warmCache:          true,
+				wantConfigEffort:   "medium",
+				wantEffortExplicit: false,
+				wantACPModel:       "gemini-4-helium",
+				wantACPEffort:      "low",
+				wantFoldedNotice:   true,
+			},
+			{
+				name:               "explicit_session_effort_override_wins_over_high_suffix",
+				botDefaultEffort:   "medium",
+				modelOverride:      "claude-sonnet-5-5-high",
+				effortOverride:     strPtr("low"),
+				warmCache:          false,
+				wantConfigEffort:   "low",
+				wantEffortExplicit: true,
+				wantACPModel:       "claude-sonnet-5-5",
+				wantACPEffort:      "low",
+				wantFoldedNotice:   true,
+			},
+			{
+				name:               "warm_cache_explicit_medium_override_wins_over_high_suffix",
+				botDefaultEffort:   "medium",
+				modelOverride:      "claude-sonnet-5-5-high",
+				effortOverride:     strPtr("medium"),
+				warmCache:          true,
+				wantConfigEffort:   "medium",
+				wantEffortExplicit: true,
+				wantACPModel:       "claude-sonnet-5-5",
+				wantACPEffort:      "medium",
+				wantFoldedNotice:   true,
+			},
+			{
+				name:               "bare_model_without_suffix_keeps_inherited_bot_default_effort",
+				botDefaultEffort:   "high",
+				modelOverride:      "claude-sonnet-5-5",
+				effortOverride:     nil,
+				warmCache:          false,
+				wantConfigEffort:   "high",
+				wantEffortExplicit: false,
+				wantACPModel:       "claude-sonnet-5-5",
+				wantACPEffort:      "high",
+				wantFoldedNotice:   false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				botRow := &model.Bot{DefaultEffort: tc.botDefaultEffort}
+				sessRow := &model.Session{
+					ModelOverride:  strPtr(tc.modelOverride),
+					EffortOverride: tc.effortOverride,
+				}
+				eff := scheduler.ResolveEffectiveConfig(sessRow, botRow)
+				if eff.Effort != tc.wantConfigEffort || eff.EffortExplicit != tc.wantEffortExplicit {
+					t.Fatalf("ResolveEffectiveConfig = (effort=%q explicit=%v), want (%q, %v)",
+						eff.Effort, eff.EffortExplicit, tc.wantConfigEffort, tc.wantEffortExplicit)
+				}
+
+				tmp := t.TempDir()
+				logFile := filepath.Join(tmp, "calls.jsonl")
+				adapter := makeFakeDenialAGYAdapter(t, logFile, "model_config_and_effort")
+				defer func() { _ = adapter.Close() }()
+				if tc.warmCache {
+					adapter.probeCache.set(adapter.currentTime(), agyDiscoverySnapshot{
+						models: []core.ModelCapabilitySchema{
+							{ModelID: "claude-sonnet-5-5"},
+							{ModelID: "gemini-4-helium"},
+						},
+						authKnown: true,
+						authed:    true,
+					})
+				}
+
+				sink := &testAGYEventSink{}
+				h, err := adapter.Start(ctx, core.RunRequest{
+					RunID:          "run_sched_" + tc.name,
+					SessionID:      "sess_sched_" + tc.name,
+					Model:          *eff.Model,
+					Effort:         eff.Effort,
+					EffortExplicit: eff.EffortExplicit,
+					Inputs:         []scheduler.RunInputItem{{Text: "ping"}},
+					Boundary:       core.ExecutionBoundary{CWD: tmp},
+					EventSink:      sink,
+				})
+				if err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				out, err := h.Wait(ctx)
+				if err != nil || out.Status != scheduler.RunStatusCompleted {
+					t.Fatalf("Wait: out=%+v err=%v", out, err)
+				}
+				wantText := "model=" + tc.wantACPModel + " effort=" + tc.wantACPEffort
+				if out.AssistantText != wantText {
+					t.Fatalf("ACP observed %q, want %q", out.AssistantText, wantText)
+				}
+				agyH := h.(*agyHandle)
+				if agyH.EffectiveModel() != tc.wantACPModel || agyH.EffectiveEffort() != tc.wantACPEffort {
+					t.Fatalf("Effective=(%q, %q), want (%q, %q)", agyH.EffectiveModel(), agyH.EffectiveEffort(), tc.wantACPModel, tc.wantACPEffort)
+				}
+
+				var sawNotice bool
+				for _, ev := range sink.snapshot() {
+					if ev.eventType == sse.EventSystemNotice {
+						if p, ok := ev.payload.(core.SystemNoticeEventPayload); ok && p.Code == "AGY_MODEL_NORMALIZED" {
+							sawNotice = true
+						}
+					}
+				}
+				if sawNotice != tc.wantFoldedNotice {
+					t.Fatalf("AGY_MODEL_NORMALIZED emitted=%v, want %v", sawNotice, tc.wantFoldedNotice)
+				}
+			})
 		}
 	})
 }

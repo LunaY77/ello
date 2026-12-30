@@ -145,6 +145,7 @@ type EffectiveConfig struct {
 	Model          *string `json:"model"`
 	FallbackModel  *string `json:"fallback_model"`
 	Effort         string  `json:"effort"`
+	EffortExplicit bool    `json:"-"`
 	Fast           bool    `json:"fast"`
 	PermissionMode string  `json:"permission_mode"`
 }
@@ -189,6 +190,7 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 	effModel := sse.CloneStringPtr(row.ModelOverride)
 	var fallback *string
 	effort := "medium"
+	effortExplicit := false
 	fast := false
 	permMode := "accept_edits"
 	if len(globalDefaultPermMode) > 0 && isValidConcretePermissionMode(strings.TrimSpace(globalDefaultPermMode[0])) {
@@ -208,8 +210,9 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 			permMode = strings.TrimSpace(bot.DefaultPermissionMode)
 		}
 	}
-	if row.EffortOverride != nil && *row.EffortOverride != "" {
-		effort = *row.EffortOverride
+	if row.EffortOverride != nil && strings.TrimSpace(*row.EffortOverride) != "" {
+		effort = strings.TrimSpace(*row.EffortOverride)
+		effortExplicit = true
 	}
 	if row.FastOverride != nil {
 		fast = *row.FastOverride != 0
@@ -221,6 +224,7 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPer
 		Model:          effModel,
 		FallbackModel:  fallback,
 		Effort:         effort,
+		EffortExplicit: effortExplicit,
 		Fast:           fast,
 		PermissionMode: permMode,
 	}
@@ -307,6 +311,7 @@ type RunExecRequest struct {
 	Model                   string
 	FallbackModel           string
 	Effort                  string
+	EffortExplicit          bool
 	Fast                    bool
 	PermissionMode          string
 	SystemPrompt            string
@@ -981,6 +986,7 @@ func (s *RunScheduler) buildRunExecRequest(
 		Model:                   modelName,
 		FallbackModel:           fallbackModel,
 		Effort:                  eff.Effort,
+		EffortExplicit:          eff.EffortExplicit,
 		Fast:                    eff.Fast,
 		PermissionMode:          eff.PermissionMode,
 		SystemPrompt:            systemPrompt,

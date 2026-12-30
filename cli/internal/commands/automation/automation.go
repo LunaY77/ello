@@ -13,6 +13,8 @@ import (
 	"github.com/LunaY77/ello/cli/internal/clictx"
 )
 
+const automationConfigHTTPTimeout = 30 * time.Second
+
 func newAutomationCmd(rt *clictx.Runtime) *cobra.Command {
 	autoCmd := &cobra.Command{
 		Use:   "automation",
@@ -244,6 +246,7 @@ func runAutomationCreate(cmd *cobra.Command, rt *clictx.Runtime, f *automationCr
 		Path:           "/v1/automations",
 		IdempotencyKey: f.idempotencyKey,
 		Body:           req,
+		Timeout:        automationConfigHTTPTimeout,
 	}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 		return client.CreateAutomation(cmd.Context(), req)
 	})
@@ -301,9 +304,10 @@ func newAutomationUpdateCmd(rt *clictx.Runtime) *cobra.Command {
 				patch["expected_revision"] = f.expectedRevision
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPatch,
-				Path:   "/v1/automations/" + autoID,
-				Body:   patch,
+				Method:  http.MethodPatch,
+				Path:    "/v1/automations/" + autoID,
+				Body:    patch,
+				Timeout: automationConfigHTTPTimeout,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				rev, revErr := resolveAutomationRevision(cmd, client, autoID, f.expectedRevision)
 				if revErr != nil {
@@ -523,7 +527,7 @@ func newAutomationConstraintsCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			client, _, err := rt.V1Client(cmd, hint)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, automationConfigHTTPTimeout)
 			if err != nil {
 				return err
 			}

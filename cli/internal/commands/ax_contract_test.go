@@ -761,3 +761,101 @@ func TestDefaultSyncTimeoutTightenedTo8SecondsWithLongWaitExemption(t *testing.T
 		t.Fatalf("V1ClientWithTimeout: %v", err)
 	}
 }
+
+func TestCollabHostBotNameResolutionAcrossDelegateMailAndWait(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		captured = make(map[string]map[string]any)
+		queries  = make(map[string]string)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/bots" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"bot_dev_real","name":"developer"},{"id":"bot_lead_real","name":"lead"}],"has_more":false}`))
+			return
+		}
+		var body map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		mu.Lock()
+		captured[r.Method+" "+r.URL.Path] = body
+		queries[r.Method+" "+r.URL.Path] = r.URL.RawQuery
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/v1/delegate/start":
+			_, _ = w.Write([]byte(`{"ok":true,"task_id":"stask_1","task":{"id":"stask_1","status":"running"}}`))
+		case "/v1/delegate/followup", "/v1/delegate/wait", "/v1/delegate/done", "/v1/delegate/cancel":
+			_, _ = w.Write([]byte(`{"ok":true,"task_id":"stask_1"}`))
+		case "/v1/mail/send", "/v1/mail/ask", "/v1/mail/reply":
+			_, _ = w.Write([]byte(`{"ok":true,"message_id":"msg_1"}`))
+		case "/v1/mail/inbox":
+			_, _ = w.Write([]byte(`{"items":[],"has_more":false}`))
+		case "/v1/waits":
+			if r.Method == http.MethodPost {
+				_, _ = w.Write([]byte(`{"id":"wait_1","state":"active"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"items":[],"has_more":false}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setupHostEnv(t, srv.URL)
+
+	// 1. All standalone host collab commands resolve bot names (including @Name and exact ID) to canonical bot_id.
+	commands := [][]string{
+		{"delegate", "start", "--from-bot", "developer", "--from-session", "sess_1", "--to", "lead", "--title", "Audit"},
+		{"delegate", "followup", "stask_1", "--from-bot", "@Developer", "--from-session", "sess_1", "--instruction", "Continue"},
+		{"delegate", "wait", "stask_1", "--from-bot", "developer", "--from-session", "sess_1", "--timeout", "10"},
+		{"delegate", "done", "stask_1", "--from-bot", "bot_dev_real", "--from-session", "sess_1", "--dispatch", "disp_1", "--summary", "Done"},
+		{"delegate", "cancel", "stask_1", "--from-bot", "developer", "--from-session", "sess_1"},
+		{"mail", "send", "--from-bot", "developer", "--from-session", "sess_1", "--to", "lead", "--body", "Hi"},
+		{"mail", "ask", "--from-bot", "developer", "--from-session", "sess_1", "--to", "lead", "--question", "Ready?"},
+		{"mail", "inbox", "--bot", "developer", "--session", "sess_1"},
+		{"mail", "reply", "msg_1", "--from-bot", "developer", "--from-session", "sess_1", "--body", "Yes"},
+		{"wait", "create", "--bot", "developer", "--session", "sess_1", "--kind", "timer", "--timeout", "60"},
+		{"wait", "list", "--bot", "developer"},
+	}
+	for _, argv := range commands {
+		out, errOut, err := runCLI(argv, nil)
+		if err != nil || errOut != "" {
+			t.Fatalf("%v failed: err=%v stderr=%q out=%s", argv, err, errOut, out)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, key := range []string{
+		"POST /v1/delegate/start",
+		"POST /v1/delegate/followup",
+		"POST /v1/delegate/wait",
+		"POST /v1/delegate/done",
+		"POST /v1/delegate/cancel",
+		"POST /v1/mail/send",
+		"POST /v1/mail/ask",
+		"POST /v1/mail/reply",
+	} {
+		if got, _ := captured[key]["from_bot_id"].(string); got != "bot_dev_real" {
+			t.Fatalf("%s: from_bot_id = %q, want %q (body=%+v)", key, got, "bot_dev_real", captured[key])
+		}
+	}
+	if got, _ := captured["POST /v1/waits"]["bot_id"].(string); got != "bot_dev_real" {
+		t.Fatalf("POST /v1/waits: bot_id = %q, want bot_dev_real", got)
+	}
+	if got, _ := captured["POST /v1/mail/inbox"]["bot_id"].(string); got != "bot_dev_real" {
+		t.Fatalf("POST /v1/mail/inbox: bot_id = %q, want bot_dev_real", got)
+	}
+	if !strings.Contains(queries["GET /v1/waits"], "bot_id=bot_dev_real") {
+		t.Fatalf("GET /v1/waits query = %q, want bot_id=bot_dev_real", queries["GET /v1/waits"])
+	}
+
+	// 2. Unknown Bot name fails cleanly with exit 4 (common.not_found) instead of sending raw name.
+	_, nfErr, err := runCLI([]string{"delegate", "cancel", "stask_1", "--from-bot", "ghost_bot", "--from-session", "sess_1"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
+		t.Fatalf("unknown --from-bot: expected exit 4, got err=%v stderr=%q", err, nfErr)
+	}
+}

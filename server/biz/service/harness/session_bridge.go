@@ -335,6 +335,7 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		Model:                   req.Model,
 		FallbackModel:           req.FallbackModel,
 		Effort:                  req.Effort,
+		EffortExplicit:          req.EffortExplicit,
 		Fast:                    req.Fast,
 		PermissionMode:          mode,
 		SystemPrompt:            req.SystemPrompt,

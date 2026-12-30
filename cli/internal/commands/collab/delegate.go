@@ -21,8 +21,21 @@ import (
 const (
 	defaultDelegateWaitSeconds    = 300.0
 	delegateWaitHTTPTimeoutBuffer = 120 * time.Second
+	delegateStartHTTPTimeout      = 60 * time.Second
 	delegateControlHTTPTimeout    = 30 * time.Second
 )
+
+// resolveCollabHostBotID resolves a standalone host-mode --from-bot or --bot
+// flag value (exact bot_id or case-insensitive bot_name) into the canonical
+// bot_id via GET /v1/bots. Agent Run invocations skip resolution because the
+// server derives identity from ELLO_RUN_TOKEN.
+func resolveCollabHostBotID(cmd *cobra.Command, client *api.Client, caller clictx.CallerContext, botRef string) (string, error) {
+	clean := strings.TrimSpace(botRef)
+	if !caller.IsAgentRun && clean != "" {
+		return clictx.ResolveBotExact(cmd.Context(), client, clean)
+	}
+	return clean, nil
+}
 
 var (
 	validDelegationStatuses         = []string{"pending", "running", "blocked", "completed", "failed", "cancelled"}
@@ -121,7 +134,7 @@ func newDelegateStartCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.stdinLines, "stdin-lines", false, "Read plain lines from stdin and fan out with --to")
 	cmd.Flags().StringVar(&opts.titleTemplate, "title-template", opts.titleTemplate, "Title template for --stdin-lines (uses {item})")
 	cmd.Flags().BoolVar(&opts.dispatchRun, "dispatch-run", true, "Immediately schedule dispatched task runs")
-	cmd.Flags().StringVar(&opts.fromBotID, "from-bot", "", "Caller Bot ID (standalone host mode)")
+	cmd.Flags().StringVar(&opts.fromBotID, "from-bot", "", "Caller Bot name or ID (standalone host mode)")
 	cmd.Flags().StringVar(&opts.fromSessionID, "from-session", "", "Caller session ID (standalone host mode)")
 	cmd.Flags().StringVar(&opts.idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
@@ -141,6 +154,7 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 		clictx.Reject(opts.stdinJSONL && opts.stdinLines, "Specify at most one of --stdin-jsonl or --stdin-lines."),
 		clictx.NoControl("--to", opts.to),
 		clictx.NoControl("--title", opts.title),
+		clictx.NoControl("--from-bot", opts.fromBotID),
 		clictx.OptionalResourceID("--item", opts.workItemID),
 		clictx.OptionalResourceID("--worktree", opts.worktreeID),
 		clictx.OptionalResourceID("--from-session", opts.fromSessionID),
@@ -169,12 +183,18 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 		Path:           "/v1/delegate/start",
 		IdempotencyKey: opts.idempotencyKey,
 		Body:           req,
+		Timeout:        delegateStartHTTPTimeout,
 	}, func(client *api.Client, caller clictx.CallerContext) (any, clictx.ResultOptions, error) {
 		if !caller.IsAgentRun && (strings.TrimSpace(opts.fromBotID) == "" || strings.TrimSpace(opts.fromSessionID) == "") {
 			return nil, clictx.ResultOptions{}, clictx.HostIdentityErr(
 				"--from-bot <name> --from-session <session_id>",
 				"ello delegate start --from-bot <name> --from-session <session_id> --to '<bot_name>' --title '<task>'",
 			)
+		}
+		if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, opts.fromBotID); rErr != nil {
+			return nil, clictx.ResultOptions{}, rErr
+		} else if resolvedBotID != "" {
+			req.FromBotId = api.Ptr(resolvedBotID)
 		}
 		resp, callErr := client.StartDelegation(cmd.Context(), req)
 		if callErr != nil {
@@ -392,6 +412,8 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
 				clictx.NoControl("--to", to),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.OptionalResourceID("--worktree", worktreeID),
 				clictx.When(cmd.Flags().Changed("wait-timeout"), clictx.FloatPositiveRange("--wait-timeout", waitTimeout, 86400, "seconds")),
 				clictx.When(hasInstr, clictx.TextInput("--instruction", resolvedInstr)),
@@ -419,13 +441,18 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 				Method:  http.MethodPost,
 				Path:    "/v1/delegate/followup",
 				Body:    req,
-				Timeout: delegateControlHTTPTimeout,
+				Timeout: delegateStartHTTPTimeout,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				if !caller.IsAgentRun && (strings.TrimSpace(fromBotID) == "" || strings.TrimSpace(fromSessionID) == "") {
 					return nil, clictx.HostIdentityErr(
 						"--from-bot <name> --from-session <session_id>",
 						fmt.Sprintf("ello delegate followup %s --from-bot <name> --from-session <session_id> --instruction '<text>'", delegationID),
 					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
 				}
 				return client.FollowupDelegation(cmd.Context(), req)
 			})
@@ -511,6 +538,8 @@ func newDelegateWaitCmd(rt *clictx.Runtime) *cobra.Command {
 			timeoutChanged := cmd.Flags().Changed("timeout")
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.RequiredOneOf("--until", cleanUntil, validDelegationWaitUntilModes),
 				clictx.When(timeoutChanged, clictx.FloatPositiveRange("--timeout", timeoutSeconds, 3600, "seconds")),
 			); err != nil {
@@ -531,9 +560,13 @@ func newDelegateWaitCmd(rt *clictx.Runtime) *cobra.Command {
 					fmt.Sprintf("ello delegate wait %s --from-bot <name> --from-session <session_id>", delegationID),
 				)
 			}
+			resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID)
+			if rErr != nil {
+				return rErr
+			}
 			req := &api.WaitDelegationRequest{
 				TaskId:        delegationID,
-				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromBotId:     api.NonEmptyPtr(resolvedBotID),
 				FromSessionId: api.NonEmptyPtr(fromSessionID),
 				Until:         api.Ptr(cleanUntil),
 			}
@@ -581,6 +614,8 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.RequiredOneOf("--status", status, validDelegationCompleteStatuses),
 				clictx.TextInput("--summary", summary),
 			); err != nil {
@@ -607,6 +642,11 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 						"--from-bot <name> --from-session <session_id>",
 						fmt.Sprintf("ello delegate done %s --from-bot <name> --from-session <session_id> --dispatch <dispatch_id> --summary '<text>'", delegationID),
 					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
 				}
 				resolvedDispatch := clictx.FirstNonEmpty(api.DerefStr(req.DispatchId), caller.DispatchID)
 				if resolvedDispatch == "" && caller.IsAgentRun {
@@ -647,6 +687,8 @@ func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 			delegationID := strings.TrimSpace(args[0])
 			if err := clictx.Check(
 				clictx.ResourceID("delegation_id", delegationID),
+				clictx.NoControl("--from-bot", fromBotID),
+				clictx.OptionalResourceID("--from-session", fromSessionID),
 				clictx.TextInput("--reason", reason),
 			); err != nil {
 				return err
@@ -668,6 +710,11 @@ func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 						"--from-bot <name> --from-session <session_id>",
 						fmt.Sprintf("ello delegate cancel %s --from-bot <name> --from-session <session_id>", delegationID),
 					)
+				}
+				if resolvedBotID, rErr := resolveCollabHostBotID(cmd, client, caller, fromBotID); rErr != nil {
+					return nil, rErr
+				} else if resolvedBotID != "" {
+					req.FromBotId = api.Ptr(resolvedBotID)
 				}
 				return client.CancelDelegation(cmd.Context(), req)
 			})

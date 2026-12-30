@@ -438,7 +438,7 @@ func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, ha
 			continue
 		}
 		if targetHarness == sse.HarnessAgy && len(h.Models) > 0 {
-			_, resolveErr := agy.ResolveModelInSchemas(wantModel, "", h.Models)
+			_, resolveErr := agy.ResolveModelInSchemas(wantModel, "", false, h.Models)
 			return resolveErr
 		}
 		available := make([]string, 0, len(h.Models))
